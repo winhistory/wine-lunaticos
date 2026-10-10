@@ -1402,7 +1402,7 @@ static BOOL MSSTYLES_GetNextToken(LPCWSTR lpStringStart, LPCWSTR lpStringEnd, LP
     start = cur;
     while(cur < lpStringEnd && *cur != ',') cur++;
     end = cur;
-    while(isSpace(*end)) end--;
+    while(end > start && isSpace(end[-1])) end--;
 
     lstrcpynW(lpBuff, start, min(buffSize, end-start+1));
 
@@ -1477,7 +1477,17 @@ static HRESULT MSSTYLES_GetFont (LPCWSTR lpCur, LPCWSTR lpEnd,
     pFont->lfHeight = pointSize;
     pFont->lfWeight = FW_REGULAR;
     pFont->lfCharSet = DEFAULT_CHARSET;
-    while(MSSTYLES_GetNextToken(lpCur, lpEnd, &lpCur, attr, ARRAY_SIZE(attr))) {
+    /* Font attributes may share a comma-delimited field ("Bold Italic").
+     * Keep the face-name tokenizer separate, since names contain spaces. */
+    while(lpCur < lpEnd) {
+        LPCWSTR start;
+        unsigned int length;
+        while(lpCur < lpEnd && (isSpace(*lpCur) || *lpCur == ',')) lpCur++;
+        start = lpCur;
+        while(lpCur < lpEnd && !isSpace(*lpCur) && *lpCur != ',') lpCur++;
+        length = min(lpCur - start, ARRAY_SIZE(attr) - 1);
+        memcpy(attr, start, length * sizeof(WCHAR));
+        attr[length] = 0;
         if(!lstrcmpiW(L"bold", attr)) pFont->lfWeight = FW_BOLD;
         else if(!lstrcmpiW(L"italic", attr)) pFont->lfItalic = TRUE;
         else if(!lstrcmpiW(L"underline", attr)) pFont->lfUnderline = TRUE;
