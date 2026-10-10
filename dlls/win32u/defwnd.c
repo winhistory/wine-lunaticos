@@ -2284,7 +2284,10 @@ static LRESULT handle_nc_rbutton_down( HWND hwnd, WPARAM wparam, LPARAM lparam )
             if (NtUserCallMsgFilter( &msg, MSGF_MAX )) continue;
             if (msg.message == WM_RBUTTONUP)
             {
-                hittest = handle_nc_hit_test( hwnd, msg.pt );
+                /* Ask the window, as the button-down hit test did. A window
+                 * without WS_CAPTION may return HTCAPTION from its own
+                 * WM_NCHITTEST, as the unlocked XP taskbar does. */
+                hittest = send_message( hwnd, WM_NCHITTEST, 0, MAKELPARAM( msg.pt.x, msg.pt.y ));
                 break;
             }
         }
