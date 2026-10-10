@@ -796,6 +796,10 @@ static BOOL parse_handle_nonclient_font (struct PARSENONCLIENTSTATE* state,
     if (SUCCEEDED (MSSTYLES_GetFont (lpValue, lpValue + dwValueLen, &lpValue,
         &font)))
     {
+        /* MSSTYLES_GetFont returns points; parse_apply_nonclient applies these
+         * fonts in a DPI-unaware (96 DPI) context. Use character pixel height,
+         * as MSSTYLES_GetPropertyFont does for explicitly requested fonts. */
+        font.lfHeight = -MulDiv(font.lfHeight, 96, 72);
         switch (iPropertyId)
         {
 	  case TMT_CAPTIONFONT:
