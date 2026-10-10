@@ -557,6 +557,20 @@ static void reset_dc_alpha_values(HTHEME htheme, HDC hdc, int part_id, int state
                   DIB_RGB_COLORS, SRCPAINT);
 }
 
+/* Theme images are bitmaps shared by every thread of the process, and a
+ * bitmap can be selected into only one DC at a time. XP Explorer paints each
+ * folder window on its own thread; when two windows painted their captions at
+ * once, one selection failed and that caption was drawn from an empty DC,
+ * leaving it black. Blit one theme image at a time. */
+static CRITICAL_SECTION image_section;
+static CRITICAL_SECTION_DEBUG image_section_debug =
+{
+    0, 0, &image_section,
+    { &image_section_debug.ProcessLocksList, &image_section_debug.ProcessLocksList },
+      0, 0, { (DWORD_PTR)(__FILE__ ": image_section") }
+};
+static CRITICAL_SECTION image_section = { &image_section_debug, -1, 0, 0, 0, 0 };
+
 /***********************************************************************
  *      UXTHEME_DrawImageGlyph
  *
@@ -588,6 +602,7 @@ static HRESULT UXTHEME_DrawImageGlyph(HTHEME hTheme, HDC hdc, int iPartId,
         hr = HRESULT_FROM_WIN32(GetLastError());
         return hr;
     }
+    EnterCriticalSection(&image_section);
     oldSrc = SelectObject(hdcSrc, bmpSrc);
 
     dstSize.x = pRect->right-pRect->left;
@@ -614,6 +629,7 @@ static HRESULT UXTHEME_DrawImageGlyph(HTHEME hTheme, HDC hdc, int iPartId,
     }
 
     SelectObject(hdcSrc, oldSrc);
+    LeaveCriticalSection(&image_section);
     DeleteDC(hdcSrc);
 
     /* Don't transfer alpha values from the glyph when drawing opaque background */
@@ -772,6 +788,7 @@ static HRESULT UXTHEME_DrawImageBackground(HTHEME hTheme, HDC hdc, int iPartId,
         hr = HRESULT_FROM_WIN32(GetLastError());
         return hr;
     }
+    EnterCriticalSection(&image_section);
     oldSrc = SelectObject(hdcSrc, bmpSrc);
 
     rcDst = *pRect;
@@ -931,6 +948,7 @@ draw_error:
         SetViewportOrgEx (hdcDst, org.x, org.y, NULL);
     }
     SelectObject(hdcSrc, oldSrc);
+    LeaveCriticalSection(&image_section);
     DeleteDC(hdcSrc);
     *pRect = rcDst;
     return hr;
