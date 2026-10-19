@@ -1825,7 +1825,10 @@ static HWND get_mouse_window( HWND hwnd, INT *hittest, POINT *ret_pos, struct mo
     HWND ret;
 
     NtUserGetCursorPos( &pos );
-    ret = window_from_point( hwnd, pos, hittest, FALSE );
+    /* The window under the cursor among all windows, as Windows decides that the
+     * mouse left: a window over the tracked one (another application's, or the
+     * taskbar over the desktop's icons) is not inside it, though the point is. */
+    ret = window_from_point( 0, pos, hittest, FALSE );
     if (ret && ret == tracking->last_mouse_message_hwnd)
     {
         *hittest = tracking->last_mouse_message_hittest;
