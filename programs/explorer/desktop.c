@@ -34,6 +34,7 @@
 #include "wine/debug.h"
 #include "explorer_private.h"
 #include "resource.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(explorer);
 
@@ -1176,6 +1177,9 @@ static void set_shell_window( HWND hwnd )
     HDESK desk;
     WCHAR desk_name[MAX_PATH];
 
+    /* Keep desktop management alive while a native shell owns the shell HWND. */
+    if (win4wine_external_shell()) return;
+
     if (!(winsta = GetProcessWindowStation()) ||
         !GetUserObjectInformationW( winsta, UOI_FLAGS, &flags, sizeof(flags), NULL ) ||
         !(flags.dwFlags & WSF_VISIBLE))
@@ -1290,10 +1294,12 @@ void manage_desktop( WCHAR *arg )
         initialize_display_settings( width, height );
         initialize_appbar();
 
-        initialize_systray( using_root, enable_shell, show_systray, no_tray_items );
+        if (!win4wine_external_shell())
+            initialize_systray( using_root, enable_shell, show_systray, no_tray_items );
         if (!using_root && enable_launchers) initialize_launchers( hwnd );
 
-        if ((shell32 = LoadLibraryW( L"shell32.dll" )) &&
+        if (!win4wine_external_shell()
+            && (shell32 = LoadLibraryW( L"shell32.dll" )) &&
             (pShellDDEInit = (void *)GetProcAddress( shell32, (LPCSTR)188)))
         {
             pShellDDEInit( TRUE );
@@ -1316,8 +1322,11 @@ void manage_desktop( WCHAR *arg )
         }
     }
 
-    desktopshellbrowserwindow_init();
-    shellwindows_init();
+    if (!win4wine_external_shell())
+    {
+        desktopshellbrowserwindow_init();
+        shellwindows_init();
+    }
 
     /* Ideally we would set the window of an IShellView here, but we never
        actually create one, so the desktop window itself will have to do. */
