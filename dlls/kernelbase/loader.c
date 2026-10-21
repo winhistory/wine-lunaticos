@@ -33,6 +33,7 @@
 #include "wine/asm.h"
 #include "wine/debug.h"
 #include "wine/exception.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(module);
 
@@ -403,6 +404,19 @@ BOOL WINAPI DECLSPEC_HOTPATCH GetModuleHandleExW( DWORD flags, LPCWSTR name, HMO
         *module = NULL;
         SetLastError( ERROR_INVALID_PARAMETER );
         return FALSE;
+    }
+
+    /* The opt-in XP shell is renamed to isolate its native DLL overrides. */
+    if (name && !(flags & GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS)
+        && !wcsicmp( name, L"explorer.exe" )
+        && win4wine_external_shell())
+    {
+        WCHAR path[MAX_PATH], *basename;
+
+        if (GetModuleFileNameW( NULL, path, ARRAY_SIZE(path) )
+            && (basename = wcsrchr( path, '\\' ))
+            && !wcsicmp( basename + 1, L"xp-explorer.exe" ))
+            name = NULL;
     }
 
     if (name && !(flags & GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS))
