@@ -45,6 +45,14 @@ BOOL WINAPI ApphelpCheckInstallShieldPackage( void* ptr, LPCWSTR path )
     return TRUE;
 }
 
+/* XP's shell32 asks this before it runs a program from Explorer; there is no
+ * application compatibility database here, so every program may run. */
+BOOL WINAPI ApphelpCheckExe( LPCWSTR path, BOOL apphelp, BOOL shim, BOOL use_module )
+{
+    TRACE("(%s, %d, %d, %d)\n", debugstr_w(path), apphelp, shim, use_module);
+    return TRUE;
+}
+
 BOOL WINAPI ApphelpCheckMsiPackage( void* ptr, LPCWSTR path )
 {
     FIXME("stub: %p %s\n", ptr, debugstr_w(path));

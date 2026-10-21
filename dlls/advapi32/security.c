@@ -3219,6 +3219,41 @@ BOOL WINAPI SaferIdentifyLevel(DWORD count, SAFER_CODE_PROPERTIES *properties, S
 }
 
 /******************************************************************************
+ * SaferGetLevelInformation   [ADVAPI32.@]
+ *
+ * No Software Restriction Policies levels exist here: every level is fully
+ * trusted (SaferiIsExecutableFileType now reports executable types, so XP's
+ * shell32 asks for the level before it runs a program).
+ */
+BOOL WINAPI SaferGetLevelInformation(SAFER_LEVEL_HANDLE handle, SAFER_OBJECT_INFO_CLASS infotype,
+                                     LPVOID buffer, DWORD size, LPDWORD needed)
+{
+    FIXME("(%p %u %p %lu %p) semi-stub\n", handle, infotype, buffer, size, needed);
+    if (infotype == SaferObjectLevelId)
+    {
+        if (needed) *needed = sizeof(DWORD);
+        if (!buffer || size < sizeof(DWORD))
+        {
+            SetLastError(ERROR_INSUFFICIENT_BUFFER);
+            return FALSE;
+        }
+        *(DWORD *)buffer = SAFER_LEVELID_FULLYTRUSTED;
+        return TRUE;
+    }
+    SetLastError(ERROR_INVALID_PARAMETER);
+    return FALSE;
+}
+
+/******************************************************************************
+ * SaferRecordEventLogEntry   [ADVAPI32.@]
+ */
+BOOL WINAPI SaferRecordEventLogEntry(SAFER_LEVEL_HANDLE handle, LPCWSTR target, LPVOID reserved)
+{
+    FIXME("(%p %s %p) stub\n", handle, debugstr_w(target), reserved);
+    return TRUE;
+}
+
+/******************************************************************************
  * SaferSetLevelInformation   [ADVAPI32.@]
  */
 BOOL WINAPI SaferSetLevelInformation(SAFER_LEVEL_HANDLE handle, SAFER_OBJECT_INFO_CLASS infotype,
