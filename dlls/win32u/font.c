@@ -4785,8 +4785,10 @@ static UINT init_font_options(void)
     /* Calibrating the difference between the registry value and the Wine gamma value.
        This looks roughly similar to Windows Native with the same registry value.
        MS GDI seems to be rasterizing the outline at a different rate than FreeType. */
-    /* XP's ClearType at its default contrast (1400) blends with a gamma of 2.2. */
-    if (external_cleartype) gamma = 2200 * gamma / 1400;
+    /* XP's ClearType at its default contrast (1400) blends with a gamma of 2.2;
+     * Windows 7's linearly (black on white gives 0, 43, 85, 128, 170, 212 and
+     * 255 on the reference machine, with the same settings). */
+    if (external_cleartype && win4wine_shell() != WIN4WINE_SHELL_WIN7) gamma = 2200 * gamma / 1400;
     else gamma = 1000 * gamma / 1400;
     if (gamma != 1000)
     {

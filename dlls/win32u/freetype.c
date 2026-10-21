@@ -2861,11 +2861,15 @@ static DWORD get_subpixel_glyph_bitmap( FT_GlyphSlot glyph, FT_BBox bbox, UINT f
 /* XP's ClearType: the outline, hinted vertically only, is drawn black and
  * white at six times the horizontal resolution; each subpixel is as dark as
  * the share of the six samples set around it (its own two and two on either
- * side), so it has one of seven levels. */
+ * side), so it has one of seven levels (Windows 7 rounds two of them the
+ * other way, and blends them linearly: see init_font_options). */
 static DWORD get_xp_cleartype_bitmap( struct gdi_font *font, FT_Face ft_face, UINT glyph, UINT format,
                                       const FT_Matrix *matrices, GLYPHMETRICS *gm, DWORD buflen, BYTE *buf )
 {
     static const FT_Matrix six = {6 << 16, 0, 0, 1 << 16};
+    /* Windows 7's levels: black on white gives 255, 212, 170, 128, 85, 43 and 0 */
+    static const BYTE win7_levels[7] = { 0, 43, 85, 127, 170, 212, 255 };
+    BOOL win7 = win4wine_shell() == WIN4WINE_SHELL_WIN7;
     FT_Bitmap *bitmap;
     int left, first, last, width, height, x, y, c, s;
     DWORD pitch, needed;
@@ -2921,7 +2925,7 @@ static DWORD get_xp_cleartype_bitmap( struct gdi_font *font, FT_Face ft_face, UI
 
                 for (s = 2 * j - 2 - left; s < 2 * j + 4 - left; s++)
                     if (s >= 0 && s < (int)bitmap->width && (src[s >> 3] & (0x80 >> (s & 7)))) count++;
-                pixel |= (count * 255 + 3) / 6 << (bgr ? 8 * c : 16 - 8 * c);
+                pixel |= (win7 ? win7_levels[count] : (count * 255 + 3) / 6) << (bgr ? 8 * c : 16 - 8 * c);
             }
             dst[x] = pixel;
         }
