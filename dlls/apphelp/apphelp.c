@@ -123,3 +123,22 @@ BOOL WINAPI SdbGetPermLayerKeys( PCWSTR path, PWSTR layers, PDWORD size, DWORD f
     SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
     return TRUE;
 }
+
+/***********************************************************************
+ *              AllowPermLayer (APPHELP.@)
+ *
+ * Whether compatibility layers may apply to the file PATH: not on a network
+ * path or a remote drive (as ReactOS's apphelp decides).
+ */
+BOOL WINAPI AllowPermLayer( const WCHAR *path )
+{
+    WCHAR root[] = L"A:\\";
+
+    TRACE( "%s\n", debugstr_w(path) );
+
+    if (!path) return FALSE;
+    if (path[0] && path[1] == '\\') return FALSE;
+    if (!path[0] || path[1] != ':') return FALSE;
+    root[0] = path[0];
+    return GetDriveTypeW( root ) != DRIVE_REMOTE;
+}

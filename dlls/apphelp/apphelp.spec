@@ -1,4 +1,4 @@
-@ stub AllowPermLayer
+@ stdcall AllowPermLayer(wstr)
 @ stub ApphelpCheckExe
 @ stdcall ApphelpCheckInstallShieldPackage(ptr wstr)
 @ stdcall ApphelpCheckMsiPackage(ptr wstr)
