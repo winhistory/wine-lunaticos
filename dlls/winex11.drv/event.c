@@ -478,9 +478,13 @@ static void set_input_focus( struct x11drv_win_data *data )
     else
         timestamp = CurrentTime;
 
-    /* Set X focus and install colormap */
-    changes.stack_mode = Above;
-    XConfigureWindow( data->display, data->whole_window, CWStackMode, &changes );
+    /* Set X focus and install colormap. The shell's desktop window stays at
+     * the bottom, under the taskbar, as on Windows. */
+    if (!win4wine_external_shell() || data->hwnd != NtUserGetShellWindow())
+    {
+        changes.stack_mode = Above;
+        XConfigureWindow( data->display, data->whole_window, CWStackMode, &changes );
+    }
 
     if (data->embedder)
         xembed_request_focus( data->display, data->embedder, timestamp );
