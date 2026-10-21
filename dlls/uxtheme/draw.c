@@ -943,6 +943,16 @@ static HRESULT get_image_part_size(HTHEME hTheme, int iPartId, int iStateId, REC
             break;
         }
         case TS_MIN:
+            /* Windows 7 (a version 4 style): the content margins, at least 1
+             * (Explorer sizes its address and search bands from it) */
+            if (MSSTYLES_ActiveThemeFormat4())
+            {
+                MARGINS margins = {0};
+                GetThemeMargins(hTheme, NULL, iPartId, iStateId, TMT_CONTENTMARGINS, NULL, &margins);
+                psz->x = max(1, margins.cxLeftWidth + margins.cxRightWidth);
+                psz->y = max(1, margins.cyTopHeight + margins.cyBottomHeight);
+                break;
+            }
             /* FIXME: couldn't figure how native uxtheme computes min size */
         case TS_TRUE:
             psz->x = rcSrc.right - rcSrc.left;
