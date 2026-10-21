@@ -307,6 +307,16 @@ BOOL HCR_GetDefaultIconA(LPCSTR szClass, LPSTR szDest, DWORD len, int* picon_idx
 	return ret;
 }
 
+/* The string of this shell32 that names a shell item of its own, or 0 */
+static UINT own_name_id(REFIID riid)
+{
+    if (IsEqualIID(riid, &CLSID_ShellDesktop)) return IDS_DESKTOP;
+    if (IsEqualIID(riid, &CLSID_MyComputer)) return IDS_MYCOMPUTER;
+    if (IsEqualIID(riid, &CLSID_MyDocuments)) return IDS_PERSONAL;
+    if (IsEqualIID(riid, &CLSID_RecycleBin)) return IDS_RECYCLEBIN_FOLDER_NAME;
+    return 0;
+}
+
 /***************************************************************************************
 *	HCR_GetClassName	[internal]
 *
@@ -321,26 +331,22 @@ BOOL HCR_GetClassNameW(REFIID riid, LPWSTR szDest, DWORD len)
  	szDest[0] = 0;
 	if (HCR_RegOpenClassIDKey(riid, &hkey))
 	{
-          if (!RegLoadMUIStringW(hkey, L"LocalizedString", szDest, buflen, NULL, 0, NULL) ||
-              !RegQueryValueExW(hkey, L"", 0, NULL, (LPBYTE)szDest, &buflen))
-          {
-	    ret = TRUE;
-	  }
+          if (!RegLoadMUIStringW(hkey, L"LocalizedString", szDest, buflen, NULL, 0, NULL))
+            ret = TRUE;
+          /* A name that only another shell's DLL has (Windows 7's shell32.dll,-9216
+           * for Computer, in a prefix for that shell) gives way to this shell32's
+           * own translated name below, not to the untranslated default value. */
+          else if (own_name_id(riid) && !RegQueryValueExW(hkey, L"LocalizedString", 0, NULL, NULL, NULL))
+            szDest[0] = 0;
+          else if (!RegQueryValueExW(hkey, L"", 0, NULL, (LPBYTE)szDest, &buflen))
+            ret = TRUE;
 	  RegCloseKey(hkey);
 	}
 
-	if (!ret || !szDest[0])
+	if ((!ret || !szDest[0]) && own_name_id(riid))
 	{
-	  if(IsEqualIID(riid, &CLSID_ShellDesktop))
-	  {
-	    if (LoadStringW(shell32_hInstance, IDS_DESKTOP, szDest, len))
-	      ret = TRUE;
-	  }
-	  else if (IsEqualIID(riid, &CLSID_MyComputer))
-	  {
-	    if(LoadStringW(shell32_hInstance, IDS_MYCOMPUTER, szDest, len))
-	      ret = TRUE;
-	  }
+	  if (LoadStringW(shell32_hInstance, own_name_id(riid), szDest, len))
+	    ret = TRUE;
 	}
 	TRACE("-- %s\n", debugstr_w(szDest));
 	return ret;

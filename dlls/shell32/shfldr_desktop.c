@@ -275,6 +275,36 @@ static HRESULT WINAPI ISF_Desktop_fnParseDisplayName (IShellFolder2 * iface,
     return hr;
 }
 
+/* Whether the class of a namespace extension can be created: its server DLL
+ * exists, and a class served by shell32.dll (or without a server, as command
+ * objects are) is one that this shell32 has. Another shell's registrations
+ * (Windows 7's libraries, user folders or Control Panel command object, kept
+ * in a prefix for that shell) would otherwise list items that cannot open. */
+static BOOL namespace_class_available(const WCHAR *guid)
+{
+    WCHAR key[80], server[MAX_PATH], path[MAX_PATH];
+    DWORD size = sizeof(server);
+    IClassFactory *factory;
+    CLSID clsid;
+    const WCHAR *name;
+
+    swprintf(key, ARRAY_SIZE(key), L"CLSID\\%s\\InprocServer32", guid);
+    if (RegGetValueW(HKEY_CLASSES_ROOT, key, NULL, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, NULL,
+                     server, &size))
+        server[0] = 0;
+    name = PathFindFileNameW(server);
+    if (!server[0] || !wcsicmp(name, L"shell32.dll") || !wcsicmp(name, L"shell32"))
+    {
+        if (FAILED(CLSIDFromString(guid, &clsid)) ||
+            FAILED(DllGetClassObject(&clsid, &IID_IClassFactory, (void **)&factory)))
+            return FALSE;
+        IClassFactory_Release(factory);
+        return TRUE;
+    }
+    if (!ExpandEnvironmentStringsW(server, path, ARRAY_SIZE(path))) return TRUE;
+    return SearchPathW(NULL, path, L".dll", ARRAY_SIZE(server), server, NULL) != 0;
+}
+
 static void add_shell_namespace_extensions(IEnumIDListImpl *list, HKEY root)
 {
     WCHAR guid[39], clsidkeyW[60];
@@ -294,7 +324,7 @@ static void add_shell_namespace_extensions(IEnumIDListImpl *list, HKEY root)
         RegGetValueW(HKEY_CLASSES_ROOT, clsidkeyW, L"Attributes", RRF_RT_REG_DWORD | RRF_ZEROONFAILURE,
             NULL, &attributes, &value_size);
 
-        if (!(attributes & SFGAO_NONENUMERATED))
+        if (!(attributes & SFGAO_NONENUMERATED) && namespace_class_available(guid))
             AddToEnumList(list, _ILCreateGuidFromStrW(guid));
         size = ARRAY_SIZE(guid);
     }
