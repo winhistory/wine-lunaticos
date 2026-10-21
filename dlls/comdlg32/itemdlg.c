@@ -634,10 +634,15 @@ static HRESULT on_default_action(FileDialogImpl *This)
 
     for(i = 0; i < file_count && open_action == ONOPEN_OPEN; i++)
     {
-        WCHAR canon_filename[MAX_PATH];
+        WCHAR canon_filename[MAX_PATH], expanded[MAX_PATH];
+        DWORD expanded_len;
         psf_parent = NULL;
 
-        COMDLG32_GetCanonicalPath(current_folder, fn_iter, canon_filename);
+        /* Windows expands environment variables in a typed name (%APPDATA%\...). */
+        expanded_len = ExpandEnvironmentStringsW(fn_iter, expanded, ARRAY_SIZE(expanded));
+        if(!expanded_len || expanded_len > ARRAY_SIZE(expanded))
+            lstrcpynW(expanded, fn_iter, ARRAY_SIZE(expanded));
+        COMDLG32_GetCanonicalPath(current_folder, expanded, canon_filename);
 
         if( (This->options & FOS_NOVALIDATE) &&
             !(This->options & FOS_FILEMUSTEXIST) )
@@ -702,7 +707,12 @@ static HRESULT on_default_action(FileDialogImpl *This)
             filter = fn_iter;
         }
 
-        pidla[i] = SHSimpleIDListFromPath(canon_filename);
+        /* An existing item's ID list comes from its folder, with its attributes;
+         * Windows' shell32 makes a simple ID list of a folder a file's, which a
+         * folder picker refused (FOS_PICKFOLDERS). */
+        pidla[i] = PathFileExistsW(canon_filename) ? ILCreateFromPathW(canon_filename) : NULL;
+        if(!pidla[i])
+            pidla[i] = SHSimpleIDListFromPath(canon_filename);
 
         if(psf_parent && !(open_action == ONOPEN_BROWSE))
             IShellFolder_Release(psf_parent);
@@ -738,8 +748,10 @@ static HRESULT on_default_action(FileDialogImpl *This)
                 This->psia_results = NULL;
             }
 
-            hr = SHCreateShellItemArray(NULL, psf_desktop, file_count, (PCUITEMID_CHILD_ARRAY)pidla,
-                                        &This->psia_results);
+            /* The ID lists are absolute: SHCreateShellItemArray takes children of
+             * its parent (Windows' shell32 keeps only their last ID). */
+            hr = SHCreateShellItemArrayFromIDLists(file_count, (PCIDLIST_ABSOLUTE_ARRAY)pidla,
+                                                   &This->psia_results);
 
             IShellFolder_Release(psf_desktop);
 
@@ -2235,9 +2247,53 @@ static LRESULT on_wm_destroy(FileDialogImpl *This)
     return TRUE;
 }
 
+/* The selected item, when it is a single folder. */
+static IShellItem *selected_folder(IShellView *shv)
+{
+    IShellItemArray *items;
+    IShellItem *item = NULL;
+    IDataObject *pdo;
+    SFGAOF attr;
+    DWORD count;
+
+    if(FAILED(IShellView_GetItemObject(shv, SVGIO_SELECTION, &IID_IDataObject, (void**)&pdo)))
+        return NULL;
+    if(SUCCEEDED(SHCreateShellItemArrayFromDataObject(pdo, &IID_IShellItemArray, (void**)&items)))
+    {
+        if(SUCCEEDED(IShellItemArray_GetCount(items, &count)) && count == 1 &&
+           SUCCEEDED(IShellItemArray_GetItemAt(items, 0, &item)) &&
+           (FAILED(IShellItem_GetAttributes(item, SFGAO_FOLDER, &attr)) || !(attr & SFGAO_FOLDER)))
+        {
+            IShellItem_Release(item);
+            item = NULL;
+        }
+        IShellItemArray_Release(items);
+    }
+    IDataObject_Release(pdo);
+    return item;
+}
+
 static LRESULT on_idok(FileDialogImpl *This)
 {
+    IShellView *shv;
+    IShellItem *folder = NULL;
+    LPWSTR name = NULL;
     TRACE("%p\n", This);
+
+    /* With no file name, Open opens the selected folder (unless folders are what is picked). */
+    if(!(This->options & FOS_PICKFOLDERS) && !get_file_name(This, &name) &&
+       SUCCEEDED(IExplorerBrowser_GetCurrentView(This->peb, &IID_IShellView, (void**)&shv)))
+    {
+        folder = selected_folder(shv);
+        IShellView_Release(shv);
+    }
+    if(name) CoTaskMemFree(name);
+    if(folder)
+    {
+        IExplorerBrowser_BrowseToObject(This->peb, (IUnknown*)folder, SBSP_DEFBROWSER);
+        IShellItem_Release(folder);
+        return FALSE;
+    }
 
     if(SUCCEEDED(on_default_action(This)))
         EndDialog(This->dlg_hwnd, S_OK);
@@ -3659,8 +3715,17 @@ static HRESULT WINAPI ICommDlgBrowser3_fnOnDefaultCommand(ICommDlgBrowser3 *ifac
                                                           IShellView *shv)
 {
     FileDialogImpl *This = impl_from_ICommDlgBrowser3(iface);
+    IShellItem *folder;
     HRESULT hr;
     TRACE("%p (%p)\n", This, shv);
+
+    /* Wine's explorer browser opens a folder itself; Windows' asks the dialog. */
+    if((folder = selected_folder(shv)))
+    {
+        IExplorerBrowser_BrowseToObject(This->peb, (IUnknown*)folder, SBSP_DEFBROWSER);
+        IShellItem_Release(folder);
+        return S_OK;
+    }
 
     hr = on_default_action(This);
 
