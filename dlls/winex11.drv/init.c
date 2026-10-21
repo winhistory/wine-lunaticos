@@ -34,6 +34,7 @@
 #include "x11drv.h"
 #include "xcomposite.h"
 #include "wine/debug.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(x11drv);
 
@@ -91,7 +92,10 @@ static X11DRV_PDEVICE *create_x11_physdev( Drawable drawable )
     physDev->gc = XCreateGC( gdi_display, drawable, 0, NULL );
     XSetGraphicsExposures( gdi_display, physDev->gc, False );
     XSetSubwindowMode( gdi_display, physDev->gc, IncludeInferiors );
-    XFlush( gdi_display );
+    /* Every request using the GC goes out on gdi_display after these ones.
+     * Themed painting creates memory DCs by the dozen (TransparentBlt makes
+     * two each time), and each flush here woke the X server for nothing. */
+    if (!win4wine_external_shell()) XFlush( gdi_display );
     return physDev;
 }
 
