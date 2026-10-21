@@ -683,6 +683,8 @@ struct x11drv_win_data
     struct window_rects rects;  /* window rects in monitor DPI, relative to parent client area */
     struct host_window *parent; /* the host window parent, frame or embedder, NULL if root_window */
     XIC         xic;            /* X input context */
+    XPoint      xim_spot;       /* composition spot set before the XIC existed */
+    BOOL        has_xim_spot;   /* whether xim_spot is to be given to a new XIC */
     UINT        managed : 1;    /* is window managed? */
     UINT        embedded : 1;   /* is window an XEMBED client? */
     UINT        shaped : 1;     /* is window using a custom region shape? */

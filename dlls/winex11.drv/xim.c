@@ -35,6 +35,7 @@
 #include "x11drv.h"
 #include "imm.h"
 #include "wine/debug.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(xim);
 
@@ -506,7 +507,7 @@ static BOOL xic_destroy( XIC xic, XPointer user, XPointer arg )
     return TRUE;
 }
 
-static XIC xic_create( XIM xim, HWND hwnd, Window win )
+static XIC xic_create( XIM xim, HWND hwnd, Window win, const XPoint *initial_spot )
 {
     XICCallback destroy = {.callback = xic_destroy, .client_data = (XPointer)hwnd};
     XICCallback preedit_caret = {.callback = xic_preedit_caret, .client_data = (XPointer)hwnd};
@@ -517,7 +518,7 @@ static XIC xic_create( XIM xim, HWND hwnd, Window win )
     XICCallback status_done = {.callback = xic_status_done, .client_data = (XPointer)hwnd};
     XICCallback status_draw = {.callback = xic_status_draw, .client_data = (XPointer)hwnd};
     XICCallback status_start = {.callback = xic_status_start, .client_data = (XPointer)hwnd};
-    XPoint spot = {0};
+    XPoint spot = initial_spot ? *initial_spot : (XPoint){0};
     XVaNestedList preedit, status;
     XIC xic;
     XFontSet fontSet = x11drv_thread_data()->font_set;
@@ -543,6 +544,19 @@ static XIC xic_create( XIM xim, HWND hwnd, Window win )
     XFree( preedit );
     XFree( status );
 
+    /* win4wine: Xlib takes XNSpotLocation of an on-the-spot (callbacks) XIC only
+     * when it is set, not when the XIC is created: give the kept spot now, or
+     * the input method places the first candidate window at the window's corner */
+    if (xic && initial_spot && !(input_style & XIMPreeditPosition))
+    {
+        XVaNestedList attr = XVaCreateNestedList( 0, XNSpotLocation, &spot, NULL );
+        if (attr)
+        {
+            XSetICValues( xic, XNPreeditAttributes, attr, NULL );
+            XFree( attr );
+        }
+    }
+
     return xic;
 }
 
@@ -555,7 +569,8 @@ XIC X11DRV_get_ic( HWND hwnd )
     if (!(data = get_win_data( hwnd ))) return 0;
     x11drv_thread_data()->last_xic_hwnd = hwnd;
     if (!(ret = data->xic) && (xim = x11drv_thread_data()->xim))
-        ret = data->xic = xic_create( xim, hwnd, data->whole_window );
+        ret = data->xic = xic_create( xim, hwnd, data->whole_window,
+                                      data->has_xim_spot ? &data->xim_spot : NULL );
     release_win_data( data );
 
     return ret;
@@ -578,17 +593,33 @@ BOOL X11DRV_SetIMECompositionRect( HWND hwnd, RECT rect )
     XVaNestedList attr;
     XPoint xpoint;
 
-    if (!(input_style & XIMPreeditPosition))
+    /* win4wine: with on-the-spot (callbacks) the composition is drawn here,
+     * but the input method still places its candidate window at the spot */
+    if (!(input_style & XIMPreeditPosition) &&
+        !(win4wine_external_shell() && (input_style & XIMPreeditCallbacks)))
         return FALSE;
 
-    if (!(data = get_win_data( hwnd )) || !data->xic)
-    {
-        if (data) release_win_data( data );
-        return FALSE;
-    }
+    if (!(data = get_win_data( hwnd ))) return FALSE;
 
     xpoint.x = rect.left - data->rects.visible.left;
     xpoint.y = rect.top - data->rects.visible.top;
+    /* win4wine: the input method places its candidate window under the spot,
+     * which for over-the-spot is the text's top; on-the-spot text is ours,
+     * so give the bottom of the line to keep the window off it */
+    if (!(input_style & XIMPreeditPosition)) xpoint.y = rect.bottom - data->rects.visible.top;
+    if (!data->xic)
+    {
+        /* The XIC is made at the first key press or focus, often after the
+         * application placed its composition window. Keep the place for it,
+         * or the first composition shows at the window's corner. */
+        if (win4wine_external_shell())
+        {
+            data->xim_spot = xpoint;
+            data->has_xim_spot = TRUE;
+        }
+        release_win_data( data );
+        return FALSE;
+    }
     attr = XVaCreateNestedList( 0, XNSpotLocation, &xpoint, NULL );
     if (attr)
     {
