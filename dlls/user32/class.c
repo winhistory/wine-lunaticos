@@ -387,10 +387,21 @@ const WCHAR *external_shell_control_class( const WCHAR *name )
     for (i = 0; i < ARRAY_SIZE(names); i++) if (!wcsicmp( name, names[i] )) break;
     if (i == ARRAY_SIZE(names)) return NULL;
     if (classes[i][0]) return classes[i];
-    /* Only where comctl32 is the native one; Wine's own finds its classes itself. */
+    /* Only where XP's comctl32 is loaded; Wine's own finds its classes itself.
+     * A shell process such as rundll32 running XP's Display Properties may
+     * also have Wine's copy, requested by a module's manifest: XP's copy
+     * beside the executable (Wine patch 0016) still counts. */
     if (!(comctl32 = GetModuleHandleW( L"comctl32.dll" )) ||
         !memcmp( (IMAGE_DOS_HEADER *)comctl32 + 1, signature, sizeof(signature) ))
-        return NULL;
+    {
+        WCHAR path[MAX_PATH], *slash;
+        DWORD length = GetModuleFileNameW( NULL, path, ARRAY_SIZE(path) - 13 );
+        if (!length || length >= ARRAY_SIZE(path) - 13 || !(slash = wcsrchr( path, '\\' ))) return NULL;
+        lstrcpyW( slash + 1, L"comctl32.dll" );
+        if (!(comctl32 = GetModuleHandleW( path )) ||
+            !memcmp( (IMAGE_DOS_HEADER *)comctl32 + 1, signature, sizeof(signature) ))
+            return NULL;
+    }
     if (!(controls = LoadLibraryW( L"win4wine-controls.dll" ))) return NULL;
     register_control = (void *)GetProcAddress( controls, "Win4WineRegisterControl" );
     lstrcpyW( plain, L"Win4Wine" );
