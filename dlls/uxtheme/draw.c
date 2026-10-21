@@ -193,6 +193,34 @@ HRESULT WINAPI DrawThemeParentBackground(HWND hwnd, HDC hdc, RECT *prc)
 
 
 /***********************************************************************
+ *      DrawThemeParentBackgroundEx                         (UXTHEME.@)
+ *
+ * Windows 7's comctl32 calls it. DTPB_USECTLCOLORSTATIC fills with the brush
+ * that the parent gives for WM_CTLCOLORSTATIC; otherwise the parent paints as
+ * for DrawThemeParentBackground (DTPB_WINDOWDC and DTPB_USEERASEBKGND are the
+ * ways it already uses).
+ */
+HRESULT WINAPI DrawThemeParentBackgroundEx(HWND hwnd, HDC hdc, DWORD flags, const RECT *prc)
+{
+    RECT rect;
+    HBRUSH brush;
+
+    TRACE("(%p,%p,%#lx,%p)\n", hwnd, hdc, flags, prc);
+    if (flags & DTPB_USECTLCOLORSTATIC)
+    {
+        HWND parent = GetParent(hwnd) ? GetParent(hwnd) : hwnd;
+        if ((brush = (HBRUSH)SendMessageW(parent, WM_CTLCOLORSTATIC, (WPARAM)hdc, (LPARAM)hwnd)))
+        {
+            if (prc) rect = *prc;
+            else GetClientRect(hwnd, &rect);
+            FillRect(hdc, &rect, brush);
+            return S_OK;
+        }
+    }
+    return DrawThemeParentBackground(hwnd, hdc, (RECT *)prc);
+}
+
+/***********************************************************************
  *      DrawThemeBackground                                 (UXTHEME.@)
  */
 HRESULT WINAPI DrawThemeBackground(HTHEME hTheme, HDC hdc, int iPartId,

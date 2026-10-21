@@ -55,6 +55,12 @@ THEMEAPI DrawThemeBackgroundEx(HTHEME,HDC,int,int,const RECT*, const DTBGOPTS*);
 THEMEAPI DrawThemeEdge(HTHEME,HDC,int,int,const RECT*,UINT,UINT, RECT*);
 THEMEAPI DrawThemeIcon(HTHEME,HDC,int,int,const RECT*,HIMAGELIST,int);
 THEMEAPI DrawThemeParentBackground(HWND,HDC,RECT*);
+
+#define DTPB_WINDOWDC           0x00000001
+#define DTPB_USECTLCOLORSTATIC  0x00000002
+#define DTPB_USEERASEBKGND      0x00000004
+
+THEMEAPI DrawThemeParentBackgroundEx(HWND,HDC,DWORD,const RECT*);
 THEMEAPI DrawThemeText(HTHEME,HDC,int,int,LPCWSTR,int,DWORD,DWORD, const RECT*);
 
 #define DTT_GRAYED      0x1
