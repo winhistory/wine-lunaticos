@@ -22,6 +22,7 @@
 #include "user_private.h"
 #include "controls.h"
 #include "wine/debug.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(win);
 
@@ -79,6 +80,89 @@ static void default_ime_compositionA( HWND hwnd, WPARAM wparam, LPARAM lparam )
     HeapFree( GetProcessHeap(), 0, buf );
 }
 
+/* XP captures the Start panel through WM_PRINT before its show animation.
+ * The win32u default only prints the parent; include visible descendants in
+ * the caller's DC for the explicitly selected external shell. */
+static LRESULT external_shell_print( HWND hwnd, HDC dc, LPARAM flags )
+{
+    RECT rect, window;
+    POINT origin = {0};
+    HWND child;
+    int saved;
+
+    if ((flags & PRF_CHECKVISIBLE) && !IsWindowVisible( hwnd )) return 0;
+    if (!(saved = SaveDC( dc ))) return 0;
+    GetClientRect( hwnd, &rect );
+    if (flags & PRF_NONCLIENT)
+    {
+        NtUserMessageCall( hwnd, WM_PRINT, (WPARAM)dc, PRF_NONCLIENT, 0, NtUserDefWindowProc, FALSE );
+        GetWindowRect( hwnd, &window );
+        MapWindowPoints( hwnd, NULL, &origin, 1 );
+        OffsetViewportOrgEx( dc, origin.x - window.left, origin.y - window.top, NULL );
+    }
+    IntersectClipRect( dc, rect.left, rect.top, rect.right, rect.bottom );
+    if (flags & PRF_ERASEBKGND) SendMessageW( hwnd, WM_ERASEBKGND, (WPARAM)dc, 0 );
+    if (flags & PRF_CLIENT) SendMessageW( hwnd, WM_PRINTCLIENT, (WPARAM)dc, flags );
+    if (flags & PRF_CHILDREN)
+    {
+        /* Paint bottom-to-top so overlapping siblings preserve their Z order. */
+        child = GetWindow( hwnd, GW_CHILD );
+        if (child) child = GetWindow( child, GW_HWNDLAST );
+        for (; child; child = GetWindow( child, GW_HWNDPREV ))
+        {
+            int child_saved;
+            if (!(GetWindowLongW( child, GWL_STYLE ) & WS_VISIBLE)) continue;
+            if (!(child_saved = SaveDC( dc ))) continue;
+            if (flags & PRF_NONCLIENT)
+            {
+                GetWindowRect( child, &window );
+                MapWindowPoints( NULL, hwnd, (POINT *)&window, 2 );
+                origin.x = window.left;
+                origin.y = window.top;
+            }
+            else
+            {
+                origin.x = origin.y = 0;
+                MapWindowPoints( child, hwnd, &origin, 1 );
+            }
+            OffsetViewportOrgEx( dc, origin.x, origin.y, NULL );
+            SendMessageW( child, WM_PRINT, (WPARAM)dc, flags & ~PRF_OWNED );
+            RestoreDC( dc, child_saved );
+        }
+    }
+    RestoreDC( dc, saved );
+    if (flags & PRF_OWNED)
+    {
+        POINT parent = {0};
+        MapWindowPoints( hwnd, NULL, &parent, 1 );
+        if (flags & PRF_NONCLIENT)
+        {
+            GetWindowRect( hwnd, &window );
+            parent.x = window.left;
+            parent.y = window.top;
+        }
+        child = GetTopWindow( NULL );
+        if (child) child = GetWindow( child, GW_HWNDLAST );
+        for (; child; child = GetWindow( child, GW_HWNDPREV ))
+        {
+            if (GetWindow( child, GW_OWNER ) != hwnd || !IsWindowVisible( child )) continue;
+            if (!(saved = SaveDC( dc ))) continue;
+            GetWindowRect( child, &window );
+            origin.x = window.left;
+            origin.y = window.top;
+            if (!(flags & PRF_NONCLIENT))
+            {
+                origin.x = origin.y = 0;
+                MapWindowPoints( child, NULL, &origin, 1 );
+            }
+            OffsetViewportOrgEx( dc, origin.x - parent.x, origin.y - parent.y, NULL );
+            SendMessageW( child, WM_PRINT, (WPARAM)dc, flags );
+            RestoreDC( dc, saved );
+        }
+    }
+    return 0;
+}
+
 /***********************************************************************
  *              DefWindowProcA (USER32.@)
  *
@@ -101,6 +185,13 @@ LRESULT WINAPI DefWindowProcA( HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 
     switch(msg)
     {
+    case WM_PRINT:
+        if (win4wine_external_shell() && (lParam & (PRF_CHILDREN | PRF_OWNED)))
+            result = external_shell_print( hwnd, (HDC)wParam, lParam );
+        else
+            result = NtUserMessageCall( hwnd, msg, wParam, lParam, 0, NtUserDefWindowProc, TRUE );
+        break;
+
     case WM_SYSCOMMAND:
         result = NC_HandleSysCommand( hwnd, wParam, lParam );
         break;
@@ -166,6 +257,13 @@ LRESULT WINAPI DefWindowProcW(
 
     switch(msg)
     {
+    case WM_PRINT:
+        if (win4wine_external_shell() && (lParam & (PRF_CHILDREN | PRF_OWNED)))
+            result = external_shell_print( hwnd, (HDC)wParam, lParam );
+        else
+            result = NtUserMessageCall( hwnd, msg, wParam, lParam, 0, NtUserDefWindowProc, FALSE );
+        break;
+
     case WM_SYSCOMMAND:
         result = NC_HandleSysCommand( hwnd, wParam, lParam );
         break;

@@ -1814,7 +1814,7 @@ BOOL WINAPI NtUserDrawCaptionTemp( HWND hwnd, HDC hdc, const RECT *rect, HFONT f
 }
 
 /* Paint the non-client area for windows */
-static void nc_paint( HWND hwnd, HRGN clip )
+static void nc_paint( HWND hwnd, HRGN clip, HDC target )
 {
     HDC hdc;
     RECT rfuzz, rect, clip_rect;
@@ -1824,6 +1824,7 @@ static void nc_paint( HWND hwnd, HRGN clip )
     WORD flags;
     HRGN hrgn;
     RECT rectClient;
+    int saved = 0;
 
     if (!(win = get_win_ptr( hwnd )) || win == WND_OTHER_PROCESS) return;
     style = win->dwStyle;
@@ -1835,24 +1836,34 @@ static void nc_paint( HWND hwnd, HRGN clip )
 
     TRACE( "%p %d\n", hwnd, active );
 
-    get_client_rect_rel( hwnd, COORDS_SCREEN, &rectClient, get_thread_dpi() );
-    hrgn = NtGdiCreateRectRgn( rectClient.left, rectClient.top,
-                               rectClient.right, rectClient.bottom );
-
-    if (clip > (HRGN)1)
+    if (target)
     {
-        NtGdiCombineRgn( hrgn, clip, hrgn, RGN_DIFF );
-        hdc = NtUserGetDCEx( hwnd, hrgn, DCX_USESTYLE | DCX_WINDOW | DCX_INTERSECTRGN );
+        hdc = target;
+        if (!(saved = NtGdiSaveDC( hdc ))) return;
+        get_client_rect_rel( hwnd, COORDS_WINDOW, &rectClient, get_thread_dpi() );
+        NtGdiExcludeClipRect( hdc, rectClient.left, rectClient.top, rectClient.right, rectClient.bottom );
     }
     else
     {
-        hdc = NtUserGetDCEx( hwnd, hrgn, DCX_USESTYLE | DCX_WINDOW | DCX_EXCLUDERGN );
-    }
+        get_client_rect_rel( hwnd, COORDS_SCREEN, &rectClient, get_thread_dpi() );
+        hrgn = NtGdiCreateRectRgn( rectClient.left, rectClient.top,
+                                   rectClient.right, rectClient.bottom );
 
-    if (!hdc)
-    {
-        NtGdiDeleteObjectApp( hrgn );
-        return;
+        if (clip > (HRGN)1)
+        {
+            NtGdiCombineRgn( hrgn, clip, hrgn, RGN_DIFF );
+            hdc = NtUserGetDCEx( hwnd, hrgn, DCX_USESTYLE | DCX_WINDOW | DCX_INTERSECTRGN );
+        }
+        else
+        {
+            hdc = NtUserGetDCEx( hwnd, hrgn, DCX_USESTYLE | DCX_WINDOW | DCX_EXCLUDERGN );
+        }
+
+        if (!hdc)
+        {
+            NtGdiDeleteObjectApp( hrgn );
+            return;
+        }
     }
 
     get_window_rect_rel( hwnd, COORDS_WINDOW, &rect, get_thread_dpi() );
@@ -1918,7 +1929,8 @@ static void nc_paint( HWND hwnd, HRGN clip )
         fill_rect( hdc, &r, get_sys_color_brush( COLOR_BTNFACE ) );
     }
 
-    NtUserReleaseDC( hwnd, hdc );
+    if (target) NtGdiRestoreDC( hdc, saved );
+    else NtUserReleaseDC( hwnd, hdc );
 }
 
 static LRESULT handle_nc_paint( HWND hwnd , HRGN clip )
@@ -1928,7 +1940,7 @@ static LRESULT handle_nc_paint( HWND hwnd , HRGN clip )
 
     if (style & WS_VISIBLE)
     {
-        nc_paint( hwnd, clip );
+        nc_paint( hwnd, clip, NULL );
 
         if (parent == get_desktop_window())
             NtUserPostMessage( parent, WM_PARENTNOTIFY, WM_NCPAINT, (LPARAM)hwnd );
@@ -1951,7 +1963,7 @@ static LRESULT handle_nc_activate( HWND hwnd, WPARAM wparam, LPARAM lparam )
      */
     if (lparam != -1)
     {
-        nc_paint( hwnd, (HRGN)1 );
+        nc_paint( hwnd, (HRGN)1, NULL );
 
         if (NtUserGetAncestor( hwnd, GA_PARENT ) == get_desktop_window())
             NtUserPostMessage( get_desktop_window(), WM_PARENTNOTIFY, WM_NCACTIVATE, (LPARAM)hwnd );
@@ -3034,6 +3046,9 @@ LRESULT default_window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, 
     case WM_PRINT:
         if ((lparam & PRF_CHECKVISIBLE) && !is_window_visible ( hwnd )) break;
         result = 1;
+
+        if ((lparam & PRF_NONCLIENT) && win4wine_external_shell())
+            nc_paint( hwnd, 0, (HDC)wparam );
 
         if (lparam & (PRF_OWNED | PRF_NONCLIENT))
             WARN( "WM_PRINT message with unsupported lparam %lx\n", lparam );
