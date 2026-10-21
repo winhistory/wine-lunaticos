@@ -2943,6 +2943,11 @@ static void CB_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, in
         label_rect.right -= box_size.cx + text_offset;
     else
         label_rect.left += box_size.cx + text_offset;
+    /* XP starts the label at the offset itself; the label's one pixel text
+     * margin below would put it a pixel further right. Measured in the XP
+     * shell's Folder Options. */
+    if (COMCTL32_IsExternalAlias() && !(dwStyle & BS_LEFTTEXT || ex_style & WS_EX_RIGHT))
+        label_rect.left--;
 
     old_label_rect = label_rect;
     dtFlags = BUTTON_CalcLayoutRects(infoPtr, hDC, &label_rect, &image_rect, &text_rect);
@@ -3045,10 +3050,12 @@ static void GB_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, in
 
     bgRect = clientRect;
     GetTextMetricsW(hDC, &textMetric);
-    bgRect.top += (textMetric.tmHeight / 2) - 1;
+    /* XP draws the frame's top line a pixel lower and starts the caption a
+     * pixel further right, as measured in the XP shell's Folder Options. */
+    bgRect.top += (textMetric.tmHeight / 2) - (COMCTL32_IsExternalAlias() ? 0 : 1);
 
     labelRect = clientRect;
-    InflateRect(&labelRect, -7, 1);
+    InflateRect(&labelRect, COMCTL32_IsExternalAlias() ? -8 : -7, 1);
     dtFlags = BUTTON_CalcLayoutRects(infoPtr, hDC, &labelRect, &imageRect, &textRect);
     if (dtFlags != (UINT)-1 && !show_image_only(infoPtr))
     {
