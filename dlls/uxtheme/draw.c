@@ -108,7 +108,9 @@ static BOOL external_shell_taskbar_background(HWND hwnd, HDC dc, const RECT *cli
     int part, saved;
     HRESULT result;
 
-    if (!win4wine_external_shell() || !IsThemeActive()) return FALSE;
+    /* Windows 7's taskbar paints its children's backgrounds itself, and its
+     * notification area background is translucent. */
+    if (!win4wine_shell() || !IsThemeActive() || win4wine_shell() == WIN4WINE_SHELL_WIN7) return FALSE;
     while (tray)
     {
         if (GetClassNameW(tray, name, ARRAY_SIZE(name)))

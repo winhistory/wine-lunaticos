@@ -130,7 +130,7 @@ void UXTHEME_InstallExternalClock(HWND hwnd, const WCHAR *app, const WCHAR *clas
         return;
     }
 
-    if (!win4wine_external_shell() ||
+    if (!win4wine_shell() || win4wine_shell() == WIN4WINE_SHELL_WIN7 ||
         !enabled ||
         !GetClassNameW(hwnd, name, ARRAY_SIZE(name)) || lstrcmpW(name, L"TrayClockWClass") ||
         !GetClassNameW(parent, name, ARRAY_SIZE(name)) || lstrcmpW(name, L"TrayNotifyWnd") ||
