@@ -3196,7 +3196,14 @@ static UINT freetype_get_glyph_outline( struct gdi_font *font, UINT glyph, UINT 
                    !(load_flags & FT_LOAD_NO_HINTING) && !has_bitmap_strike( font );
     if (xp_cleartype) load_flags = get_load_flags( GGO_BITMAP );
 
-    if (matrices || format != GGO_BITMAP) load_flags |= FT_LOAD_NO_BITMAP;
+    /* Windows 7 draws a linked font's sizes that have embedded bitmaps, such
+     * as MS UI Gothic's in Tahoma, with those bitmaps, also in ClearType or
+     * antialiased text (seen on Windows 7 SP1 with linkw.exe). */
+    if (font->base_font && !matrices && !vertical_metrics && !(load_flags & FT_LOAD_NO_HINTING) &&
+        format != GGO_BITMAP && format != GGO_METRICS && format != GGO_NATIVE && format != GGO_BEZIER &&
+        has_bitmap_strike( font ) && win4wine_shell() == WIN4WINE_SHELL_WIN7)
+        load_flags = get_load_flags( GGO_BITMAP );
+    else if (matrices || format != GGO_BITMAP) load_flags |= FT_LOAD_NO_BITMAP;
     if (vertical_metrics) load_flags |= FT_LOAD_VERTICAL_LAYOUT;
 
     err = pFT_Load_Glyph(ft_face, glyph, load_flags & FT_LOAD_NO_HINTING ? load_flags : load_flags | FT_LOAD_PEDANTIC);

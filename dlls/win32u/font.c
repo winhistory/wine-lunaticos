@@ -2750,15 +2750,27 @@ static UINT get_GSUB_vert_glyph( struct gdi_font *font, UINT glyph )
     return GSUB_apply_feature( font->gsub_table, font->vert_feature, glyph );
 }
 
+/* Windows 7 sizes a linked font from the base font's em, not its LOGFONT
+ * (a cell height asks for the base's em), and draws em 11 and 13 with the
+ * linked font's 12 and 15: measured on Windows 7 SP1 (Japanese, 96 dpi)
+ * with Tahoma, Microsoft Sans Serif and Segoe UI from 1 to 40 pixels, the
+ * glyphs identical to MS UI Gothic's at those sizes. */
+static int win7_linked_ppem( int ppem )
+{
+    return ppem == 11 ? 12 : ppem == 13 ? 15 : ppem;
+}
+
 static void add_child_font( struct gdi_font *font, const WCHAR *family_name )
 {
     FONTSIGNATURE fs = {{0}};
     struct gdi_font *child;
     struct gdi_font_face *face;
+    LOGFONTW lf = font->lf;
 
-    if (!(face = find_matching_face_by_name( family_name, NULL, &font->lf, fs, FALSE, NULL ))) return;
+    if (win4wine_shell() == WIN4WINE_SHELL_WIN7 && font->ppem > 0) lf.lfHeight = -win7_linked_ppem( font->ppem );
+    if (!(face = find_matching_face_by_name( family_name, NULL, &lf, fs, FALSE, NULL ))) return;
 
-    if (!(child = create_gdi_font( face, family_name, &font->lf ))) return;
+    if (!(child = create_gdi_font( face, family_name, &lf ))) return;
     child->matrix = font->matrix;
     child->can_use_bitmap = font->can_use_bitmap;
     child->scale_y = font->scale_y;
