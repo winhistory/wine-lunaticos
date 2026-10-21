@@ -948,6 +948,11 @@ static BOOL UITOOLS95_DrawFrameCaption(HDC dc, LPRECT r, UINT uFlags)
         return FALSE;
     }
     
+    /* XP measurements of public DrawFrameControl output for 10..30px high
+     * buttons: the Marlett em is the square side minus 4, drawn from 2px
+     * inside the square and moved by 1px when pushed. */
+    if (win4wine_external_shell() && SmallDiam > 2)
+        SmallDiam -= 2;
     hf = CreateFontW(-SmallDiam, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                     SYMBOL_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                     DEFAULT_QUALITY, FIXED_PITCH|FF_DONTCARE, L"Marlett");
@@ -956,6 +961,13 @@ static BOOL UITOOLS95_DrawFrameCaption(HDC dc, LPRECT r, UINT uFlags)
     clrsave = GetTextColor(dc);
     hfsave = SelectObject(dc, hf);
     GetTextExtentPoint32W(dc, str, 1, &size);
+    if (win4wine_external_shell())
+    {
+        int offset = uFlags & DFCS_PUSHED ? 3 : 2;
+        size.cx = size.cy = 0;
+        xc = myr.left + offset;
+        yc = myr.top + offset;
+    }
 
     if(uFlags & DFCS_INACTIVE)
     {
