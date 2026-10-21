@@ -431,6 +431,7 @@ typedef struct tagME_TextEditor
   DWORD freeze_count;
   /*for IME */
   int imeStartIndex;
+  int imeLength; /* win4wine: the composition string's length, in the text */
   DWORD selofs; /* The size of the selection bar on the left side of control */
   ME_SelectionType nSelectionType;
 
