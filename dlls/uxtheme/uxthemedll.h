@@ -126,4 +126,7 @@ LRESULT WINAPI UXTHEME_ScrollbarWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
 /* Full alpha blending */
 #define ALPHABLEND_FULL             2
 
+BOOL MSSTYLES_ActiveThemeFormat4(void);
+int MSSTYLES_AppliedPaddedBorder(void);
+
 #endif /* __WINE_UXTHEMEDLL_H */

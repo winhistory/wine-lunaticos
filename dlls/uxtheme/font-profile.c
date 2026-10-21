@@ -155,15 +155,16 @@ void UXTHEME_ApplyExternalFonts(PTHEME_FILE file)
     BOOL dirty = FALSE;
     if (!(key = open_profile(file))) return;
     previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_UNAWARE);
-    metrics.cbSize = sizeof(metrics);
-    if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0))
+    /* The structure without iPaddedBorderWidth keeps the padded border on SET */
+    metrics.cbSize = FIELD_OFFSET(NONCLIENTMETRICSW, iPaddedBorderWidth);
+    if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, metrics.cbSize, &metrics, 0))
     {
         dirty |= read_font(key, L"CaptionFont", 96, &metrics.lfCaptionFont);
         dirty |= read_font(key, L"SmallCaptionFont", 96, &metrics.lfSmCaptionFont);
         dirty |= read_font(key, L"MenuFont", 96, &metrics.lfMenuFont);
         dirty |= read_font(key, L"StatusFont", 96, &metrics.lfStatusFont);
         dirty |= read_font(key, L"MessageFont", 96, &metrics.lfMessageFont);
-        if (dirty) SystemParametersInfoW(SPI_SETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0);
+        if (dirty) SystemParametersInfoW(SPI_SETNONCLIENTMETRICS, metrics.cbSize, &metrics, 0);
     }
     if (read_font(key, L"IconFont", 96, &icon))
         SystemParametersInfoW(SPI_SETICONTITLELOGFONT, sizeof(icon), &icon, 0);

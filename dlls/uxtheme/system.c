@@ -505,8 +505,24 @@ static void UXTHEME_SaveSystemMetrics(struct system_metrics *metrics, BOOL send_
 
     old_context = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_UNAWARE);
 
-    SystemParametersInfoW(SPI_SETNONCLIENTMETRICS, sizeof(metrics->non_client_metrics),
-                          &metrics->non_client_metrics, SPIF_UPDATEINIFILE);
+    if (bThemeActive && MSSTYLES_AppliedPaddedBorder() >= 0)
+    {
+        /* SPI_GETNONCLIENTMETRICS counts the padded border in the border; the
+         * whole structure stores them apart (the style's 1 and 4 on Windows 7) */
+        NONCLIENTMETRICSW nm = metrics->non_client_metrics;
+        nm.iPaddedBorderWidth = MSSTYLES_AppliedPaddedBorder();
+        nm.iBorderWidth -= nm.iPaddedBorderWidth;
+        SystemParametersInfoW(SPI_SETNONCLIENTMETRICS, sizeof(nm), &nm, SPIF_UPDATEINIFILE);
+    }
+    else
+    {
+        /* Without iPaddedBorderWidth: the saved border includes the padded
+         * border, which stays as it is (as on Windows 7). */
+        metrics->non_client_metrics.cbSize = FIELD_OFFSET(NONCLIENTMETRICSW, iPaddedBorderWidth);
+        SystemParametersInfoW(SPI_SETNONCLIENTMETRICS, metrics->non_client_metrics.cbSize,
+                              &metrics->non_client_metrics, SPIF_UPDATEINIFILE);
+        metrics->non_client_metrics.cbSize = sizeof(metrics->non_client_metrics);
+    }
     SystemParametersInfoW(SPI_SETICONTITLELOGFONT, sizeof(metrics->icon_title_font),
                           &metrics->icon_title_font, SPIF_UPDATEINIFILE);
     SystemParametersInfoW(SPI_SETGRADIENTCAPTIONS, 0, (void *)(INT_PTR)metrics->gradient_caption,

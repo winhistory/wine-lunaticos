@@ -252,6 +252,20 @@ void MSSTYLES_CloseThemeFile(PTHEME_FILE tf)
     }
 }
 
+/* The padded border that the active visual style set, or -1 */
+static int applied_padded_border = -1;
+
+int MSSTYLES_AppliedPaddedBorder(void)
+{
+    return applied_padded_border;
+}
+
+/* Whether the active visual style is Vista's and Windows 7's (format 4) */
+BOOL MSSTYLES_ActiveThemeFormat4(void)
+{
+    return tfActiveTheme && tfActiveTheme->version == MSSTYLES_VERSION_V4;
+}
+
 /***********************************************************************
  *      MSSTYLES_SetActiveTheme
  *
@@ -813,6 +827,7 @@ struct PARSENONCLIENTSTATE
     NONCLIENTMETRICSW metrics;
     BOOL metricsDirty;
     LOGFONTW iconTitleFont;
+    SIZE captionButton, smallCaptionButton;   /* format 4: the close buttons' image sizes */
 };
 
 static inline void parse_init_nonclient (struct PARSENONCLIENTSTATE* state)
@@ -928,11 +943,36 @@ static BOOL parse_handle_nonclient_size (struct PARSENONCLIENTSTATE* state,
                 state->metrics.iMenuHeight = size;
                 state->metricsDirty = TRUE;
                 break;
+            case TMT_PADDEDBORDERWIDTH:
+                state->metrics.iPaddedBorderWidth = size;
+                state->metricsDirty = TRUE;
+                break;
         }
         return TRUE;
     }
     else
         return FALSE;
+}
+
+/* Windows 7 sizes the caption buttons by its visual style: a button is as
+ * high as the caption and as wide as the close button's image is for that
+ * height (Aero's 28x17 gives 35 for the 21 pixel caption, its small close
+ * button 13x13 a square), whatever width the metrics give (measured with
+ * SPI_SETNONCLIENTMETRICS and GetSystemMetrics on Windows 7 SP1). */
+static void caption_button_widths(struct PARSENONCLIENTSTATE *state)
+{
+    PTHEME_CLASS window;
+    SIZE size;
+
+    if (!(window = MSSTYLES_OpenThemeClass(NULL, L"Window", 96))) return;
+    if (SUCCEEDED(GetThemePartSize((HTHEME)window, NULL, WP_CLOSEBUTTON, CBS_NORMAL, NULL, TS_TRUE, &size)) &&
+        size.cy > 0)
+        state->captionButton = size;
+    if (SUCCEEDED(GetThemePartSize((HTHEME)window, NULL, WP_SMALLCLOSEBUTTON, CBS_NORMAL, NULL, TS_TRUE, &size)) &&
+        size.cy > 0)
+        state->smallCaptionButton = size;
+    if (state->captionButton.cy || state->smallCaptionButton.cy) state->metricsDirty = TRUE;
+    MSSTYLES_CloseThemeClass(window);
 }
 
 static void parse_apply_nonclient (struct PARSENONCLIENTSTATE* state)
@@ -944,6 +984,20 @@ static void parse_apply_nonclient (struct PARSENONCLIENTSTATE* state)
         old_context = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_UNAWARE);
         SystemParametersInfoW (SPI_SETNONCLIENTMETRICS, sizeof (state->metrics),
             &state->metrics, 0);
+        applied_padded_border = state->metrics.iPaddedBorderWidth;
+        if (state->captionButton.cy || state->smallCaptionButton.cy)
+        {
+            /* the caption heights as the fonts raised them (Meiryo's small caption is 20, not 17) */
+            NONCLIENTMETRICSW metrics = {sizeof(metrics)};
+            SystemParametersInfoW (SPI_GETNONCLIENTMETRICS, sizeof (metrics), &metrics, 0);
+            if (state->captionButton.cy)
+                state->metrics.iCaptionWidth = MulDiv (metrics.iCaptionHeight, state->captionButton.cx,
+                                                       state->captionButton.cy);
+            if (state->smallCaptionButton.cy)
+                state->metrics.iSmCaptionWidth = MulDiv (metrics.iSmCaptionHeight, state->smallCaptionButton.cx,
+                                                         state->smallCaptionButton.cy);
+            SystemParametersInfoW (SPI_SETNONCLIENTMETRICS, sizeof (state->metrics), &state->metrics, 0);
+        }
         SystemParametersInfoW (SPI_SETICONTITLELOGFONT, sizeof (state->iconTitleFont),
             &state->iconTitleFont, 0);
         SetThreadDpiAwarenessContext(old_context);
@@ -2160,7 +2214,7 @@ static void MSSTYLES_ParseThemeV4(PTHEME_FILE tf, BOOL setMetrics)
                 SystemParametersInfoW(SPI_SETFLATMENU, 0, (PVOID)(INT_PTR)(*value == 'T'), 0);
             else if (rec->id >= TMT_FIRSTFONT && rec->id <= TMT_LASTFONT)
                 parse_handle_nonclient_font(&nonClientState, rec->id, value, lstrlenW(value));
-            else if (rec->id >= TMT_FIRSTSIZE && rec->id <= TMT_LASTSIZE)
+            else if ((rec->id >= TMT_FIRSTSIZE && rec->id <= TMT_LASTSIZE) || rec->id == TMT_PADDEDBORDERWIDTH)
                 parse_handle_nonclient_size(&nonClientState, rec->id, value, lstrlenW(value));
             MSSTYLES_AddMetric(tf, rec->type, rec->id, value, lstrlenW(value));
             continue;
@@ -2173,11 +2227,7 @@ static void MSSTYLES_ParseThemeV4(PTHEME_FILE tf, BOOL setMetrics)
         ps = MSSTYLES_AddPartState(cls, rec->part, rec->state);
         MSSTYLES_AddProperty(ps, rec->type, rec->id, value, lstrlenW(value), !lstrcmpiW(name, L"globals"));
     }
-    if (setMetrics)
-    {
-        parse_apply_color(&colorState);
-        parse_apply_nonclient(&nonClientState);
-    }
+    if (setMetrics) parse_apply_color(&colorState);
 
     /* An application's class takes what it lacks from the class of the same
      * name, and every class from globals. */
@@ -2213,6 +2263,11 @@ static void MSSTYLES_ParseThemeV4(PTHEME_FILE tf, BOOL setMetrics)
     }
     free(names);
     if (!tf->classes) ERR("Failed to parse format 4 theme\n");
+    if (setMetrics)
+    {
+        caption_button_widths(&nonClientState);
+        parse_apply_nonclient(&nonClientState);
+    }
 }
 
 extern HRESULT WINAPI WICCreateImagingFactory_Proxy(UINT version, IWICImagingFactory **factory);

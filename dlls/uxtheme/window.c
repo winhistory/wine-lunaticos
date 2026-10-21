@@ -356,9 +356,15 @@ static void themed_caption_geometry(HWND hwnd, HTHEME theme, RECT *caption, RECT
     if (SUCCEEDED(GetThemePartSize(theme, NULL, WP_CAPTION, CS_ACTIVE, NULL, TS_TRUE, &image)))
         caption->bottom = min(caption->bottom, MulDiv(image.cy, dpi, 96));
     /* The buttons are square, 4px less than SM_CYSIZE: the assets' 21x21 at
-     * 96 DPI, 27x27 at 120 DPI (measured on XP). */
+     * 96 DPI, 27x27 at 120 DPI (measured on XP). Windows 7's are 4px less
+     * than SM_CXSIZE by SM_CYSIZE, which its visual style makes as wide as
+     * the close button's image (31x17 for its 35x21; TITLEBARINFOEX and the
+     * pixels on Windows 7 SP1). */
     if (SUCCEEDED(GetThemePartSize(theme, NULL, WP_CLOSEBUTTON, CBS_NORMAL, NULL, TS_TRUE, &image)))
+    {
         width = height = GetSystemMetrics(SM_CYSIZE) - 4;
+        if (MSSTYLES_ActiveThemeFormat4()) width = GetSystemMetrics(SM_CXSIZE) - 4;
+    }
     buttons[0].right = window.right - border_x - 2;
     buttons[0].left = buttons[0].right - width;
     buttons[0].bottom = caption->bottom - padding;

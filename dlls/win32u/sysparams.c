@@ -6442,7 +6442,16 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
         {
             get_entry( &entry_PADDEDBORDERWIDTH, 0, &padded_border );
 
-            ret = set_entry( &entry_BORDER, nm->iBorderWidth - padded_border, NULL, winini ) &&
+            /* The full structure stores both widths as given (Windows 7: a
+             * border of 1 and a padded border of 4 give SM_CXFRAME 8); the
+             * older one keeps the padded border and takes it from the border. */
+            if (nm->cbSize == sizeof(NONCLIENTMETRICSW))
+            {
+                ret = set_entry( &entry_PADDEDBORDERWIDTH, nm->iPaddedBorderWidth, NULL, winini );
+                padded_border = 0;
+            }
+            else ret = TRUE;
+            ret = ret && set_entry( &entry_BORDER, nm->iBorderWidth - padded_border, NULL, winini ) &&
                   set_entry( &entry_SCROLLWIDTH, nm->iScrollWidth, NULL, winini ) &&
                   set_entry( &entry_SCROLLHEIGHT, nm->iScrollHeight, NULL, winini ) &&
                   set_entry( &entry_CAPTIONWIDTH, nm->iCaptionWidth, NULL, winini ) &&
@@ -7227,13 +7236,15 @@ int get_system_metrics( int index )
         NtUserSystemParametersInfo( SPI_GETNONCLIENTMETRICS, 0, &ncm, 0 );
         return ncm.iCaptionHeight;
     case SM_CXFRAME:
-        get_entry( &entry_BORDER, 0, &ret );
-        ret = max( ret, 1 );
-        return get_system_metrics( SM_CXDLGFRAME ) + ret;
     case SM_CYFRAME:
+    {
+        int padded = 0;
+        /* the padded border is part of the sizing frame (Windows Vista and later) */
         get_entry( &entry_BORDER, 0, &ret );
-        ret = max( ret, 1 );
-        return get_system_metrics( SM_CYDLGFRAME ) + ret;
+        get_entry( &entry_PADDEDBORDERWIDTH, 0, &padded );
+        ret = max( ret, 1 ) + max( padded, 0 );
+        return get_system_metrics( index == SM_CXFRAME ? SM_CXDLGFRAME : SM_CYDLGFRAME ) + ret;
+    }
     case SM_CXMINTRACK:
         return get_system_metrics( SM_CXMIN );
     case SM_CYMINTRACK:
@@ -7436,13 +7447,14 @@ static int get_system_metrics_for_dpi( int index, unsigned int dpi )
         NtUserSystemParametersInfoForDpi( SPI_GETNONCLIENTMETRICS, 0, &ncm, 0, dpi );
         return ncm.iCaptionHeight;
     case SM_CXFRAME:
-        get_entry_dpi( &entry_BORDER, 0, &ret, dpi );
-        ret = max( ret, 1 );
-        return get_system_metrics_for_dpi( SM_CXDLGFRAME, dpi ) + ret;
     case SM_CYFRAME:
+    {
+        int padded = 0;
         get_entry_dpi( &entry_BORDER, 0, &ret, dpi );
-        ret = max( ret, 1 );
-        return get_system_metrics_for_dpi( SM_CYDLGFRAME, dpi ) + ret;
+        get_entry_dpi( &entry_PADDEDBORDERWIDTH, 0, &padded, dpi );
+        ret = max( ret, 1 ) + max( padded, 0 );
+        return get_system_metrics_for_dpi( index == SM_CXFRAME ? SM_CXDLGFRAME : SM_CYDLGFRAME, dpi ) + ret;
+    }
     case SM_CXICONSPACING:
         im.cbSize = sizeof(im);
         NtUserSystemParametersInfoForDpi( SPI_GETICONMETRICS, sizeof(im), &im, 0, dpi );
