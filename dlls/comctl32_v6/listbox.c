@@ -672,6 +672,7 @@ static void LISTBOX_PaintItem( LB_DESCR *descr, HDC hdc, const RECT *rect,
     else
     {
         COLORREF oldText = 0, oldBk = 0;
+        int text_x;
 
         if (action == ODA_FOCUS)
         {
@@ -687,19 +688,21 @@ static void LISTBOX_PaintItem( LB_DESCR *descr, HDC hdc, const RECT *rect,
         TRACE("[%p]: painting %d (%s) action=%02x rect=%s\n",
               descr->self, index, debugstr_w(item_str), action,
               wine_dbgstr_rect(rect) );
+        /* Windows 7 SP1 starts the text a pixel further right */
+        text_x = rect->left + (COMCTL32_IsWin7Shell() ? 2 : 1);
         if (!item_str)
-            ExtTextOutW( hdc, rect->left + 1, rect->top,
+            ExtTextOutW( hdc, text_x, rect->top,
                            ETO_OPAQUE | ETO_CLIPPED, rect, NULL, 0, NULL );
         else if (!(descr->style & LBS_USETABSTOPS))
-            ExtTextOutW( hdc, rect->left + 1, rect->top,
+            ExtTextOutW( hdc, text_x, rect->top,
                          ETO_OPAQUE | ETO_CLIPPED, rect, item_str,
                          lstrlenW(item_str), NULL );
         else
 	{
 	    /* Output empty string to paint background in the full width. */
-            ExtTextOutW( hdc, rect->left + 1, rect->top,
+            ExtTextOutW( hdc, text_x, rect->top,
                          ETO_OPAQUE | ETO_CLIPPED, rect, NULL, 0, NULL );
-            TabbedTextOutW( hdc, rect->left + 1 , rect->top,
+            TabbedTextOutW( hdc, text_x, rect->top,
                             item_str, lstrlenW(item_str),
                             descr->nb_tabs, descr->tabs, 0);
 	}

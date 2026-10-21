@@ -261,6 +261,7 @@ extern void STATIC_Register(void);
 extern void STATIC_Register_Name(const WCHAR *name);
 extern BOOL COMCTL32_IsExternalAlias(void);
 #endif
+extern BOOL COMCTL32_IsWin7Shell(void);
 extern void ANIMATE_Register(void);
 extern void COMBOEX_Register(void);
 extern void DATETIME_Register(void);

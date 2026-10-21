@@ -144,6 +144,7 @@ typedef struct
 	 */
 	SCRIPT_LOGATTR *logAttr;
 	SCRIPT_STRING_ANALYSIS ssa; /* Uniscribe Data for single line controls */
+	BOOL hot;               /* the mouse is over it (Windows 7's border) */
 } EDITSTATE;
 
 
@@ -3639,6 +3640,40 @@ static void EDIT_WM_Paint(EDITSTATE *es, HDC hdc)
             EndPaint(es->hwndSelf, &ps);
 }
 
+/* Windows 7 SP1 frames a themed edit control with the style's edit border
+ * for its scroll bars, blue under the mouse and when focused */
+static int win7_edit_border(HWND hwnd, HTHEME theme, int *state)
+{
+    DWORD style = GetWindowLongW(hwnd, GWL_STYLE);
+    EDITSTATE *es = (EDITSTATE *)GetWindowLongPtrW(hwnd, 0);
+
+    if (!COMCTL32_IsWin7Shell() || !IsThemePartDefined(theme, EP_EDITBORDER_NOSCROLL, 0)) return 0;
+    if (!IsWindowEnabled(hwnd)) *state = EPSN_DISABLED;
+    else if (GetFocus() == hwnd) *state = EPSN_FOCUSED;
+    else if (es && es->hot) *state = EPSN_HOT;
+    else *state = EPSN_NORMAL;
+    if ((style & (WS_HSCROLL | WS_VSCROLL)) == (WS_HSCROLL | WS_VSCROLL)) return EP_EDITBORDER_HVSCROLL;
+    if (style & WS_VSCROLL) return EP_EDITBORDER_VSCROLL;
+    if (style & WS_HSCROLL) return EP_EDITBORDER_HSCROLL;
+    return EP_EDITBORDER_NOSCROLL;
+}
+
+/* the border's hot state follows the mouse */
+static void EDIT_TrackHot(EDITSTATE *es, BOOL hot)
+{
+    HTHEME theme = GetWindowTheme(es->hwndSelf);
+    int state;
+
+    if (es->hot == hot || !theme || !win7_edit_border(es->hwndSelf, theme, &state)) return;
+    es->hot = hot;
+    if (hot)
+    {
+        TRACKMOUSEEVENT event = { sizeof(event), TME_LEAVE, es->hwndSelf, 0 };
+        TrackMouseEvent(&event);
+    }
+    RedrawWindow(es->hwndSelf, NULL, NULL, RDW_FRAME | RDW_INVALIDATE | RDW_NOCHILDREN);
+}
+
 static void EDIT_WM_NCPaint(HWND hwnd, HRGN region)
 {
     DWORD exStyle = GetWindowLongW(hwnd, GWL_EXSTYLE);
@@ -3651,7 +3686,7 @@ static void EDIT_WM_NCPaint(HWND hwnd, HRGN region)
         RECT r;
         int cxEdge = GetSystemMetrics(SM_CXEDGE),
             cyEdge = GetSystemMetrics(SM_CYEDGE);
-        const int part = EP_EDITTEXT;
+        int part = EP_EDITTEXT;
         int state = ETS_NORMAL;
         DWORD dwStyle = GetWindowLongW(hwnd, GWL_STYLE);
 
@@ -3661,6 +3696,14 @@ static void EDIT_WM_NCPaint(HWND hwnd, HRGN region)
             state = ETS_READONLY;
         else if (GetFocus() == hwnd)
             state = ETS_FOCUSED;
+        {
+            int border_state, border = win7_edit_border(hwnd, theme, &border_state);
+            if (border)
+            {
+                part = border;
+                state = border_state;
+            }
+        }
 
         GetWindowRect(hwnd, &r);
 
@@ -4866,7 +4909,12 @@ static LRESULT CALLBACK EDIT_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
         break;
 
     case WM_MOUSEMOVE:
+        EDIT_TrackHot(es, TRUE);
         result = EDIT_WM_MouseMove(es, (short)LOWORD(lParam), (short)HIWORD(lParam));
+        break;
+
+    case WM_MOUSELEAVE:
+        EDIT_TrackHot(es, FALSE);
         break;
 
     case WM_PRINTCLIENT:

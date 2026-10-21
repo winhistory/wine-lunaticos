@@ -64,6 +64,7 @@
 #include "commctrl.h"
 #include "comctl32.h"
 #include "wine/debug.h"
+#include "wine/win4wine.h"
 #include <math.h>
 
 WINE_DEFAULT_DEBUG_CHANNEL(tab);
@@ -653,7 +654,10 @@ TAB_LButtonDown (TAB_INFO *infoPtr, WPARAM wParam, LPARAM lParam)
     TAB_RelayEvent (infoPtr->hwndToolTip, infoPtr->hwnd,
 		    WM_LBUTTONDOWN, wParam, lParam);
 
-  if (!(infoPtr->dwStyle & TCS_FOCUSNEVER)) {
+  /* Windows takes the focus only with TCS_FOCUSONBUTTONDOWN (tests/tab-focus.c
+   * on Windows 7 SP1) */
+  if (!(infoPtr->dwStyle & TCS_FOCUSNEVER) &&
+      (!win4wine_external_shell() || (infoPtr->dwStyle & TCS_FOCUSONBUTTONDOWN))) {
     SetFocus (infoPtr->hwnd);
   }
 
@@ -1673,10 +1677,11 @@ TAB_DrawItemInterior(const TAB_INFO *infoPtr, HDC hdc, INT iItem, RECT *drawRect
   /* Clear interior */
   TAB_EraseTabInterior (infoPtr, hdc, iItem, drawRect);
 
-  /* Draw the focus rectangle */
+  /* Draw the focus rectangle (Windows 7 hides it until the keyboard is used) */
   if (!(infoPtr->dwStyle & TCS_FOCUSNEVER) &&
       (GetFocus() == infoPtr->hwnd) &&
-      (iItem == infoPtr->uFocus) )
+      (iItem == infoPtr->uFocus) &&
+      !(COMCTL32_IsWin7Shell() && (SendMessageW(infoPtr->hwnd, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS)))
   {
     RECT rFocus = *drawRect;
 
@@ -1864,7 +1869,17 @@ TAB_DrawItemInterior(const TAB_INFO *infoPtr, HDC hdc, INT iItem, RECT *drawRect
       if(infoPtr->dwStyle & TCS_VERTICAL)
         center_offset_h = ((drawRect->bottom - drawRect->top) - (rcText.right - rcText.left)) / 2;
       else
+      {
         center_offset_h = ((drawRect->right - drawRect->left) - (rcText.right - rcText.left)) / 2;
+        /* Windows 7 SP1 starts the text at the padding from the item's
+         * edge in a tab widened to the minimum width instead of centering it
+         * (the selected tab is drawn larger by SELECTED_TAB_OFFSET) */
+        if (COMCTL32_IsWin7Shell())
+        {
+          INT padding = infoPtr->uHItemPadding + (iItem == infoPtr->iSelected ? SELECTED_TAB_OFFSET : 0);
+          center_offset_h = min(center_offset_h, padding);
+        }
+      }
 
     if(infoPtr->dwStyle & TCS_VERTICAL)
     {
@@ -1881,11 +1896,12 @@ TAB_DrawItemInterior(const TAB_INFO *infoPtr, HDC hdc, INT iItem, RECT *drawRect
       center_offset_v = ((drawRect->bottom - drawRect->top) - (rcText.bottom - rcText.top)) / 2;
     }
 
-    /* if an item is selected, the text is shifted up instead of down */
+    /* if an item is selected, the text is shifted up instead of down
+     * (a pixel further down on Windows 7 SP1) */
     if (iItem == infoPtr->iSelected)
         center_offset_v -= infoPtr->uVItemPadding / 2;
     else
-        center_offset_v += infoPtr->uVItemPadding / 2;
+        center_offset_v += (infoPtr->uVItemPadding + (COMCTL32_IsWin7Shell() ? 1 : 0)) / 2;
 
     if (center_offset_v < 0)
       center_offset_v = 0;
@@ -2003,7 +2019,15 @@ static void TAB_DrawItemThemeBackground(const TAB_INFO *infoPtr, HDC hdc, INT iI
         stateId = TIS_FOCUSED;
 
     /* Adjust rectangle for bottommost row */
-    if (TAB_GetItem(infoPtr, iItem)->rect.top == infoPtr->uNumRows - 1)
+    if (COMCTL32_IsWin7Shell() && iItem != infoPtr->iSelected)
+    {
+        /* Windows 7 SP1: unselected tabs as tall as the item, the last of a
+         * row two pixels narrower */
+        if (iItem + 1 == infoPtr->uNumItem ||
+            TAB_GetItem(infoPtr, iItem + 1)->rect.top != TAB_GetItem(infoPtr, iItem)->rect.top)
+            contentRect->right -= 2;
+    }
+    else if (TAB_GetItem(infoPtr, iItem)->rect.top == infoPtr->uNumRows - 1)
         contentRect->bottom += 3;
 
     DrawThemeBackground(theme, hdc, partIds[partIndex], stateId, contentRect, NULL);

@@ -33,6 +33,7 @@
 #include "wine/debug.h"
 
 #include "comctl32.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(combo);
 
@@ -81,6 +82,17 @@ static void CBResetPos(HEADCOMBO *combo);
 static BOOL is_external_alias(void)
 {
     return COMCTL32_IsExternalAlias();
+}
+
+/* Windows 7's (a version 4 style's) drop-down lists are drawn as a button
+ * with the arrow alone, the whole box hot under the mouse; the text sits in
+ * the box three pixels in, up to three pixels before the 17 pixel arrow,
+ * with the focus rectangle around it. Measured on Windows 7 SP1 against
+ * its comctl32 6. */
+static BOOL is_themed_drop_list(const HEADCOMBO *lphc, HTHEME theme)
+{
+    return theme && CB_GETTYPE(lphc) == CBS_DROPDOWNLIST && win4wine_external_shell() &&
+           IsThemePartDefined(theme, CP_READONLY, 0);
 }
 
 /***********************************************************************
@@ -345,7 +357,14 @@ static void CBCalcPlacement(HEADCOMBO *combo)
 
         /* XP's themed ComboBox insets its button only by the one pixel frame
          * and lets it fill the client height; measured on the folder address bar. */
-        if (is_external_alias() && GetWindowTheme(combo->self))
+        if (is_themed_drop_list(combo, GetWindowTheme(combo->self)))
+        {
+            RECT client;
+            GetClientRect(combo->self, &client);
+            SetRect(&combo->buttonRect, client.right - GetSystemMetrics(SM_CXVSCROLL), client.top + 1,
+                    client.right, client.bottom - 1);
+        }
+        else if (is_external_alias() && GetWindowTheme(combo->self))
         {
             RECT client;
             GetClientRect(combo->self, &client);
@@ -661,6 +680,11 @@ static void CBPaintText(HEADCOMBO *lphc, HDC hdc_paint)
 	if( lphc->wState & CBF_FOCUSED )
            SendMessageW(lphc->hWndEdit, EM_SETSEL, 0, MAXLONG);
    }
+   else if (!hdc_paint && !(lphc->wState & CBF_NOREDRAW) && !CB_OWNERDRAWN(lphc) &&
+            is_themed_drop_list(lphc, GetWindowTheme(lphc->self)))
+   {
+     InvalidateRect(lphc->self, NULL, FALSE);
+   }
    else if(!(lphc->wState & CBF_NOREDRAW) && IsWindowVisible( lphc->self ))
    {
      /* paint text field ourselves */
@@ -768,10 +792,65 @@ static void CBPaintBorder(const HEADCOMBO *lphc, HDC hdc)
   DrawEdge(hdc, &clientRect, EDGE_SUNKEN, BF_RECT);
 }
 
+static void COMBO_ThemedPaintDropList(HTHEME theme, HEADCOMBO *lphc, HDC hdc)
+{
+    int state, id, size;
+    WCHAR *text = NULL;
+    RECT client, rect;
+    HFONT old_font = 0;
+
+    if (!IsWindowEnabled(lphc->self))
+        state = CBRO_DISABLED;
+    else if (lphc->wState & (CBF_BUTTONDOWN | CBF_DROPPED))
+        state = CBRO_PRESSED;
+    else if (lphc->wState & CBF_HOT)
+        state = CBRO_HOT;
+    else
+        state = CBRO_NORMAL;
+    GetClientRect(lphc->self, &client);
+    if (IsThemeBackgroundPartiallyTransparent(theme, CP_READONLY, state))
+        DrawThemeParentBackground(lphc->self, hdc, &client);
+    DrawThemeBackground(theme, hdc, CP_READONLY, state, &client, NULL);
+    /* the arrow stays as it is; its hot and pressed states are the button of an editable box */
+    DrawThemeBackground(theme, hdc, CP_DROPDOWNBUTTONRIGHT, state == CBRO_DISABLED ? CBXSR_DISABLED : CBXSR_NORMAL,
+                        &lphc->buttonRect, NULL);
+
+    SetRect(&rect, client.left + 3, client.top + 3, lphc->buttonRect.left - 3, client.bottom - 3);
+    if (CB_OWNERDRAWN(lphc))
+    {
+        CBPaintText(lphc, hdc);
+        return;
+    }
+    if ((id = SendMessageW(lphc->hWndLBox, LB_GETCURSEL, 0, 0)) != LB_ERR &&
+        (size = SendMessageW(lphc->hWndLBox, LB_GETTEXTLEN, id, 0)) != LB_ERR &&
+        (text = Alloc((size + 1) * sizeof(WCHAR))))
+    {
+        RECT text_rect = rect;
+
+        size = SendMessageW(lphc->hWndLBox, LB_GETTEXT, id, (LPARAM)text);
+        if (lphc->hFont) old_font = SelectObject(hdc, lphc->hFont);
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, GetSysColor(state == CBRO_DISABLED ? COLOR_GRAYTEXT : COLOR_WINDOWTEXT));
+        text_rect.left++;
+        DrawTextW(hdc, text, size, &text_rect, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+        if (old_font) SelectObject(hdc, old_font);
+        Free(text);
+    }
+    if ((lphc->wState & CBF_FOCUSED) && !(lphc->wState & CBF_DROPPED) &&
+        !(SendMessageW(lphc->self, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS))
+        DrawFocusRect(hdc, &rect);
+}
+
 static LRESULT COMBO_ThemedPaint(HTHEME theme, HEADCOMBO *lphc, HDC hdc)
 {
     int button_state;
     RECT frame;
+
+    if (is_themed_drop_list(lphc, theme))
+    {
+        COMBO_ThemedPaintDropList(theme, lphc, hdc);
+        return 0;
+    }
 
     /* paint border */
     if (CB_GETTYPE(lphc) != CBS_SIMPLE)
@@ -1650,7 +1729,8 @@ static void COMBO_MouseMove( LPHEADCOMBO lphc, WPARAM wParam, LPARAM lParam )
 static LRESULT COMBO_MouseLeave(LPHEADCOMBO lphc)
 {
     lphc->wState &= ~CBF_HOT;
-    RedrawWindow(lphc->self, &lphc->buttonRect, 0, RDW_INVALIDATE | RDW_UPDATENOW);
+    RedrawWindow(lphc->self, is_themed_drop_list(lphc, GetWindowTheme(lphc->self)) ? NULL : &lphc->buttonRect, 0,
+                 RDW_INVALIDATE | RDW_UPDATENOW);
     return 0;
 }
 
@@ -1894,17 +1974,19 @@ static LRESULT CALLBACK COMBO_WindowProc( HWND hwnd, UINT message, WPARAM wParam
         if (!IsRectEmpty(&lphc->buttonRect))
         {
             TRACKMOUSEEVENT event;
+            RECT hot = lphc->buttonRect;
             POINT pt;
 
             pt.x = (short)LOWORD(lParam);
             pt.y = (short)HIWORD(lParam);
+            if (is_themed_drop_list(lphc, GetWindowTheme(hwnd))) GetClientRect(hwnd, &hot);
 
-            if (PtInRect(&lphc->buttonRect, pt))
+            if (PtInRect(&hot, pt))
             {
                 if (!(lphc->wState & CBF_HOT))
                 {
                     lphc->wState |= CBF_HOT;
-                    RedrawWindow(hwnd, &lphc->buttonRect, 0, RDW_INVALIDATE | RDW_UPDATENOW);
+                    RedrawWindow(hwnd, &hot, 0, RDW_INVALIDATE | RDW_UPDATENOW);
 
                     event.cbSize = sizeof(TRACKMOUSEEVENT);
                     event.dwFlags = TME_QUERY;
@@ -1919,7 +2001,7 @@ static LRESULT CALLBACK COMBO_WindowProc( HWND hwnd, UINT message, WPARAM wParam
             else if (lphc->wState & CBF_HOT)
             {
                 lphc->wState &= ~CBF_HOT;
-                RedrawWindow(hwnd, &lphc->buttonRect, 0, RDW_INVALIDATE | RDW_UPDATENOW);
+                RedrawWindow(hwnd, &hot, 0, RDW_INVALIDATE | RDW_UPDATENOW);
             }
         }
 

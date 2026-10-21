@@ -1500,6 +1500,44 @@ INT WINAPI FrameRect( HDC hdc, const RECT *rect, HBRUSH hbrush )
 }
 
 
+/* Windows 7 inverts the focus rectangle with a gray checkerboard aligned to
+ * the DC's brush origin, its pixel (0, 0) left alone (measured on SP1);
+ * Wine's dotted pen starts at the rectangle's corner instead. For the
+ * Windows 7 shell session (WIN4WINE_SHELL=win7). */
+static void draw_focus_pattern( HDC hdc, const RECT *rc )
+{
+    static const WORD bits[8] = { 0x55, 0xaa, 0x55, 0xaa, 0x55, 0xaa, 0x55, 0xaa };
+    UINT width = 1, height = 1;
+    HBITMAP bitmap;
+    HBRUSH brush, old_brush;
+    COLORREF old_text, old_bk;
+    int cx = rc->right - rc->left, cy = rc->bottom - rc->top;
+
+    SystemParametersInfoW( SPI_GETFOCUSBORDERWIDTH, 0, &width, 0 );
+    SystemParametersInfoW( SPI_GETFOCUSBORDERHEIGHT, 0, &height, 0 );
+    if (cx <= 0 || cy <= 0) return;
+    bitmap = CreateBitmap( 8, 8, 1, 1, bits );
+    brush = CreatePatternBrush( bitmap );
+    old_brush = SelectObject( hdc, brush );
+    old_text = SetTextColor( hdc, RGB(0, 0, 0) );
+    old_bk = SetBkColor( hdc, RGB(255, 255, 255) );
+    PatBlt( hdc, rc->left, rc->top, cx, min( height, cy ), PATINVERT );
+    if (cy > height)
+        PatBlt( hdc, rc->left, rc->bottom - min( height, cy - height ), cx, min( height, cy - height ), PATINVERT );
+    if (cy > 2 * height)
+    {
+        PatBlt( hdc, rc->left, rc->top + height, min( width, cx ), cy - 2 * height, PATINVERT );
+        if (cx > width)
+            PatBlt( hdc, rc->right - min( width, cx - width ), rc->top + height, min( width, cx - width ),
+                    cy - 2 * height, PATINVERT );
+    }
+    SetBkColor( hdc, old_bk );
+    SetTextColor( hdc, old_text );
+    SelectObject( hdc, old_brush );
+    DeleteObject( brush );
+    DeleteObject( bitmap );
+}
+
 /***********************************************************************
  *		DrawFocusRect (USER32.@)
  *
@@ -1511,6 +1549,12 @@ BOOL WINAPI DrawFocusRect( HDC hdc, const RECT* rc )
     HPEN hOldPen, hNewPen;
     INT oldDrawMode, oldBkMode;
     LOGBRUSH lb;
+
+    if (win4wine_shell() == WIN4WINE_SHELL_WIN7)
+    {
+        draw_focus_pattern( hdc, rc );
+        return TRUE;
+    }
 
     hOldBrush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
     lb.lbStyle = BS_SOLID;

@@ -165,6 +165,15 @@ static void unregister_classes(void)
     }
 }
 
+/* Whether the process runs in the Windows 7 shell session (win4wine): the
+ * controls then follow Windows 7's comctl32 where it differs from XP's. */
+BOOL COMCTL32_IsWin7Shell(void)
+{
+    static int win7 = -1;
+    if (win7 < 0) win7 = win4wine_shell() == WIN4WINE_SHELL_WIN7;
+    return win7;
+}
+
 #if __WINE_COMCTL32_VERSION == 6
 /* For the opted-in external XP shell, whose native comctl32 runs without its
  * SxS activation context: register Wine's themed version of a user control as
@@ -532,7 +541,8 @@ void COMCTL32_DrawStatusText(HDC hdc, LPCRECT lprc, LPCWSTR text, UINT style, BO
         oldtextcolor = SetTextColor (hdc, comctl32_color.clrBtnText);
         if (style & SBT_RTLREADING)
             FIXME("Unsupported RTL style!\n");
-        r.left += 3;
+        /* a pixel less on Windows 7 SP1 */
+        r.left += COMCTL32_IsWin7Shell() ? 2 : 3;
         do {
             if (*text == '\t') {
                 if (strCnt) {

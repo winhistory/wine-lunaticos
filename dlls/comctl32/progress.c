@@ -97,6 +97,22 @@ static inline int get_led_gap ( const PROGRESS_INFO *infoPtr )
     return LED_GAP;
 }
 
+#if __WINE_COMCTL32_VERSION == 6
+/* Windows 7 SP1 draws its bars with the style's translucent bar, whose
+ * content (the fill) is the whole client area, under the fill as well */
+static BOOL use_transparent_bar (HTHEME theme)
+{
+    return COMCTL32_IsWin7Shell() && IsThemePartDefined (theme, PP_TRANSPARENTBAR, 0);
+}
+
+static int get_bar_part (HTHEME theme, DWORD style)
+{
+    if (use_transparent_bar (theme))
+        return (style & PBS_VERTICAL) ? PP_TRANSPARENTBARVERT : PP_TRANSPARENTBAR;
+    return (style & PBS_VERTICAL) ? PP_BARVERT : PP_BAR;
+}
+#endif
+
 /* Get client rect. Takes into account that theming needs no adjustment. */
 static inline void get_client_rect (HWND hwnd, RECT* rect)
 {
@@ -106,7 +122,7 @@ static inline void get_client_rect (HWND hwnd, RECT* rect)
     if (theme)
     {
         DWORD dwStyle = GetWindowLongW (hwnd, GWL_STYLE);
-        int part = (dwStyle & PBS_VERTICAL) ? PP_BARVERT : PP_BAR;
+        int part = get_bar_part (theme, dwStyle);
         GetClientRect (hwnd, rect);
         GetThemeBackgroundContentRect (theme, 0, part, 0, rect, rect);
         return;
@@ -278,7 +294,9 @@ static void draw_theme_bkg_H (const ProgressDrawInfo* di, int start, int end)
     MapWindowPoints(di->infoPtr->Self, 0, (POINT *)&bgrect, 2);
     OffsetRect(&bgrect, -bgrect.left, -bgrect.top);
 
-    DrawThemeBackground (theme, di->hdc, PP_BAR, 0, &bgrect, &r);
+    if (use_transparent_bar (theme) && IsThemeBackgroundPartiallyTransparent (theme, PP_TRANSPARENTBAR, 0))
+        DrawThemeParentBackground (di->infoPtr->Self, di->hdc, &r);
+    DrawThemeBackground (theme, di->hdc, get_bar_part (theme, 0), 0, &bgrect, &r);
 }
 
 /* draw themed vertical background from 'start' to 'end' */
@@ -292,7 +310,9 @@ static void draw_theme_bkg_V (const ProgressDrawInfo* di, int start, int end)
     MapWindowPoints(di->infoPtr->Self, 0, (POINT *)&bgrect, 2);
     OffsetRect(&bgrect, -bgrect.left, -bgrect.top);
 
-    DrawThemeBackground (theme, di->hdc, PP_BARVERT, 0, &bgrect, &r);
+    if (use_transparent_bar (theme) && IsThemeBackgroundPartiallyTransparent (theme, PP_TRANSPARENTBARVERT, 0))
+        DrawThemeParentBackground (di->infoPtr->Self, di->hdc, &r);
+    DrawThemeBackground (theme, di->hdc, get_bar_part (theme, PBS_VERTICAL), 0, &bgrect, &r);
 }
 
 /* drawing functions for themed style */
@@ -317,7 +337,7 @@ static void PROGRESS_DrawBackground (const PROGRESS_INFO *infoPtr, HDC hdc, Prog
 
     if (theme)
     {
-        int part = (GetWindowLongW (infoPtr->Self, GWL_STYLE) & PBS_VERTICAL) ? PP_BARVERT : PP_BAR;
+        int part = get_bar_part (theme, GetWindowLongW (infoPtr->Self, GWL_STYLE));
         RECT content_rect;
 
         GetThemeBackgroundContentRect (theme, hdc, part, 0, &pdi->rect, &content_rect);
@@ -340,8 +360,9 @@ static void PROGRESS_DrawBackground (const PROGRESS_INFO *infoPtr, HDC hdc, Prog
 static BOOL PROGRESS_IsSmooth(HWND hwnd)
 {
 #if __WINE_COMCTL32_VERSION == 6
+    /* Windows 7's themed bars are smooth */
     if (GetWindowTheme(hwnd))
-        return FALSE;
+        return COMCTL32_IsWin7Shell();
 #endif
 
     return GetWindowLongW(hwnd, GWL_STYLE) & PBS_SMOOTH;
@@ -440,8 +461,19 @@ static LRESULT PROGRESS_Draw (PROGRESS_INFO *infoPtr, HDC hdc)
             const int ledW = pdi.ledW + pdi.ledGap;
             barEnd = min (((barEnd + ledW - 1) / ledW) * ledW, barSize);
         }
-        drawProcs[0]( &pdi, 0, barEnd);
-        drawProcs[1]( &pdi, barEnd, barSize);
+#if __WINE_COMCTL32_VERSION == 6
+        if (GetWindowTheme (infoPtr->Self) && use_transparent_bar (GetWindowTheme (infoPtr->Self)))
+        {
+            /* the fill lies over the bar */
+            drawProcs[1]( &pdi, 0, barSize);
+            drawProcs[0]( &pdi, 0, barEnd);
+        }
+        else
+#endif
+        {
+            drawProcs[0]( &pdi, 0, barEnd);
+            drawProcs[1]( &pdi, barEnd, barSize);
+        }
     }
 
     /* delete bar brush */
