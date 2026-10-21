@@ -1833,6 +1833,26 @@ HRESULT MSSTYLES_GetPropertyRect(PTHEME_PROPERTY tp, RECT *pRect)
     return S_OK;
 }
 
+/* Like MSSTYLES_GetNextInteger, but keeps a minus sign: margins may be
+ * negative (ReactOS's Lautus, Lunar and Mizu use negative content margins). */
+static BOOL MSSTYLES_GetNextSignedInteger(LPCWSTR lpStringStart, LPCWSTR lpStringEnd, LPCWSTR *lpValEnd, int *value)
+{
+    LPCWSTR cur = lpStringStart;
+    BOOL negative = FALSE;
+    int total = 0;
+
+    while(cur < lpStringEnd && (*cur < '0' || *cur > '9') && *cur != '-') cur++;
+    if(cur < lpStringEnd && *cur == '-') {
+        negative = TRUE;
+        cur++;
+    }
+    if(cur >= lpStringEnd || *cur < '0' || *cur > '9') return FALSE;
+    while(cur < lpStringEnd && *cur >= '0' && *cur <= '9') total = total * 10 + (*cur++ - '0');
+    *value = negative ? -total : total;
+    if(lpValEnd) *lpValEnd = cur;
+    return TRUE;
+}
+
 /***********************************************************************
  *      MSSTYLES_GetPropertyMargins
  *
@@ -1843,10 +1863,10 @@ HRESULT MSSTYLES_GetPropertyMargins(PTHEME_PROPERTY tp, RECT *prc, MARGINS *pMar
     LPCWSTR lpCur = tp->lpValue;
     LPCWSTR lpEnd = tp->lpValue + tp->dwValueLen;
 
-    MSSTYLES_GetNextInteger(lpCur, lpEnd, &lpCur, &pMargins->cxLeftWidth);
-    MSSTYLES_GetNextInteger(lpCur, lpEnd, &lpCur, &pMargins->cxRightWidth);
-    MSSTYLES_GetNextInteger(lpCur, lpEnd, &lpCur, &pMargins->cyTopHeight);
-    if(!MSSTYLES_GetNextInteger(lpCur, lpEnd, &lpCur, &pMargins->cyBottomHeight)) {
+    MSSTYLES_GetNextSignedInteger(lpCur, lpEnd, &lpCur, &pMargins->cxLeftWidth);
+    MSSTYLES_GetNextSignedInteger(lpCur, lpEnd, &lpCur, &pMargins->cxRightWidth);
+    MSSTYLES_GetNextSignedInteger(lpCur, lpEnd, &lpCur, &pMargins->cyTopHeight);
+    if(!MSSTYLES_GetNextSignedInteger(lpCur, lpEnd, &lpCur, &pMargins->cyBottomHeight)) {
         TRACE("Could not parse margins property\n");
         return E_PROP_ID_UNSUPPORTED;
     }
