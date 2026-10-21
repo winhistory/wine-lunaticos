@@ -1500,17 +1500,22 @@ INT WINAPI FrameRect( HDC hdc, const RECT *rect, HBRUSH hbrush )
 }
 
 
-/* Windows 7 inverts the focus rectangle with a gray checkerboard aligned to
- * the DC's brush origin, its pixel (0, 0) left alone (measured on SP1);
- * Wine's dotted pen starts at the rectangle's corner instead. For the
- * Windows 7 shell session (WIN4WINE_SHELL=win7). */
-static void draw_focus_pattern( HDC hdc, const RECT *rc )
+/* The focus rectangle of the Windows 7 and XP shell sessions: a checkerboard
+ * XORed onto the edges, where Wine's dotted pen starts at the rectangle's
+ * corner. Windows 7 inverts the pixels with a gray one aligned to the DC's
+ * brush origin, its pixel (0, 0) left alone (measured on SP1). XP draws it
+ * in the DC's text colour and, on every other pixel, its background colour
+ * (a themed button's dots on its face, and the orange and black dots of a
+ * selected tree view label, on the reference XP machine), the pixel after
+ * the corner first. */
+static void draw_focus_pattern( HDC hdc, const RECT *rc, BOOL xp )
 {
     static const WORD bits[8] = { 0x55, 0xaa, 0x55, 0xaa, 0x55, 0xaa, 0x55, 0xaa };
     UINT width = 1, height = 1;
     HBITMAP bitmap;
     HBRUSH brush, old_brush;
-    COLORREF old_text, old_bk;
+    COLORREF old_text = 0, old_bk = 0;
+    POINT origin = { rc->left, rc->top };
     int cx = rc->right - rc->left, cy = rc->bottom - rc->top;
 
     SystemParametersInfoW( SPI_GETFOCUSBORDERWIDTH, 0, &width, 0 );
@@ -1518,9 +1523,18 @@ static void draw_focus_pattern( HDC hdc, const RECT *rc )
     if (cx <= 0 || cy <= 0) return;
     bitmap = CreateBitmap( 8, 8, 1, 1, bits );
     brush = CreatePatternBrush( bitmap );
+    DeleteObject( bitmap );
+    if (xp)
+    {
+        LPtoDP( hdc, &origin, 1 );
+        SetBrushOrgEx( hdc, origin.x & 7, origin.y & 7, &origin );
+    }
+    else
+    {
+        old_text = SetTextColor( hdc, RGB(0, 0, 0) );
+        old_bk = SetBkColor( hdc, RGB(255, 255, 255) );
+    }
     old_brush = SelectObject( hdc, brush );
-    old_text = SetTextColor( hdc, RGB(0, 0, 0) );
-    old_bk = SetBkColor( hdc, RGB(255, 255, 255) );
     PatBlt( hdc, rc->left, rc->top, cx, min( height, cy ), PATINVERT );
     if (cy > height)
         PatBlt( hdc, rc->left, rc->bottom - min( height, cy - height ), cx, min( height, cy - height ), PATINVERT );
@@ -1531,11 +1545,14 @@ static void draw_focus_pattern( HDC hdc, const RECT *rc )
             PatBlt( hdc, rc->right - min( width, cx - width ), rc->top + height, min( width, cx - width ),
                     cy - 2 * height, PATINVERT );
     }
-    SetBkColor( hdc, old_bk );
-    SetTextColor( hdc, old_text );
     SelectObject( hdc, old_brush );
+    if (xp) SetBrushOrgEx( hdc, origin.x, origin.y, NULL );
+    else
+    {
+        SetBkColor( hdc, old_bk );
+        SetTextColor( hdc, old_text );
+    }
     DeleteObject( brush );
-    DeleteObject( bitmap );
 }
 
 /***********************************************************************
@@ -1549,10 +1566,11 @@ BOOL WINAPI DrawFocusRect( HDC hdc, const RECT* rc )
     HPEN hOldPen, hNewPen;
     INT oldDrawMode, oldBkMode;
     LOGBRUSH lb;
+    enum win4wine_shell shell = win4wine_shell();
 
-    if (win4wine_shell() == WIN4WINE_SHELL_WIN7)
+    if (shell == WIN4WINE_SHELL_WIN7 || shell == WIN4WINE_SHELL_XP)
     {
-        draw_focus_pattern( hdc, rc );
+        draw_focus_pattern( hdc, rc, shell == WIN4WINE_SHELL_XP );
         return TRUE;
     }
 

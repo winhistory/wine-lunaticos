@@ -192,6 +192,75 @@ static void MSGBOX_Win7Layout( HWND hwnd, const MSGBOXPARAMSW *lpmb, const WCHAR
     SetPropW( hwnd, WIN7_BAND_PROP, ULongToHandle( top - 12 ));
 }
 
+/* XP's message boxes, for the XP shell session (measured on SP3 with
+ * mbx.exe, 96 dpi): the box is laid out in pixels and each position and size
+ * then rounded to dialog units (sizes of the text's control upwards), as
+ * its dialog template holds them. The icon at 12,11; the text 18 pixels in
+ * (24 after the icon), at 11 (centered on the icon when shorter), its control
+ * two pixels taller than its lines and reaching 5 pixels before the edge;
+ * the box 6 pixels wider than the text, or 12 pixels around the buttons;
+ * 50x14 unit buttons 4 units apart, centered, 14 pixels below the text or
+ * the icon and 11 above the bottom. */
+static void MSGBOX_XPLayout( HWND hwnd, const MSGBOXPARAMSW *lpmb, const WCHAR *text )
+{
+    HWND buttons[10];
+    BOOL has_icon = (lpmb->dwStyle & MB_ICONMASK) != 0;
+    int bw, bh, gap, total, text_left, text_top, wrap, tw, lh, bottom, top, width, height, x;
+    unsigned int i, count;
+    LONG cx, cy;
+    MONITORINFO info;
+    HFONT old_font;
+    RECT rc;
+    HDC hdc;
+
+#define XP_X(px) MulDiv( MulDiv( (px), 4, cx ), cx, 4 )
+#define XP_Y(px) MulDiv( MulDiv( (px), 8, cy ), cy, 8 )
+#define XP_CX(px) MulDiv( ((px) * 4 + cx - 1) / cx, cx, 4 )
+
+    hdc = NtUserGetDC( hwnd );
+    old_font = SelectObject( hdc, (HFONT)SendMessageW( hwnd, WM_GETFONT, 0, 0 ));
+    cx = GdiGetCharDimensions( hdc, NULL, &cy );
+    if (!cx) cx = 7;
+    if (!cy) cy = 12;
+
+    bw = MulDiv( 50, cx, 4 );
+    bh = MulDiv( 14, cy, 8 );
+    gap = MulDiv( 4, cx, 4 );
+    count = MSGBOX_GetButtons( hwnd, hdc, buttons, 2 * gap, &bw );
+    MSGBOX_GetMonitorInfo( lpmb, &info );
+
+    text_left = has_icon ? 12 + GetSystemMetrics( SM_CXICON ) + 24 : 18;
+    /* about 5/8 of the screen (a long text wraps at about 600 pixels on a
+     * 1024 pixel wide screen) */
+    wrap = (info.rcMonitor.right - info.rcMonitor.left) * 5 / 8 - 36;
+    SetRect( &rc, 0, 0, wrap, 0 );
+    DrawTextW( hdc, text, -1, &rc, DT_LEFT | DT_EXPANDTABS | DT_WORDBREAK | DT_CALCRECT | DT_NOPREFIX );
+    tw = rc.right;
+    lh = rc.bottom;
+    SelectObject( hdc, old_font );
+    NtUserReleaseDC( hwnd, hdc );
+
+    text_top = 11;
+    if (has_icon && lh < GetSystemMetrics( SM_CYICON )) text_top += (GetSystemMetrics( SM_CYICON ) - lh) / 2;
+    bottom = text_top + lh;
+    if (has_icon) bottom = max( bottom, 11 + GetSystemMetrics( SM_CYICON ));
+    top = bottom + 14;
+    height = top + bh + 11;
+    total = (int)count * bw + ((int)count - 1) * gap;
+    width = max( text_left + tw + 6, total + 24 );
+
+    MSGBOX_Center( hwnd, &info.rcWork, XP_X(width), XP_Y(height) );
+    MSGBOX_Move( GetDlgItem( hwnd, MSGBOX_IDICON ), XP_X(12), XP_Y(11),
+                 GetSystemMetrics( SM_CXICON ), GetSystemMetrics( SM_CYICON ));
+    MSGBOX_Move( GetDlgItem( hwnd, MSGBOX_IDTEXT ), XP_X(text_left), XP_Y(text_top),
+                 XP_CX(width - text_left - 5), XP_Y(lh + 2) );
+    for (i = 0, x = (width - total) / 2; i < count; i++, x += bw + gap)
+        MSGBOX_PlaceButton( lpmb, buttons[i], i, XP_X(x), XP_Y(top), XP_X(bw), XP_Y(bh) );
+#undef XP_X
+#undef XP_Y
+#undef XP_CX
+}
+
 static void MSGBOX_OnInit(HWND hwnd, LPMSGBOXPARAMSW lpmb)
 {
     HFONT hPrevFont;
@@ -345,6 +414,12 @@ static void MSGBOX_OnInit(HWND hwnd, LPMSGBOXPARAMSW lpmb)
     if (win4wine_shell() == WIN4WINE_SHELL_WIN7)
     {
         MSGBOX_Win7Layout( hwnd, lpmb, lpszText );
+        HeapFree( GetProcessHeap(), 0, buffer );
+        return;
+    }
+    if (win4wine_shell() == WIN4WINE_SHELL_XP)
+    {
+        MSGBOX_XPLayout( hwnd, lpmb, lpszText );
         HeapFree( GetProcessHeap(), 0, buffer );
         return;
     }
