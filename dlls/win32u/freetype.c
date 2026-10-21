@@ -113,6 +113,7 @@ MAKE_FUNCPTR(FT_MulFix);
 MAKE_FUNCPTR(FT_New_Face);
 MAKE_FUNCPTR(FT_New_Memory_Face);
 MAKE_FUNCPTR(FT_Outline_Embolden);
+MAKE_FUNCPTR(FT_Outline_EmboldenXY);
 MAKE_FUNCPTR(FT_Outline_Get_Bitmap);
 MAKE_FUNCPTR(FT_Outline_Get_CBox);
 MAKE_FUNCPTR(FT_Outline_Transform);
@@ -1457,6 +1458,7 @@ static BOOL init_freetype(void)
     LOAD_FUNCPTR(FT_New_Face)
     LOAD_FUNCPTR(FT_New_Memory_Face)
     LOAD_FUNCPTR(FT_Outline_Embolden)
+    LOAD_FUNCPTR(FT_Outline_EmboldenXY)
     LOAD_FUNCPTR(FT_Outline_Get_Bitmap)
     LOAD_FUNCPTR(FT_Outline_Get_CBox)
     LOAD_FUNCPTR(FT_Outline_Transform)
@@ -2346,8 +2348,18 @@ static BOOL get_bold_glyph_outline(FT_GlyphSlot glyph, LONG ppem, FT_Glyph_Metri
     if(glyph->format != FT_GLYPH_FORMAT_OUTLINE)
         return FALSE;
 
-    strength = pFT_MulDiv(ppem, 1 << 6, 24);
-    err = pFT_Outline_Embolden(&glyph->outline, strength);
+    /* XP's simulated bold widens the glyph by one pixel to the right,
+       whatever its size; the advance gets the same pixel. */
+    if (win4wine_shell() == WIN4WINE_SHELL_XP)
+    {
+        err = pFT_Outline_EmboldenXY(&glyph->outline, 1 << 6, 0);
+        if (!err) pFT_Outline_Translate(&glyph->outline, 1 << 5, 0);
+    }
+    else
+    {
+        strength = pFT_MulDiv(ppem, 1 << 6, 24);
+        err = pFT_Outline_Embolden(&glyph->outline, strength);
+    }
     if(err) {
         TRACE("FT_Ouline_Embolden returns %d\n", err);
         return FALSE;
