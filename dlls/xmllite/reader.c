@@ -280,6 +280,7 @@ typedef struct
     strval strvalues[StringValue_Last];
     UINT depth;
     UINT max_depth;
+    BOOL random_access;
     BOOL is_empty_element;
     struct element empty_element; /* used for empty elements without end tag <a />,
                                      and to keep <?xml reader position */
@@ -2840,6 +2841,9 @@ static HRESULT WINAPI xmlreader_GetProperty(IXmlReader* iface, UINT property, LO
         case XmlReaderProperty_MaxElementDepth:
             *value = This->max_depth;
             break;
+        case XmlReaderProperty_RandomAccess:
+            *value = This->random_access;
+            break;
         default:
             FIXME("Unimplemented property (%u)\n", property);
             return E_NOTIMPL;
@@ -2878,6 +2882,11 @@ static HRESULT WINAPI xmlreader_SetProperty(IXmlReader* iface, UINT property, LO
             break;
         case XmlReaderProperty_MaxElementDepth:
             This->max_depth = value;
+            break;
+        case XmlReaderProperty_RandomAccess:
+            /* the reader keeps the attributes of the current element in any case
+             * (Windows 7's shell32 asks for it to read its libraries) */
+            This->random_access = !!value;
             break;
         default:
             FIXME("Unimplemented property (%u)\n", property);
