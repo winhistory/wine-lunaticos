@@ -353,10 +353,13 @@ LRESULT WINAPI Win4WineNcHitTest(HWND hwnd, LPARAM coordinates, LRESULT original
     buttons[2].left -= margin;
     buttons[0].top = buttons[1].top = buttons[2].top = border_y;
     buttons[0].bottom = buttons[1].bottom = buttons[2].bottom = caption.bottom;
-    left = style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX) ? buttons[2].left : buttons[0].left;
+    left = style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX) ? buttons[2].left
+        : exstyle & WS_EX_CONTEXTHELP ? buttons[1].left : buttons[0].left;
     if (point.x < left || point.x >= window.right - window.left - border_x
         || point.y < border_y || point.y >= border_y + GetSystemMetrics(SM_CYCAPTION)) return original;
     if (PtInRect(&buttons[0], point)) return HTCLOSE;
+    if (!(style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) && (exstyle & WS_EX_CONTEXTHELP))
+        return PtInRect(&buttons[1], point) ? HTHELP : HTCAPTION;
     if (style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX))
     {
         if ((style & WS_MAXIMIZEBOX) && PtInRect(&buttons[1], point)) return HTMAXBUTTON;
@@ -504,6 +507,15 @@ BOOL WINAPI Win4WineDrawNonClient(HWND hwnd, HDC target)
                 : hit == HTMINBUTTON ? (GetKeyState(VK_LBUTTON) < 0 ? MINBS_PUSHED : MINBS_HOT) : MINBS_NORMAL;
             button_state = caption_button_state(hwnd, theme, WP_MINBUTTON, button_state);
             DrawThemeBackground(theme, dc, WP_MINBUTTON, button_state, &part, NULL);
+            text.right = part.left - 2;
+        }
+        else if (exstyle & WS_EX_CONTEXTHELP)
+        {
+            /* XP puts the help button in the maximize button's place. */
+            part = buttons[1];
+            button_state = hit == HTHELP ? (GetKeyState(VK_LBUTTON) < 0 ? HBS_PUSHED : HBS_HOT) : HBS_NORMAL;
+            button_state = caption_button_state(hwnd, theme, WP_HELPBUTTON, button_state);
+            DrawThemeBackground(theme, dc, WP_HELPBUTTON, button_state, &part, NULL);
             text.right = part.left - 2;
         }
     }

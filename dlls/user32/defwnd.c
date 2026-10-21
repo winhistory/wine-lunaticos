@@ -143,7 +143,7 @@ static void external_shell_nonclient_mouse( HWND hwnd, UINT msg )
     {
         GetCursorPos(&point);
         hit = SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(point.x, point.y));
-        if (hit != HTCLOSE && hit != HTMINBUTTON && hit != HTMAXBUTTON) hit = 0;
+        if (hit != HTCLOSE && hit != HTMINBUTTON && hit != HTMAXBUTTON && hit != HTHELP) hit = 0;
         NtUserTrackMouseEvent(&track);
     }
     if (hit != previous)
@@ -152,6 +152,84 @@ static void external_shell_nonclient_mouse( HWND hwnd, UINT msg )
         else RemovePropW(hwnd, L"Win4WineNcHot");
         external_shell_draw_nonclient(hwnd, NULL);
     }
+}
+
+/* The caption's help button: track the press like the other caption buttons,
+ * then enter XP's context help mode, where the next click on a control sends
+ * it WM_HELP. Wine's default window procedure has neither. */
+static void external_shell_track_help( HWND hwnd )
+{
+    BOOL pressed = TRUE, previous;
+    MSG msg = {0};
+
+    if (!win4wine_external_shell()) return;
+    NtUserSetCapture( hwnd );
+    external_shell_draw_nonclient( hwnd, NULL );
+    for (;;)
+    {
+        if (!GetMessageW( &msg, 0, WM_MOUSEFIRST, WM_MOUSELAST )) break;
+        if (NtUserCallMsgFilter( &msg, MSGF_MAX )) continue;
+        if (msg.message == WM_LBUTTONUP) break;
+        if (msg.message != WM_MOUSEMOVE) continue;
+        previous = pressed;
+        pressed = SendMessageW( hwnd, WM_NCHITTEST, 0, MAKELPARAM( msg.pt.x, msg.pt.y ) ) == HTHELP;
+        if (pressed != previous) external_shell_draw_nonclient( hwnd, NULL );
+    }
+    NtUserReleaseCapture();
+    external_shell_draw_nonclient( hwnd, NULL );
+    if (pressed) SendMessageW( hwnd, WM_SYSCOMMAND, SC_CONTEXTHELP, MAKELPARAM( msg.pt.x, msg.pt.y ) );
+}
+
+static void external_shell_context_help( HWND hwnd )
+{
+    HCURSOR cursor = LoadCursorW( 0, (LPCWSTR)IDC_HELP );
+    MSG msg;
+
+    if (!win4wine_external_shell()) return;
+    NtUserSetCapture( hwnd );
+    NtUserSetCursor( cursor );
+    while (GetCapture() == hwnd)
+    {
+        if (!GetMessageW( &msg, 0, 0, 0 ))
+        {
+            NtUserPostQuitMessage( msg.wParam );
+            break;
+        }
+        if (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN)
+        {
+            if (msg.wParam == VK_ESCAPE) break;
+            continue;
+        }
+        if (msg.message == WM_LBUTTONDOWN || msg.message == WM_NCLBUTTONDOWN)
+        {
+            HWND child = hwnd, next;
+            POINT point = msg.pt;
+            HELPINFO info = {sizeof(info)};
+
+            NtUserReleaseCapture();
+            if (WindowFromPoint( msg.pt ) != hwnd && !IsChild( hwnd, WindowFromPoint( msg.pt ) )) return;
+            for (;;)
+            {
+                POINT client = point;
+                ScreenToClient( child, &client );
+                next = ChildWindowFromPointEx( child, client, CWP_SKIPINVISIBLE );
+                if (!next || next == child) break;
+                child = next;
+            }
+            info.iContextType = HELPINFO_WINDOW;
+            info.iCtrlId = GetDlgCtrlID( child );
+            info.hItemHandle = child;
+            info.dwContextId = NtUserGetWindowContextHelpId( child );
+            info.MousePos = point;
+            SendMessageW( child, WM_HELP, 0, (LPARAM)&info );
+            return;
+        }
+        if (msg.message >= WM_MOUSEFIRST && msg.message <= WM_MOUSELAST) { NtUserSetCursor( cursor ); continue; }
+        if (msg.message >= WM_NCMOUSEMOVE && msg.message <= WM_NCMBUTTONDBLCLK) { NtUserSetCursor( cursor ); continue; }
+        TranslateMessage( &msg );
+        DispatchMessageW( &msg );
+    }
+    if (GetCapture() == hwnd) NtUserReleaseCapture();
 }
 
 /* XP captures the Start panel through WM_PRINT before its show animation.
@@ -259,6 +337,12 @@ static LRESULT external_shell_defwnd( HWND hwnd, UINT msg, WPARAM wparam, LPARAM
         break;
     case WM_NCHITTEST:
         return external_shell_nonclient_hit( hwnd, lparam, result );
+    case WM_NCLBUTTONDOWN:
+        if (wparam == HTHELP) external_shell_track_help( hwnd );
+        break;
+    case WM_SYSCOMMAND:
+        if ((wparam & 0xfff0) == SC_CONTEXTHELP) external_shell_context_help( hwnd );
+        break;
     case WM_NCMOUSEMOVE:
     case WM_NCMOUSELEAVE:
         external_shell_nonclient_mouse( hwnd, msg );
