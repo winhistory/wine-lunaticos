@@ -7914,7 +7914,8 @@ static WCHAR *format_number( WCHAR *end, const WCHAR *value, const WCHAR *decima
         if (len) end = prepend_str( end, thousand_sep );
     }
     if (round) *(--end) = '1';
-    else if (lzero) *(--end) = '0';
+    /* nothing else to show: Windows shows 0 even without a leading zero */
+    else if (lzero || !*end) *(--end) = '0';
     return end;
 }
 
@@ -7974,6 +7975,9 @@ static int get_number_format( const NLS_LOCALE_DATA *locale, DWORD flags, const 
         SetLastError( ERROR_INVALID_PARAMETER );
         return 0;
     }
+
+    /* a value that shows as zero has no sign */
+    if (negative && !num[wcscspn( num, L"123456789" )]) negative = FALSE;
 
     if (negative)
     {
