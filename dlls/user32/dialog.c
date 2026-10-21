@@ -213,13 +213,20 @@ static BOOL DIALOG_CreateControls32( HWND hwnd, LPCSTR template, const DLG_TEMPL
         if (unicode)
         {
             const WCHAR *caption = info.windowName;
-            WCHAR caption_buf[3];
+            WCHAR caption_buf[8];
 
             if (IS_INTRESOURCE(caption) && caption)
             {
-                caption_buf[0] = 0xffff;
-                caption_buf[1] = PtrToUlong( caption );
-                caption_buf[2] = 0;
+                /* ReactOS's user32 names a control's resource "#id", and ReactOS's
+                 * controls (its shell's Common Controls 6) only read that form. */
+                if (win4wine_shell() == WIN4WINE_SHELL_REACTOS)
+                    swprintf( caption_buf, ARRAY_SIZE(caption_buf), L"#%u", PtrToUlong( caption ) );
+                else
+                {
+                    caption_buf[0] = 0xffff;
+                    caption_buf[1] = PtrToUlong( caption );
+                    caption_buf[2] = 0;
+                }
                 caption = caption_buf;
             }
 
