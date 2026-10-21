@@ -96,7 +96,11 @@ typedef struct _BUTTON_INFO
         HANDLE  image; /* Duplicated handle used for drawing. */
     } u;
     BOOL             start_button; /* the external taskbar's Start button (Win4WineStartButton) */
+    DWORD            pulse_start; /* Windows 7's default button: when it began to pulse, or 0 */
 } BUTTON_INFO;
+
+#define PULSE_TIMER  0x7701
+#define PULSE_PERIOD 2000
 
 static UINT BUTTON_CalcLayoutRects( const BUTTON_INFO *infoPtr, HDC hdc, RECT *labelRc, RECT *imageRc, RECT *textRc );
 static void PB_Paint( const BUTTON_INFO *infoPtr, HDC hDC, UINT action );
@@ -169,6 +173,7 @@ static const pfPaint btnPaintFunc[MAX_BTN_TYPE] =
 typedef void (*pfThemedPaint)( HTHEME theme, const BUTTON_INFO *infoPtr, HDC hdc, int drawState, UINT dtflags, BOOL focused);
 
 static void PB_ThemedPaint( HTHEME theme, const BUTTON_INFO *infoPtr, HDC hdc, int drawState, UINT dtflags, BOOL focused);
+static BOOL win7_pulse(const BUTTON_INFO *infoPtr, int state);
 static void CB_ThemedPaint( HTHEME theme, const BUTTON_INFO *infoPtr, HDC hdc, int drawState, UINT dtflags, BOOL focused);
 static void GB_ThemedPaint( HTHEME theme, const BUTTON_INFO *infoPtr, HDC hdc, int drawState, UINT dtflags, BOOL focused);
 static void SB_ThemedPaint( HTHEME theme, const BUTTON_INFO *infoPtr, HDC hdc, int drawState, UINT dtflags, BOOL focused);
@@ -510,6 +515,16 @@ static LRESULT CALLBACK BUTTON_WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, L
         return DefWindowProcW(hWnd, uMsg, wParam, lParam);
     }
 
+    case WM_TIMER:
+        if (wParam != PULSE_TIMER) return DefWindowProcW(hWnd, uMsg, wParam, lParam);
+        if (!win7_pulse(infoPtr, get_draw_state(infoPtr)))
+        {
+            KillTimer(hWnd, PULSE_TIMER);
+            infoPtr->pulse_start = 0;
+        }
+        InvalidateRect(hWnd, NULL, FALSE);
+        return 0;
+
     case WM_NCDESTROY:
         SetWindowLongPtrW( hWnd, 0, 0 );
         if (infoPtr->image_type == IMAGE_BITMAP)
@@ -590,6 +605,12 @@ static LRESULT CALLBACK BUTTON_WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, L
             int drawState = get_draw_state(infoPtr);
             UINT dtflags = BUTTON_BStoDT(style, GetWindowLongW(hWnd, GWL_EXSTYLE));
 
+            if (!infoPtr->pulse_start && (btn_type == BS_PUSHBUTTON || btn_type == BS_DEFPUSHBUTTON) &&
+                win7_pulse(infoPtr, drawState))
+            {
+                infoPtr->pulse_start = GetTickCount() | 1;
+                SetTimer(hWnd, PULSE_TIMER, 30, NULL);
+            }
             btnThemedPaintFunc[btn_type](theme, infoPtr, hdc, drawState, dtflags, infoPtr->state & BST_FOCUS);
         }
         else if (btnPaintFunc[btn_type])
@@ -2838,6 +2859,23 @@ cleanup:
 /**********************************************************************
  *       Themed Paint Functions
  */
+/* Windows 7's default button pulses while its window is active: measured on
+ * SP1, its defaulted look fades linearly into the animating one and back in
+ * PULSE_PERIOD milliseconds. */
+static BOOL win7_pulse(const BUTTON_INFO *infoPtr, int state)
+{
+    return state == PBS_DEFAULTED && COMCTL32_IsWin7Shell() && IsWindowEnabled(infoPtr->hwnd) &&
+           GetActiveWindow() == GetAncestor(infoPtr->hwnd, GA_ROOT);
+}
+
+static BYTE pulse_alpha(const BUTTON_INFO *infoPtr)
+{
+    DWORD phase = (GetTickCount() - infoPtr->pulse_start) % PULSE_PERIOD;
+
+    if (phase >= PULSE_PERIOD / 2) phase = PULSE_PERIOD - phase;
+    return phase * 255 / (PULSE_PERIOD / 2);
+}
+
 static void PB_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, int state, UINT dtFlags, BOOL focused)
 {
     RECT bgRect, labelRect, imageRect, textRect, focusRect;
@@ -2874,7 +2912,25 @@ static void PB_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, in
             FillRect(hDC, &bgRect, brush ? brush : GetSysColorBrush(COLOR_BTNFACE));
         }
     }
-    DrawThemeBackground(theme, hDC, BP_PUSHBUTTON, state, &bgRect, NULL);
+    if (infoPtr->pulse_start && win7_pulse(infoPtr, state) && pulse_alpha(infoPtr))
+    {
+        /* the animating look over the background, blended over the defaulted one */
+        int width = bgRect.right - bgRect.left, height = bgRect.bottom - bgRect.top;
+        BLENDFUNCTION blend = { AC_SRC_OVER, 0, pulse_alpha(infoPtr), 0 };
+        HDC mem = CreateCompatibleDC(hDC);
+        HBITMAP bitmap = CreateCompatibleBitmap(hDC, width, height), old = SelectObject(mem, bitmap);
+        RECT rect = { 0, 0, width, height };
+
+        BitBlt(mem, 0, 0, width, height, hDC, bgRect.left, bgRect.top, SRCCOPY);
+        DrawThemeBackground(theme, mem, BP_PUSHBUTTON, PBS_DEFAULTED_ANIMATING, &rect, NULL);
+        DrawThemeBackground(theme, hDC, BP_PUSHBUTTON, state, &bgRect, NULL);
+        GdiAlphaBlend(hDC, bgRect.left, bgRect.top, width, height, mem, 0, 0, width, height, blend);
+        SelectObject(mem, old);
+        DeleteObject(bitmap);
+        DeleteDC(mem);
+    }
+    else
+        DrawThemeBackground(theme, hDC, BP_PUSHBUTTON, state, &bgRect, NULL);
 
     if (cdrf & CDRF_NOTIFYPOSTERASE)
     {
