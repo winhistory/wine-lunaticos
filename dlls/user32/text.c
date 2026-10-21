@@ -1078,7 +1078,10 @@ INT WINAPI DrawTextExW( HDC hdc, LPWSTR str, INT i_count,
                 else
                     len_seg = len;
 
-                if (!ExtTextOutW( hdc, xseg, y,
+                /* DT_PREFIXONLY: only the underscore (Windows 7's list views
+                 * draw their labels, then ask for the underscore this way) */
+                if (!((flags & DT_PREFIXONLY) && win4wine_external_shell()) &&
+                    !ExtTextOutW( hdc, xseg, y,
                                  ((flags & DT_NOCLIP) ? 0 : ETO_CLIPPED) |
                                  ((flags & DT_RTLREADING) ? ETO_RTLREADING : 0),
                                  rect, str, len_seg, NULL ))
