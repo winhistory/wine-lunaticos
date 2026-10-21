@@ -68,6 +68,7 @@
 #include "wingdi.h"
 #include "ntgdi_private.h"
 #include "wine/debug.h"
+#include "wine/win4wine.h"
 #include "wine/list.h"
 
 #ifdef SONAME_LIBFREETYPE
@@ -3104,6 +3105,12 @@ static UINT freetype_get_glyph_outline( struct gdi_font *font, UINT glyph, UINT 
     }
 
     metrics = ft_face->glyph->metrics;
+    /* XP rounds a glyph's scaled advance once; FreeType rounds it to 26.6
+     * first and then to pixels, so 9.492 becomes 10 (MS UI Gothic's 'A' at
+     * 15 pixels). Where hinting left the advance alone, round it as XP does. */
+    if (win4wine_external_shell() && !matrices && !vertical_metrics && FT_IS_SCALABLE( ft_face ) &&
+        metrics.horiAdvance == ((((ft_face->glyph->linearHoriAdvance + 512) >> 10) + 32) & -64))
+        metrics.horiAdvance = ((ft_face->glyph->linearHoriAdvance + 0x8000) >> 16) << 6;
     if(font->fake_bold) {
         if (!get_bold_glyph_outline(ft_face->glyph, font->ppem, &metrics) && metrics.width)
             metrics.width += 1 << 6;

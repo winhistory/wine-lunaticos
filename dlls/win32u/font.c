@@ -43,6 +43,7 @@
 #include "wine/unixlib.h"
 #include "wine/rbtree.h"
 #include "wine/debug.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(font);
 
@@ -5896,7 +5897,11 @@ BOOL WINAPI NtGdiExtTextOutW( HDC hdc, INT x, INT y, UINT flags, const RECT *lpr
     if (char_extra && lpDx && NtGdiGetDeviceCaps( hdc, TECHNOLOGY ) == DT_RASPRINTER)
         char_extra = 0; /* Printer drivers don't add char_extra if lpDx is supplied */
 
-    if(char_extra || dc->breakExtra || breakRem || lpDx || lf.lfEscapement != 0)
+    /* Embedded monochrome bitmaps may have different advances from the
+     * outline metrics used for layout. Keep external-shell text placement
+     * consistent with GetTextExtent, while preserving explicit distances. */
+    if(char_extra || dc->breakExtra || breakRem || lpDx || lf.lfEscapement != 0 ||
+       (dc->aa_flags == GGO_BITMAP && win4wine_external_shell()))
     {
         UINT i;
         POINT total = {0, 0}, desired[2];
