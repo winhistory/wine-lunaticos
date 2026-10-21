@@ -567,6 +567,28 @@ NTSTATUS WINAPI wow64_NtOpenThread( UINT *args )
 }
 
 
+/* The XP shell was made for 32-bit Windows. Under WOW64, XP's shlwapi and
+ * shell32 take other paths, for example for the icons of shell folders, so
+ * the renamed XP Explorer of the external shell is not told of WOW64. */
+static BOOL hide_wow64_from_xp_shell( HANDLE handle )
+{
+    static const WCHAR name[] = L"xp-explorer.exe";
+    static int hide = -1;
+
+    if (handle != GetCurrentProcess()) return FALSE;
+    if (hide == -1)
+    {
+        UNICODE_STRING variable = RTL_CONSTANT_STRING( L"WIN4WINE_EXTERNAL_SHELL" ), value = { 0 };
+        const UNICODE_STRING *image = &NtCurrentTeb()->Peb->ProcessParameters->ImagePathName;
+        USHORT length = image->Length / sizeof(WCHAR), count = ARRAY_SIZE(name) - 1;
+
+        hide = RtlQueryEnvironmentVariable_U( NULL, &variable, &value ) != STATUS_VARIABLE_NOT_FOUND &&
+               length > count && image->Buffer[length - count - 1] == '\\' &&
+               !wcsnicmp( image->Buffer + length - count, name, count );
+    }
+    return hide;
+}
+
 /**********************************************************************
  *           wow64_NtQueryInformationProcess
  */
@@ -668,6 +690,7 @@ NTSTATUS WINAPI wow64_NtQueryInformationProcess( UINT *args )
 
             if (!(status = NtQueryInformationProcess( handle, class, &data, sizeof(data), NULL )))
             {
+                if (class == ProcessWow64Information && hide_wow64_from_xp_shell( handle )) data = 0;
                 *(ULONG *)ptr = data;
                 if (retlen) *retlen = sizeof(ULONG);
             }
