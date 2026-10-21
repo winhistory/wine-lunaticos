@@ -629,6 +629,14 @@ static void HEADER_DrawRestBackground(HEADER_INFO *infoPtr, HDC hdc, RECT *rect)
 #if __WINE_COMCTL32_VERSION == 6
     HTHEME theme = GetWindowTheme(infoPtr->hwndSelf);
 
+    /* Windows 7 SP1 draws the rest with the right item part, which Aero's
+     * Explorer::Header leaves to the class's image (its divider next to the
+     * last item), seen with tests/theme-part-pixels.c */
+    if (theme && COMCTL32_IsWin7Shell())
+    {
+        DrawThemeBackground(theme, hdc, HP_HEADERITEMRIGHT, HIRS_NORMAL, rect, NULL);
+        return;
+    }
     if (theme)
     {
         DrawThemeBackground(theme, hdc, HP_HEADERITEM, HIS_NORMAL, rect, NULL);
@@ -1492,9 +1500,26 @@ HEADER_InsertItemT (HEADER_INFO *infoPtr, INT nItem, const HDITEMW *phdi, BOOL b
 }
 
 
+/* Windows 7 SP1 (tests/listview-layout.c): a themed header is at least as
+ * tall as the style's header item */
+static INT HEADER_GetHeight (const HEADER_INFO *infoPtr)
+{
+#if __WINE_COMCTL32_VERSION == 6
+    HTHEME theme = GetWindowTheme (infoPtr->hwndSelf);
+    SIZE size;
+
+    if (theme && COMCTL32_IsWin7Shell() &&
+        SUCCEEDED(GetThemePartSize (theme, NULL, HP_HEADERITEM, HIS_NORMAL, NULL, TS_TRUE, &size)))
+        return max (infoPtr->nHeight, size.cy);
+#endif
+    return infoPtr->nHeight;
+}
+
 static LRESULT
 HEADER_Layout (HEADER_INFO *infoPtr, LPHDLAYOUT lpLayout)
 {
+    INT height = HEADER_GetHeight (infoPtr);
+
     lpLayout->pwpos->hwndInsertAfter = 0;
     lpLayout->pwpos->x = lpLayout->prc->left;
     lpLayout->pwpos->y = lpLayout->prc->top;
@@ -1502,8 +1527,8 @@ HEADER_Layout (HEADER_INFO *infoPtr, LPHDLAYOUT lpLayout)
     if (infoPtr->dwStyle & HDS_HIDDEN)
         lpLayout->pwpos->cy = 0;
     else {
-        lpLayout->pwpos->cy = infoPtr->nHeight;
-        lpLayout->prc->top += infoPtr->nHeight;
+        lpLayout->pwpos->cy = height;
+        lpLayout->prc->top += height;
     }
     lpLayout->pwpos->flags = SWP_NOZORDER;
 
