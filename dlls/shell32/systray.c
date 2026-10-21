@@ -198,35 +198,56 @@ struct external_shell_notify
 };
 C_ASSERT( sizeof(struct external_shell_notify) == 960 );
 
+/* Windows 7's taskbar (WIN4WINE_SHELL is win7) takes 1484 bytes, as measured with
+ * a decoy taskbar window and Windows 7's shell32: the XP layout, the balloon icon
+ * as a 32-bit handle (cbSize 956), then the caller's module file name. */
+struct windows7_shell_notify
+{
+    struct external_shell_notify xp;
+    DWORD hBalloonIcon;
+    WCHAR module[MAX_PATH];
+};
+C_ASSERT( sizeof(struct windows7_shell_notify) == 1484 );
+
 static BOOL external_shell_notify_icon(HWND tray, DWORD message, const NOTIFYICONDATAW *nid)
 {
-    struct external_shell_notify data = {0};
-    COPYDATASTRUCT cds = {1, sizeof(data), &data};
-    BOOL ret;
-
-    data.signature = 0x34753423;
-    data.message = message;
-    /* The XP size, also in a 64-bit process. */
-    data.cbSize = sizeof(data) - FIELD_OFFSET( struct external_shell_notify, cbSize );
-    data.hWnd = HandleToLong( nid->hWnd );
-    data.uID = nid->uID;
-    data.uFlags = nid->uFlags;
-    data.uCallbackMessage = nid->uCallbackMessage;
-    data.hIcon = HandleToLong( nid->hIcon );
+    struct windows7_shell_notify data = {{0}};
+    BOOL win7 = win4wine_shell() == WIN4WINE_SHELL_WIN7, ret;
+    COPYDATASTRUCT cds = {1, win7 ? sizeof(data) : sizeof(data.xp), &data};
     /* XP copies all fields of the version 2 and 3 sizes whatever the flags,
-     * and only the first version's fields for other sizes. */
-    if (nid->cbSize == NOTIFYICONDATAW_V2_SIZE || nid->cbSize == NOTIFYICONDATAW_V3_SIZE)
+     * and only the first version's fields for other sizes; Windows 7 the
+     * fields that the caller's size has. */
+    BOOL v2 = win7 ? nid->cbSize >= NOTIFYICONDATAW_V2_SIZE :
+                     nid->cbSize == NOTIFYICONDATAW_V2_SIZE || nid->cbSize == NOTIFYICONDATAW_V3_SIZE;
+    BOOL v3 = win7 ? nid->cbSize >= NOTIFYICONDATAW_V3_SIZE : nid->cbSize == NOTIFYICONDATAW_V3_SIZE;
+
+    data.xp.signature = 0x34753423;
+    data.xp.message = message;
+    /* The XP size, also in a 64-bit process. */
+    data.xp.cbSize = (win7 ? FIELD_OFFSET( struct windows7_shell_notify, module ) : sizeof(data.xp)) -
+                     FIELD_OFFSET( struct external_shell_notify, cbSize );
+    data.xp.hWnd = HandleToLong( nid->hWnd );
+    data.xp.uID = nid->uID;
+    data.xp.uFlags = nid->uFlags;
+    data.xp.uCallbackMessage = nid->uCallbackMessage;
+    data.xp.hIcon = HandleToLong( nid->hIcon );
+    if (v2)
     {
-        lstrcpynW( data.szTip, nid->szTip, ARRAY_SIZE(data.szTip) );
-        data.dwState = nid->dwState;
-        data.dwStateMask = nid->dwStateMask;
-        lstrcpynW( data.szInfo, nid->szInfo, ARRAY_SIZE(data.szInfo) );
-        data.uTimeout = nid->uTimeout;
-        lstrcpynW( data.szInfoTitle, nid->szInfoTitle, ARRAY_SIZE(data.szInfoTitle) );
-        data.dwInfoFlags = nid->dwInfoFlags;
-        if (nid->cbSize == NOTIFYICONDATAW_V3_SIZE) data.guidItem = nid->guidItem;
+        lstrcpynW( data.xp.szTip, nid->szTip, ARRAY_SIZE(data.xp.szTip) );
+        data.xp.dwState = nid->dwState;
+        data.xp.dwStateMask = nid->dwStateMask;
+        lstrcpynW( data.xp.szInfo, nid->szInfo, ARRAY_SIZE(data.xp.szInfo) );
+        data.xp.uTimeout = nid->uTimeout;
+        lstrcpynW( data.xp.szInfoTitle, nid->szInfoTitle, ARRAY_SIZE(data.xp.szInfoTitle) );
+        data.xp.dwInfoFlags = nid->dwInfoFlags;
     }
-    else lstrcpynW( data.szTip, nid->szTip, 64 );
+    else lstrcpynW( data.xp.szTip, nid->szTip, 64 );
+    if (v3) data.xp.guidItem = nid->guidItem;
+    if (win7)
+    {
+        if (nid->cbSize >= sizeof(NOTIFYICONDATAW)) data.hBalloonIcon = HandleToLong( nid->hBalloonIcon );
+        GetModuleFileNameW( NULL, data.module, ARRAY_SIZE(data.module) );
+    }
 
     ret = SendMessageW( tray, WM_COPYDATA, (WPARAM)nid->hWnd, (LPARAM)&cds );
     SetLastError( ret ? S_OK : E_FAIL );
