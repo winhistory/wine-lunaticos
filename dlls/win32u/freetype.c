@@ -2089,6 +2089,17 @@ static BOOL freetype_load_font( struct gdi_font *font )
 }
 
 
+static BOOL has_bitmap_strike( struct gdi_font *font )
+{
+    FT_Face ft_face = get_ft_face( font );
+    My_FT_Bitmap_Size *size = (My_FT_Bitmap_Size *)ft_face->available_sizes;
+
+    if (!FT_IS_SCALABLE( ft_face ) || !ft_face->size) return FALSE;
+    for (int i = 0; i < ft_face->num_fixed_sizes; i++)
+        if ((size[i].y_ppem + 32) >> 6 == ft_face->size->metrics.y_ppem) return TRUE;
+    return FALSE;
+}
+
 /*************************************************************
  * freetype_get_aa_flags
  */
@@ -2101,7 +2112,10 @@ static UINT freetype_get_aa_flags( struct gdi_font *font, UINT aa_flags, BOOL an
     case WINE_GGO_HBGR_BITMAP:
     case WINE_GGO_VRGB_BITMAP:
     case WINE_GGO_VBGR_BITMAP:
-        if (is_subpixel_rendering_enabled()) break;
+        /* XP draws the sizes that have embedded bitmaps, such as MS UI Gothic's
+           7 to 22 pixels, as without ClearType. */
+        if (is_subpixel_rendering_enabled() &&
+            (!font_external_cleartype() || !has_bitmap_strike( font ))) break;
         aa_flags = GGO_GRAY4_BITMAP;
         /* fall through */
     case GGO_GRAY2_BITMAP:
@@ -2832,6 +2846,77 @@ static DWORD get_subpixel_glyph_bitmap( FT_GlyphSlot glyph, FT_BBox bbox, UINT f
     return needed;
 }
 
+/* XP's ClearType: the outline, hinted vertically only, is drawn black and
+ * white at six times the horizontal resolution; each subpixel is as dark as
+ * the share of the six samples set around it (its own two and two on either
+ * side), so it has one of seven levels. */
+static DWORD get_xp_cleartype_bitmap( struct gdi_font *font, FT_Face ft_face, UINT glyph, UINT format,
+                                      const FT_Matrix *matrices, GLYPHMETRICS *gm, DWORD buflen, BYTE *buf )
+{
+    static const FT_Matrix six = {6 << 16, 0, 0, 1 << 16};
+    FT_Bitmap *bitmap;
+    int left, first, last, width, height, x, y, c, s;
+    DWORD pitch, needed;
+    BOOL bgr = format == WINE_GGO_HBGR_BITMAP;
+
+    /* Hinted vertically only, as FreeType does for LCD rendering. */
+    if (pFT_Load_Glyph( ft_face, glyph, FT_LOAD_TARGET_LCD | FT_LOAD_NO_BITMAP | FT_LOAD_IGNORE_GLOBAL_ADVANCE_WIDTH ))
+        return GDI_ERROR;
+    if (font->fake_bold)
+    {
+        FT_Glyph_Metrics metrics = ft_face->glyph->metrics;
+        get_bold_glyph_outline( ft_face->glyph, font->ppem, &metrics );
+    }
+    if (matrices) pFT_Outline_Transform( &ft_face->glyph->outline, &matrices[matrix_vert] );
+    pFT_Outline_Transform( &ft_face->glyph->outline, &six );
+    if (pFT_Render_Glyph( ft_face->glyph, FT_RENDER_MODE_MONO )) return GDI_ERROR;
+
+    bitmap = &ft_face->glyph->bitmap;
+    left = ft_face->glyph->bitmap_left;
+    height = bitmap->rows;
+    if (!bitmap->width || !height)
+    {
+        if (!buf || !buflen) return 0;
+        return GDI_ERROR;
+    }
+    /* Subpixel j covers samples 2j and 2j + 1 and sees 2j - 2 to 2j + 3. */
+    first = (left - 3) >> 1;
+    last = (left + (int)bitmap->width + 1) >> 1;
+    first = first >= 0 ? first / 3 : -((2 - first) / 3);
+    last = last >= 0 ? last / 3 : -((2 - last) / 3);
+    width = last - first + 1;
+    pitch = width * 4;
+    needed = pitch * height;
+    gm->gmBlackBoxX = width;
+    gm->gmBlackBoxY = height;
+    gm->gmptGlyphOrigin.x = first;
+    gm->gmptGlyphOrigin.y = ft_face->glyph->bitmap_top;
+    if (!buf || !buflen) return needed;
+    if (needed > buflen) return GDI_ERROR;
+
+    for (y = 0; y < height; y++)
+    {
+        const BYTE *src = bitmap->buffer + y * bitmap->pitch;
+        unsigned int *dst = (unsigned int *)(buf + y * pitch);
+
+        for (x = 0; x < width; x++)
+        {
+            unsigned int pixel = 0;
+
+            for (c = 0; c < 3; c++)
+            {
+                int j = 3 * (first + x) + c, count = 0;
+
+                for (s = 2 * j - 2 - left; s < 2 * j + 4 - left; s++)
+                    if (s >= 0 && s < (int)bitmap->width && (src[s >> 3] & (0x80 >> (s & 7)))) count++;
+                pixel |= (count * 255 + 3) / 6 << (bgr ? 8 * c : 16 - 8 * c);
+            }
+            dst[x] = pixel;
+        }
+    }
+    return needed;
+}
+
 static unsigned int get_native_glyph_outline(FT_Outline *outline, unsigned int buflen, char *buf)
 {
     TTPOLYGONHEADER *pph;
@@ -3074,7 +3159,7 @@ static UINT freetype_get_glyph_outline( struct gdi_font *font, UINT glyph, UINT 
     FT_BBox bbox;
     FT_Int load_flags = get_load_flags(format);
     FT_Matrix transform_matrices[3], *matrices = NULL;
-    BOOL vertical_metrics;
+    BOOL vertical_metrics, xp_cleartype;
 
     TRACE("%p, %04x, %08x, %p, %08x, %p, %p\n", font, glyph, format, lpgm, buflen, buf, lpmat);
 
@@ -3087,6 +3172,13 @@ static UINT freetype_get_glyph_outline( struct gdi_font *font, UINT glyph, UINT 
     matrices = get_transform_matrices( font, tategaki, lpmat, transform_matrices );
 
     vertical_metrics = (tategaki && FT_HAS_VERTICAL(ft_face));
+
+    /* XP measures and lays out ClearType text with the black and white
+     * advances, and draws it as get_xp_cleartype_bitmap does. */
+    xp_cleartype = font_external_cleartype() && !vertical_metrics && FT_IS_SCALABLE( ft_face ) &&
+                   (format == GGO_METRICS || format == WINE_GGO_HRGB_BITMAP || format == WINE_GGO_HBGR_BITMAP) &&
+                   !(load_flags & FT_LOAD_NO_HINTING) && !has_bitmap_strike( font );
+    if (xp_cleartype) load_flags = get_load_flags( GGO_BITMAP );
 
     if (matrices || format != GGO_BITMAP) load_flags |= FT_LOAD_NO_BITMAP;
     if (vertical_metrics) load_flags |= FT_LOAD_VERTICAL_LAYOUT;
@@ -3162,6 +3254,7 @@ static UINT freetype_get_glyph_outline( struct gdi_font *font, UINT glyph, UINT 
     case WINE_GGO_HBGR_BITMAP:
     case WINE_GGO_VRGB_BITMAP:
     case WINE_GGO_VBGR_BITMAP:
+        if (xp_cleartype) return get_xp_cleartype_bitmap( font, ft_face, glyph, format, matrices, lpgm, buflen, buf );
         return get_subpixel_glyph_bitmap( ft_face->glyph, bbox, format, font->fake_bold,
                                           matrices, lpgm, buflen, buf );
 
