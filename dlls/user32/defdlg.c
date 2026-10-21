@@ -181,6 +181,35 @@ static BOOL DEFDLG_SetDefButton( HWND hwndDlg, DIALOGINFO *dlgInfo, HWND hwndNew
 
 
 /***********************************************************************
+ *           DEFDLG_Reposition
+ *
+ * DM_REPOSITION: move a top-level dialog into its monitor's work area, as
+ * measured on Windows 7: the right edge at most at the work area's right,
+ * the bottom at most 4 pixels above its bottom, then the left and top edges
+ * at least at the work area's (the top wins over the bottom).
+ */
+static void DEFDLG_Reposition( HWND hwnd )
+{
+    MONITORINFO info = { sizeof(info) };
+    RECT rect;
+    int x, y;
+
+    if (GetWindowLongW( hwnd, GWL_STYLE ) & WS_CHILD || IsIconic( hwnd )) return;
+    if (!GetWindowRect( hwnd, &rect ) ||
+        !GetMonitorInfoW( MonitorFromWindow( hwnd, MONITOR_DEFAULTTONEAREST ), &info )) return;
+
+    x = rect.left;
+    y = rect.top;
+    if (rect.right > info.rcWork.right) x = info.rcWork.right - (rect.right - rect.left);
+    if (rect.bottom > info.rcWork.bottom - 4) y = info.rcWork.bottom - 4 - (rect.bottom - rect.top);
+    x = max( x, info.rcWork.left );
+    y = max( y, info.rcWork.top );
+    if (x != rect.left || y != rect.top)
+        NtUserSetWindowPos( hwnd, 0, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE );
+}
+
+
+/***********************************************************************
  *           DEFDLG_Proc
  *
  * Implementation of DefDlgProc(). Only handle messages that need special
@@ -244,6 +273,10 @@ static LRESULT DEFDLG_Proc( HWND hwnd, UINT msg, WPARAM wParam,
                 if ((hwndDefId = DEFDLG_FindDefButton( hwnd )))
                     return MAKELONG( GetDlgCtrlID( hwndDefId ), DC_HASDEFID);
             }
+            return 0;
+
+        case DM_REPOSITION:
+            DEFDLG_Reposition( hwnd );
             return 0;
 
         case WM_NEXTDLGCTL:
@@ -337,6 +370,7 @@ static LRESULT USER_DefDlgProcA( HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             case WM_SETFOCUS:
             case DM_SETDEFID:
             case DM_GETDEFID:
+            case DM_REPOSITION:
             case WM_NEXTDLGCTL:
             case WM_GETFONT:
             case WM_CLOSE:
@@ -390,6 +424,7 @@ static LRESULT USER_DefDlgProcW( HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             case WM_SETFOCUS:
             case DM_SETDEFID:
             case DM_GETDEFID:
+            case DM_REPOSITION:
             case WM_NEXTDLGCTL:
             case WM_GETFONT:
             case WM_CLOSE:
