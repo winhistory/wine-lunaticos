@@ -415,6 +415,11 @@ static HRESULT WINAPI IShellBrowserImpl_BrowseObject(IShellBrowser *iface,
 
     fodInfos->ShellInfos.hwndView = hwndView;
 
+    /* A browser activates and shows the view it created; Wine's view shows
+     * itself, Windows' (Windows 7's shell32) waits for the browser. */
+    IShellView_UIActivate(psvTmp, SVUIA_ACTIVATE_NOFOCUS);
+    if (!IsWindowVisible(hwndView)) ShowWindow(hwndView, SW_SHOWNA);
+
     /* Set view window control id to 5002 */
     SetWindowLongPtrW(hwndView, GWLP_ID, lst2);
     /* The view has already drawn its list in the list's own font, whose item
