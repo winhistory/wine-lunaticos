@@ -34,6 +34,7 @@
 
 #include "wine/exception.h"
 #include "wine/debug.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(uxtheme);
 
@@ -1297,7 +1298,19 @@ static BOOL prepare_alpha (HBITMAP bmp, BOOL* hasAlpha, BOOL *hasDefaultTranspar
 
     p = dib.dsBm.bmBits;
     n = dib.dsBmih.biHeight * dib.dsBmih.biWidth;
-    /* AlphaBlend() wants premultiplied alpha, so do that now */
+    /* AlphaBlend() wants premultiplied alpha, so do that now. XP truncates
+     * colour * alpha / 255; the external shell matches its pixels. */
+    if (win4wine_external_shell())
+    {
+        while (n-- > 0)
+        {
+            p[0] = p[0] * p[3] / 255;
+            p[1] = p[1] * p[3] / 255;
+            p[2] = p[2] * p[3] / 255;
+            p += 4;
+        }
+        return TRUE;
+    }
     while (n-- > 0)
     {
         int a = p[3]+1;
