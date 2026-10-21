@@ -26,6 +26,8 @@
 #include <uxtheme.h>
 #include <msstyles.h>
 
+void UXTHEME_InstallExternalClock(HWND hwnd, const WCHAR *app, const WCHAR *classes);
+
 typedef HANDLE HTHEMEFILE;
 
 /**********************************************************************

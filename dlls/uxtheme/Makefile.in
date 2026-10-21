@@ -8,6 +8,7 @@ VER_FILEDESCRIPTION_STR = "Wine uxtheme"
 
 SOURCES = \
 	buffer.c \
+	clock.c \
 	dialog.c \
 	draw.c \
 	font-profile.c \
