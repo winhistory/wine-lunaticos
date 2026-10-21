@@ -32,6 +32,7 @@
 
 #include "wine/exception.h"
 #include "wine/debug.h"
+#include "wine/win4wine.h"
 #include "wine/list.h"
 #include "ntdll_misc.h"
 #include "ddk/ntddk.h"
@@ -3292,7 +3293,10 @@ static NTSTATUS find_dll_file( const WCHAR *load_path, const WCHAR *libname, UNI
                 TRACE( "Skipping file search for %s.\n", debugstr_w(libname) );
                 return STATUS_DLL_NOT_FOUND;
             }
-            if (!open_known_dll( libname, nt_name, pwm, mapping, image_info, id )) return STATUS_SUCCESS;
+            /* The XP shell's comctl32 v6 lives beside its executable and stands in
+             * for the SxS redirection, which Windows applies before KnownDlls. */
+            if (!(win4wine_external_shell() && !wcsicmp( libname, L"comctl32.dll" )) &&
+                !open_known_dll( libname, nt_name, pwm, mapping, image_info, id )) return STATUS_SUCCESS;
         }
     }
 
