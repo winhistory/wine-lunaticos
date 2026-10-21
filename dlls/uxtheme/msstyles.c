@@ -797,6 +797,11 @@ static inline void parse_init_nonclient (struct PARSENONCLIENTSTATE* state)
         &state->metrics, 0);
     SystemParametersInfoW (SPI_GETICONTITLELOGFONT, sizeof (LOGFONTW),
         &state->iconTitleFont, 0);
+    /* XP gives a visual style's menu bars 19 pixels at 96 DPI unless the
+     * theme sets MenuBarHeight (Luna does not); a taller menu font still
+     * raises it, as SPI_SETNONCLIENTMETRICS does for the classic height. */
+    if (win4wine_external_shell())
+        state->metrics.iMenuHeight = 19;
 
     SetThreadDpiAwarenessContext(old_context);
 }
