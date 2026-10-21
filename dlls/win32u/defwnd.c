@@ -1491,6 +1491,25 @@ void draw_menu_button( HWND hwnd, HDC dc, RECT *r, enum NONCLIENT_BUTTON_TYPE ty
     KeUserModeCallback( NtUserDrawNonClientButton, &params, sizeof(params), &ret_ptr, &ret_len );
 }
 
+static void draw_caption_button( HWND hwnd, HDC dc, RECT *rect, UINT flags )
+{
+    enum NONCLIENT_BUTTON_TYPE type;
+    if (!win4wine_external_shell())
+    {
+        draw_frame_caption(dc, rect, flags);
+        return;
+    }
+    switch (flags & 0xf)
+    {
+    case DFCS_CAPTIONCLOSE: type = CAPTION_CLOSE_BUTTON; break;
+    case DFCS_CAPTIONMIN: type = CAPTION_MIN_BUTTON; break;
+    case DFCS_CAPTIONMAX: type = CAPTION_MAX_BUTTON; break;
+    case DFCS_CAPTIONRESTORE: type = CAPTION_RESTORE_BUTTON; break;
+    default: draw_frame_caption(dc, rect, flags); return;
+    }
+    draw_menu_button(hwnd, dc, rect, type, !!(flags & DFCS_PUSHED), !!(flags & DFCS_INACTIVE));
+}
+
 BOOL draw_frame_menu( HDC dc, RECT *r, UINT flags )
 {
     RECT rect;
@@ -1595,7 +1614,7 @@ static void draw_close_button( HWND hwnd, HDC hdc, BOOL down, BOOL grayed )
 
     if (down) flags |= DFCS_PUSHED;
     if (grayed) flags |= DFCS_INACTIVE;
-    draw_frame_caption( hdc, &rect, flags );
+    draw_caption_button( hwnd, hdc, &rect, flags );
 }
 
 static void draw_max_button( HWND hwnd, HDC hdc, BOOL down, BOOL grayed )
@@ -1618,7 +1637,7 @@ static void draw_max_button( HWND hwnd, HDC hdc, BOOL down, BOOL grayed )
     rect.right -= 2;
     if (down) flags |= DFCS_PUSHED;
     if (grayed) flags |= DFCS_INACTIVE;
-    draw_frame_caption( hdc, &rect, flags );
+    draw_caption_button( hwnd, hdc, &rect, flags );
 }
 
 static void draw_min_button( HWND hwnd, HDC hdc, BOOL down, BOOL grayed )
@@ -1644,7 +1663,7 @@ static void draw_min_button( HWND hwnd, HDC hdc, BOOL down, BOOL grayed )
     rect.right -= 2;
     if (down) flags |= DFCS_PUSHED;
     if (grayed) flags |= DFCS_INACTIVE;
-    draw_frame_caption( hdc, &rect, flags );
+    draw_caption_button( hwnd, hdc, &rect, flags );
 }
 
 static void draw_nc_caption( HDC hdc, RECT *rect, HWND hwnd, DWORD  style,
