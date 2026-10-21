@@ -5765,6 +5765,7 @@ static BOOL_ENTRY( SCREENSAVEACTIVE, TRUE, DESKTOP_KEY, "ScreenSaveActive" );
 static BOOL_ENTRY( SCREENSAVERRUNNING, FALSE, DESKTOP_KEY, "WINE_ScreenSaverRunning" ); /* FIXME - real value */
 static BOOL_ENTRY( SHOWSOUNDS, FALSE, SHOWSOUNDS_KEY, "On" );
 static BOOL_ENTRY( SNAPTODEFBUTTON, FALSE, MOUSE_KEY, "SnapToDefaultButton" );
+static BOOL_ENTRY( MINANIMATE, TRUE, METRICS_KEY, "MinAnimate" );
 static BOOL_ENTRY_MIRROR( ICONTITLEWRAP, TRUE, DESKTOP_KEY, "IconTitleWrap", METRICS_KEY );
 static BOOL_ENTRY( AUDIODESC_ON, FALSE, AUDIODESC_KEY, "On" );
 
@@ -5936,6 +5937,7 @@ static union sysparam_all_entry * const default_entries[] =
     (union sysparam_all_entry *)&entry_SMCAPTIONHEIGHT,
     (union sysparam_all_entry *)&entry_SMCAPTIONWIDTH,
     (union sysparam_all_entry *)&entry_SNAPTODEFBUTTON,
+    (union sysparam_all_entry *)&entry_MINANIMATE,
     (union sysparam_all_entry *)&entry_USERPREFERENCESMASK,
     (union sysparam_all_entry *)&entry_WHEELSCROLLCHARS,
     (union sysparam_all_entry *)&entry_WHEELSCROLLLINES,
@@ -6687,18 +6689,24 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
     case SPI_GETANIMATION:
     {
         ANIMATIONINFO *anim_info = ptr;
+        BOOL enabled;
 
-	/* Tell it "disabled" */
-	if (anim_info && anim_info->cbSize == sizeof(ANIMATIONINFO))
+        /* "Animate windows when minimizing and maximizing" (nonzero == enabled) */
+        if (anim_info && anim_info->cbSize == sizeof(ANIMATIONINFO) && get_entry( &entry_MINANIMATE, 0, &enabled ))
         {
-            /* Minimize and restore animation is disabled (nonzero == enabled) */
-	    anim_info->iMinAnimate = 0;
+            anim_info->iMinAnimate = enabled;
             ret = TRUE;
         }
-	break;
+        break;
     }
 
-    WINE_SPI_WARN(SPI_SETANIMATION);
+    case SPI_SETANIMATION:
+    {
+        ANIMATIONINFO *anim_info = ptr;
+        if (anim_info && anim_info->cbSize == sizeof(ANIMATIONINFO))
+            ret = set_entry( &entry_MINANIMATE, anim_info->iMinAnimate != 0, NULL, winini );
+        break;
+    }
 
     case SPI_GETFONTSMOOTHING:
         ret = get_entry( &entry_FONTSMOOTHING, val, ptr );

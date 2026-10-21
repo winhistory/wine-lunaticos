@@ -27,9 +27,14 @@
 #include "wingdi.h"
 #include "winuser.h"
 #include "user_private.h"
+#include "uxtheme.h"
 #include "controls.h"
 #include "wine/debug.h"
 #include "wine/win4wine.h"
+
+#ifndef IDANI_CAPTION
+#define IDANI_CAPTION 3
+#endif
 
 WINE_DEFAULT_DEBUG_CHANNEL(graphics);
 
@@ -1518,9 +1523,111 @@ BOOL WINAPI DrawFocusRect( HDC hdc, const RECT* rc )
 /**********************************************************************
  *		DrawAnimatedRects (USER32.@)
  */
+static LRESULT CALLBACK animation_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
+{
+    if (msg == WM_NCHITTEST) return HTTRANSPARENT;
+    return DefWindowProcW( hwnd, msg, wparam, lparam );
+}
+
+/* Draws one frame of the caption that flies between two rectangles: the
+ * window's own caption (Luna's when a visual style is active), icon and title. */
+static void draw_animation_frame( HWND window, HWND popup, const RECT *rect )
+{
+    HTHEME (WINAPI *open_theme)( HWND, LPCWSTR );
+    HRESULT (WINAPI *draw_theme)( HTHEME, HDC, int, int, const RECT *, const RECT * );
+    HRESULT (WINAPI *close_theme)( HTHEME );
+    HMODULE uxtheme = GetModuleHandleW( L"uxtheme.dll" );
+    HTHEME theme = NULL;
+    RECT client = {0, 0, rect->right - rect->left, rect->bottom - rect->top};
+    NONCLIENTMETRICSW metrics = {.cbSize = sizeof(metrics)};
+    WCHAR title[256];
+    HFONT font = NULL, old_font;
+    HICON icon;
+    HDC dc;
+
+    NtUserSetWindowPos( popup, HWND_TOPMOST, rect->left, rect->top, client.right, client.bottom,
+                  SWP_NOACTIVATE | SWP_SHOWWINDOW );
+    if (!(dc = NtUserGetDCEx( popup, 0, DCX_WINDOW | DCX_CACHE ))) return;
+    if (uxtheme && (open_theme = (void *)GetProcAddress( uxtheme, "OpenThemeData" )) &&
+        (draw_theme = (void *)GetProcAddress( uxtheme, "DrawThemeBackground" )) &&
+        (close_theme = (void *)GetProcAddress( uxtheme, "CloseThemeData" )))
+        theme = open_theme( window, L"WINDOW" );
+    if (theme)
+    {
+        draw_theme( theme, dc, 1 /* WP_CAPTION */, 1 /* CS_ACTIVE */, &client, NULL );
+        close_theme( theme );
+    }
+    else
+    {
+        TRIVERTEX vertices[2] = {{0, 0}, {client.right, client.bottom}};
+        GRADIENT_RECT gradient = {0, 1};
+        COLORREF left = GetSysColor( COLOR_ACTIVECAPTION ), right = GetSysColor( COLOR_GRADIENTACTIVECAPTION );
+        vertices[0].Red = GetRValue( left ) << 8; vertices[0].Green = GetGValue( left ) << 8;
+        vertices[0].Blue = GetBValue( left ) << 8; vertices[1].Red = GetRValue( right ) << 8;
+        vertices[1].Green = GetGValue( right ) << 8; vertices[1].Blue = GetBValue( right ) << 8;
+        GdiGradientFill( dc, vertices, 2, &gradient, 1, GRADIENT_FILL_RECT_H );
+    }
+    client.left += 4;
+    if ((icon = (HICON)SendMessageW( window, WM_GETICON, ICON_SMALL2, 0 )) ||
+        (icon = (HICON)GetClassLongPtrW( window, GCLP_HICONSM )))
+    {
+        int size = GetSystemMetrics( SM_CXSMICON );
+        if (client.bottom >= size)
+            NtUserDrawIconEx( dc, client.left, (client.bottom - size) / 2, icon, size, size, 0, NULL, DI_NORMAL );
+        client.left += size + 4;
+    }
+    if (GetWindowTextW( window, title, ARRAY_SIZE(title) ) &&
+        SystemParametersInfoW( SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0 ) &&
+        (font = CreateFontIndirectW( &metrics.lfCaptionFont )))
+    {
+        old_font = SelectObject( dc, font );
+        SetBkMode( dc, TRANSPARENT );
+        SetTextColor( dc, GetSysColor( COLOR_CAPTIONTEXT ) );
+        DrawTextW( dc, title, -1, &client, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX );
+        SelectObject( dc, old_font );
+        DeleteObject( font );
+    }
+    NtUserReleaseDC( popup, dc );
+    GdiFlush();
+}
+
 BOOL WINAPI DrawAnimatedRects( HWND hwnd, INT idAni, const RECT* lprcFrom, const RECT* lprcTo )
 {
-    FIXME("(%p,%d,%p,%p): stub\n",hwnd,idAni,lprcFrom,lprcTo);
+    static const WCHAR class_name[] = L"Win4WineCaptionAnimation";
+    static const int duration = 200, frames = 12;
+    /* The caption colour behind the first frame, rather than black. */
+    WNDCLASSW wc = {.lpfnWndProc = animation_proc, .lpszClassName = class_name,
+                    .hbrBackground = (HBRUSH)(COLOR_ACTIVECAPTION + 1)};
+    ANIMATIONINFO info = {.cbSize = sizeof(info)};
+    DWORD start;
+    HWND popup;
+
+    TRACE("(%p,%d,%p,%p)\n",hwnd,idAni,lprcFrom,lprcTo);
+    /* The caption animation of XP's minimize, maximize and restore, for the
+     * XP shell's session; Wine has none otherwise. */
+    if (win4wine_shell() != WIN4WINE_SHELL_XP || idAni != IDANI_CAPTION || !lprcFrom || !lprcTo) return TRUE;
+    if (!SystemParametersInfoW( SPI_GETANIMATION, sizeof(info), &info, 0 ) || !info.iMinAnimate) return TRUE;
+    /* In the program's module: user32's own is reserved for system classes. */
+    wc.hInstance = GetModuleHandleW( NULL );
+    RegisterClassW( &wc );
+    if (!(popup = CreateWindowExW( WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+                                   class_name, L"", WS_POPUP, lprcFrom->left, lprcFrom->top, 1, 1,
+                                   NULL, NULL, wc.hInstance, NULL )))
+        return TRUE;
+    start = GetTickCount();
+    for (int i = 0; i <= frames; i++)
+    {
+        RECT rect;
+        int wait;
+        rect.left = lprcFrom->left + MulDiv( lprcTo->left - lprcFrom->left, i, frames );
+        rect.top = lprcFrom->top + MulDiv( lprcTo->top - lprcFrom->top, i, frames );
+        rect.right = lprcFrom->right + MulDiv( lprcTo->right - lprcFrom->right, i, frames );
+        rect.bottom = lprcFrom->bottom + MulDiv( lprcTo->bottom - lprcFrom->bottom, i, frames );
+        draw_animation_frame( hwnd, popup, &rect );
+        wait = (int)(start + MulDiv( duration, i + 1, frames + 1 ) - GetTickCount());
+        if (wait > 0) Sleep( wait );
+    }
+    NtUserDestroyWindow( popup );
     return TRUE;
 }
 

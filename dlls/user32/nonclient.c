@@ -21,6 +21,11 @@
 #include "user_private.h"
 #include "controls.h"
 #include "wine/debug.h"
+#include "wine/win4wine.h"
+
+#ifndef IDANI_CAPTION
+#define IDANI_CAPTION 3
+#endif
 
 
 #define SC_ABOUTWINE            (SC_SCREENSAVE+1)
@@ -63,10 +68,81 @@ BOOL WINAPI DrawCaptionTempA (HWND hwnd, HDC hdc, const RECT *rect, HFONT hFont,
  *
  * Handle a WM_SYSCOMMAND message. Called from DefWindowProc().
  */
+/* The caption's rectangle in a window rectangle. */
+static RECT caption_rect( const RECT *window )
+{
+    RECT rect = *window;
+    rect.bottom = rect.top + GetSystemMetrics( SM_CYCAPTION ) + GetSystemMetrics( SM_CYFRAME );
+    return rect;
+}
+
+/* Where XP's caption animation starts and ends for a minimize, maximize or
+ * restore of HWND, in the XP shell's session: its caption and its place on the
+ * taskbar (the task band; XP's shell is not asked for the button itself). */
+static BOOL min_max_animation( HWND hwnd, UINT command, RECT *from, RECT *to )
+{
+    WINDOWPLACEMENT placement = {.length = sizeof(placement)};
+    HWND tray, band;
+    RECT window, task, work;
+    DWORD style = GetWindowLongW( hwnd, GWL_STYLE );
+
+    if (win4wine_shell() != WIN4WINE_SHELL_XP || (style & WS_CHILD) || (style & WS_CAPTION) != WS_CAPTION ||
+        !(style & WS_VISIBLE) || !GetWindowRect( hwnd, &window ) || !NtUserGetWindowPlacement( hwnd, &placement ))
+        return FALSE;
+    if (!(tray = FindWindowW( L"Shell_TrayWnd", NULL )) ||
+        !(band = FindWindowExW( tray, NULL, L"ReBarWindow32", NULL )) ||
+        !(band = FindWindowExW( band, NULL, L"MSTaskSwWClass", NULL )) || !GetWindowRect( band, &task ))
+        return FALSE;
+    task.right = min( task.right, task.left + 160 );
+    InflateRect( &task, 0, -2 );
+    SystemParametersInfoW( SPI_GETWORKAREA, 0, &work, 0 );
+    InflateRect( &work, GetSystemMetrics( SM_CXFRAME ), GetSystemMetrics( SM_CYFRAME ) );
+    OffsetRect( &placement.rcNormalPosition, work.left + GetSystemMetrics( SM_CXFRAME ),
+                work.top + GetSystemMetrics( SM_CYFRAME ) );
+
+    switch (command)
+    {
+    case SC_MINIMIZE:
+        if (style & WS_MINIMIZE) return FALSE;
+        *from = caption_rect( &window );
+        *to = task;
+        return TRUE;
+    case SC_MAXIMIZE:
+        if (style & WS_MAXIMIZE) return FALSE;
+        *from = (style & WS_MINIMIZE) ? task : caption_rect( &window );
+        *to = caption_rect( &work );
+        return TRUE;
+    case SC_RESTORE:
+        if (style & WS_MINIMIZE)
+        {
+            *from = task;
+            *to = caption_rect( (placement.flags & WPF_RESTORETOMAXIMIZED) ? &work : &placement.rcNormalPosition );
+            return TRUE;
+        }
+        if (!(style & WS_MAXIMIZE)) return FALSE;
+        *from = caption_rect( &window );
+        *to = caption_rect( &placement.rcNormalPosition );
+        return TRUE;
+    }
+    return FALSE;
+}
+
 LRESULT NC_HandleSysCommand( HWND hwnd, WPARAM wParam, LPARAM lParam )
 {
+    UINT command = wParam & 0xfff0;
+    RECT from, to;
+    BOOL animate = min_max_animation( hwnd, command, &from, &to );
+
+    /* As on XP: the caption flies to the taskbar once the window is gone,
+     * and from where it was before the window appears again. */
+    if (animate && command != SC_MINIMIZE) DrawAnimatedRects( hwnd, IDANI_CAPTION, &from, &to );
     if (!NtUserMessageCall( hwnd, WM_SYSCOMMAND, wParam, lParam, 0, NtUserDefWindowProc, FALSE ))
+    {
+        if (animate && command == SC_MINIMIZE && IsIconic( hwnd ))
+            DrawAnimatedRects( hwnd, IDANI_CAPTION, &from, &to );
         return 0;
+    }
+    if (animate && command == SC_MINIMIZE && IsIconic( hwnd )) DrawAnimatedRects( hwnd, IDANI_CAPTION, &from, &to );
 
     switch (wParam & 0xfff0)
     {
