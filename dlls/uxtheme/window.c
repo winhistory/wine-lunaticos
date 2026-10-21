@@ -567,9 +567,11 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
     text.left += border_x + 2;
     text.right -= border_x + 2;
     options = (DWORD)(DWORD_PTR)GetPropW(hwnd, L"Win4WineNonClientOptions");
-    icon = (HICON)SendMessageW(hwnd, WM_GETICON, ICON_SMALL, 0);
-    if (!icon) icon = (HICON)SendMessageW(hwnd, WM_GETICON, ICON_BIG, 0);
+    /* Small icons first, as the classic caption: the window's own or the one
+     * made from its big icon's 16x16 image, then the class's. */
+    icon = (HICON)SendMessageW(hwnd, WM_GETICON, ICON_SMALL2, 0);
     if (!icon) icon = (HICON)GetClassLongPtrW(hwnd, GCLP_HICONSM);
+    if (!icon) icon = (HICON)SendMessageW(hwnd, WM_GETICON, ICON_BIG, 0);
     if (!icon) icon = (HICON)GetClassLongPtrW(hwnd, GCLP_HICON);
     /* Match the classic caption's default icon, without adding one to modal dialogs. */
     if (!icon && !(exstyle & WS_EX_DLGMODALFRAME))

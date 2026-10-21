@@ -392,7 +392,7 @@ static HICON set_window_icon( HWND hwnd, WPARAM type, HICON icon )
         {
             win->hIconSmall2 = CopyImage( win->hIcon, IMAGE_ICON,
                                           get_system_metrics( SM_CXSMICON ),
-                                          get_system_metrics( SM_CYSMICON ), 0 );
+                                          get_system_metrics( SM_CYSMICON ), LR_COPYFROMRESOURCE );
         }
         else if (icon && win->hIconSmall2)
         {
@@ -413,7 +413,7 @@ static HICON set_window_icon( HWND hwnd, WPARAM type, HICON icon )
         {
             win->hIconSmall2 = CopyImage( icon, IMAGE_ICON,
                                           get_system_metrics( SM_CXSMICON ),
-                                          get_system_metrics( SM_CYSMICON ), 0 );
+                                          get_system_metrics( SM_CYSMICON ), LR_COPYFROMRESOURCE );
         }
         win->hIcon = icon;
         break;
