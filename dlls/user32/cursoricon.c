@@ -31,6 +31,7 @@
 #include "controls.h"
 #include "wine/exception.h"
 #include "wine/debug.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(cursor);
 WINE_DECLARE_DEBUG_CHANNEL(icon);
@@ -750,7 +751,18 @@ static HBITMAP create_alpha_bitmap( HBITMAP color, const BITMAPINFO *src_info, c
         }
     }
 
-    /* pre-multiply by alpha */
+    /* pre-multiply by alpha; XP truncates (tests/icon-alpha.c) */
+    if (win4wine_external_shell())
+    {
+        for (i = 0, ptr = bits; i < bm.bmWidth * bm.bmHeight; i++, ptr += 4)
+        {
+            unsigned int alpha = ptr[3];
+            ptr[0] = ptr[0] * alpha / 255;
+            ptr[1] = ptr[1] * alpha / 255;
+            ptr[2] = ptr[2] * alpha / 255;
+        }
+        goto done;
+    }
     for (i = 0, ptr = bits; i < bm.bmWidth * bm.bmHeight; i++, ptr += 4)
     {
         unsigned int alpha = ptr[3];
