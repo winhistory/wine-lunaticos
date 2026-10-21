@@ -53,12 +53,17 @@ static BOOL bPlaySoundStop;
 static HMMIO	get_mmioFromFile(LPCWSTR lpszName)
 {
     HMMIO       ret;
-    WCHAR       buf[256];
+    WCHAR       buf[256], expanded[MAX_PATH];
     LPWSTR      dummy;
 
     ret = mmioOpenW((LPWSTR)lpszName, NULL,
                     MMIO_ALLOCBUF | MMIO_READ | MMIO_DENYWRITE);
     if (ret != 0) return ret;
+    /* As Windows: a path with environment variables, as XP's sound scheme has
+     * them ("%SystemRoot%\media\Windows XP Start.wav"). */
+    if (wcschr(lpszName, '%') && ExpandEnvironmentStringsW(lpszName, expanded, ARRAY_SIZE(expanded)) &&
+        (ret = mmioOpenW(expanded, NULL, MMIO_ALLOCBUF | MMIO_READ | MMIO_DENYWRITE)))
+        return ret;
     if (SearchPathW(NULL, lpszName, L".wav", ARRAY_SIZE(buf), buf, &dummy))
     {
         return mmioOpenW(buf, NULL,
@@ -69,7 +74,7 @@ static HMMIO	get_mmioFromFile(LPCWSTR lpszName)
 
 static HMMIO	get_mmioFromProfile(UINT uFlags, LPCWSTR lpszName)
 {
-    WCHAR	str[128];
+    WCHAR	str[MAX_PATH];
     LPWSTR	ptr;
     HMMIO  	hmmio;
     HKEY        hRegSnd, hRegApp, hScheme, hSnd;
@@ -134,7 +139,7 @@ static HMMIO	get_mmioFromProfile(UINT uFlags, LPCWSTR lpszName)
     err = RegQueryValueExW(hSnd, NULL, 0, &type, (LPBYTE)str, &count);
     RegCloseKey(hSnd);
     if (err != 0 || !*str) goto none;
-    hmmio = mmioOpenW(str, NULL, MMIO_ALLOCBUF | MMIO_READ | MMIO_DENYWRITE);
+    hmmio = get_mmioFromFile(str);
     if (hmmio) return hmmio;
  none:
     WARN("can't find SystemSound=%s !\n", debugstr_w(lpszName));
