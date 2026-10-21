@@ -3316,20 +3316,27 @@ static BOOL native_module_context(void)
 static WCHAR *shell_comctl32(void)
 {
     const UNICODE_STRING *image = &NtCurrentTeb()->Peb->ProcessParameters->ImagePathName;
+    enum win4wine_shell kind = win4wine_shell();
     WCHAR *path;
     unsigned int dir;
     BOOL shell;
 
-    if (win4wine_shell() != WIN4WINE_SHELL_WIN7 || !image->Buffer) return NULL;
+    if (!image->Buffer) return NULL;
     for (dir = image->Length / sizeof(WCHAR); dir && image->Buffer[dir - 1] != '\\'; dir--);
-    shell = image->Length / sizeof(WCHAR) - dir == 15 && !wcsnicmp( image->Buffer + dir, L"w7-explorer.exe", 15 );
+    /* ReactOS's shell (ros-explorer.exe) likewise takes ReactOS's from beside it
+     * (C:\ros\comctl32.dll); other programs keep Wine's assembly */
+    if (kind == WIN4WINE_SHELL_REACTOS)
+        shell = image->Length / sizeof(WCHAR) - dir == 16 && !wcsnicmp( image->Buffer + dir, L"ros-explorer.exe", 16 );
+    else if (kind == WIN4WINE_SHELL_WIN7)
+        shell = image->Length / sizeof(WCHAR) - dir == 15 && !wcsnicmp( image->Buffer + dir, L"w7-explorer.exe", 15 );
+    else return NULL;
     if (shell)
     {
         if (!dir || !(path = RtlAllocateHeap( GetProcessHeap(), 0, (dir + 13) * sizeof(WCHAR) ))) return NULL;
         memcpy( path, image->Buffer, dir * sizeof(WCHAR) );
         wcscpy( path + dir, L"comctl32.dll" );
     }
-    else if (native_module_context())
+    else if (kind == WIN4WINE_SHELL_WIN7 && native_module_context())
     {
         /* A Windows 7 DLL that another program loaded (the shell's DLLs in its file
          * dialogs) binds to Windows 7's Common Controls 6, the program to Wine's. */
