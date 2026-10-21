@@ -41,6 +41,7 @@
 #include "shresdef.h"
 
 #include "wine/debug.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(exec);
 
@@ -1057,6 +1058,7 @@ static UINT_PTR execute_from_key(LPCWSTR key, LPCWSTR lpFile, WCHAR *env, LPCWST
     UINT_PTR retval = SE_ERR_NOASSOC;
     DWORD resultLen;
     LPWSTR tmp;
+    BOOL delegate = FALSE;
 
     TRACE("%s %s %s %s %s\n", debugstr_w(key), debugstr_w(lpFile), debugstr_w(env),
            debugstr_w(szCommandline), debugstr_w(executable_name));
@@ -1074,6 +1076,17 @@ static UINT_PTR execute_from_key(LPCWSTR key, LPCWSTR lpFile, WCHAR *env, LPCWST
         if (cmdlen >= ARRAY_SIZE(cmd))
             cmdlen = ARRAY_SIZE(cmd) - 1;
         cmd[cmdlen] = '\0';
+        /* Windows 7's folder verbs run a DelegateExecute object instead of
+         * their command, which names no file, or their ddeexec: in the
+         * external shell, the command gets the file and no DDE is tried. */
+        if (win4wine_external_shell() &&
+            !RegGetValueW(HKEY_CLASSES_ROOT, key, L"DelegateExecute", RRF_RT_REG_SZ, NULL, NULL, NULL))
+        {
+            if (!wcsstr(cmd, L"%1") && !wcsstr(cmd, L"%l") && !wcsstr(cmd, L"%L") &&
+                cmdlen + 5 < ARRAY_SIZE(cmd))
+                lstrcatW(cmd, L" \"%1\"");
+            delegate = TRUE;
+        }
         SHELL_ArgifyW(param, ARRAY_SIZE(parambuffer), cmd, lpFile, psei->lpIDList, szCommandline, &resultLen);
         if (resultLen > ARRAY_SIZE(parambuffer))
         {
@@ -1088,7 +1101,7 @@ static UINT_PTR execute_from_key(LPCWSTR key, LPCWSTR lpFile, WCHAR *env, LPCWST
     assert(tmp);
     lstrcpyW(tmp, L"ddeexec");
 
-    if (RegQueryValueW(HKEY_CLASSES_ROOT, key, ddeexec, &ddeexeclen) == ERROR_SUCCESS)
+    if (!delegate && RegQueryValueW(HKEY_CLASSES_ROOT, key, ddeexec, &ddeexeclen) == ERROR_SUCCESS)
     {
         TRACE("Got ddeexec %s => %s\n", debugstr_w(key), debugstr_w(ddeexec));
         if (!param[0]) lstrcpyW(param, executable_name);

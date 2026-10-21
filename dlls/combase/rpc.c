@@ -485,6 +485,7 @@ static HRESULT create_server(REFCLSID rclsid, HANDLE *process)
     DWORD               size = (MAX_PATH+1) * sizeof(WCHAR);
     STARTUPINFOW        sinfo;
     PROCESS_INFORMATION pinfo;
+    DWORD               type;
     LONG ret;
 
     TRACE("Attempting to start server for %s\n", debugstr_guid(rclsid));
@@ -501,12 +502,19 @@ static HRESULT create_server(REFCLSID rclsid, HANDLE *process)
         return hr;
     }
 
-    ret = RegQueryValueExW(key, NULL, NULL, NULL, (LPBYTE)command, &size);
+    ret = RegQueryValueExW(key, NULL, NULL, &type, (LPBYTE)command, &size);
     RegCloseKey(key);
     if (ret)
     {
         WARN("No default value for LocalServer32 key\n");
         return REGDB_E_CLASSNOTREG; /* FIXME: check retval */
+    }
+    /* Windows 7's explorer registers %SystemRoot%\explorer.exe /factory,... */
+    if (type == REG_EXPAND_SZ)
+    {
+        WCHAR expanded[MAX_PATH];
+        if (ExpandEnvironmentStringsW(command, expanded, ARRAY_SIZE(expanded)) <= ARRAY_SIZE(expanded))
+            lstrcpyW(command, expanded);
     }
 
     memset(&sinfo, 0, sizeof(sinfo));

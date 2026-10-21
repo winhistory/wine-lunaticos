@@ -932,6 +932,9 @@ static BOOL forward_to_folder_shell( const WCHAR *cmdline )
     ret = CreateProcessW( shell, line, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi );
     if (ret)
     {
+        /* COM started this process as a class's local server (Windows 7's
+         * explorer.exe /factory,...): it gives up once the process ends */
+        if (wcsstr( cmdline, L"-Embedding" )) WaitForSingleObject( pi.hProcess, INFINITE );
         CloseHandle( pi.hThread );
         CloseHandle( pi.hProcess );
     }
