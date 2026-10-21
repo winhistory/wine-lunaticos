@@ -21,6 +21,7 @@
 
 
 #include "editor.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(richedit);
 
@@ -814,6 +815,22 @@ static HRESULT shape_para( ME_Context *c, ME_Paragraph *para )
     return hr;
 }
 
+/* Whether to lay out the paragraph's runs with Uniscribe's glyphs. These are
+ * the font's own, without font linking: Japanese text in a Latin font, such
+ * as Windows 7's search boxes in Segoe UI, was drawn as boxes or overlapped.
+ * In the Windows 7 shell, text without complex scripts is measured and drawn
+ * with GDI, which links fonts. */
+static BOOL shape_paragraph( ME_Context *c, ME_Paragraph *para )
+{
+    int len = para->text->nLen;
+
+    if (c->editor->password_char) return FALSE;
+    if (win4wine_shell() != WIN4WINE_SHELL_WIN7) return TRUE;
+    /* The paragraph's end (a control character, complex for Uniscribe) */
+    while (len && (para->text->szData[len - 1] == '\r' || para->text->szData[len - 1] == '\n')) len--;
+    return ScriptIsComplex( para->text->szData, len, SIC_COMPLEX ) == S_OK;
+}
+
 static void ME_WrapTextParagraph( ME_TextEditor *editor, ME_Context *c, ME_Paragraph *para )
 {
   ME_Run *run;
@@ -828,9 +845,7 @@ static void ME_WrapTextParagraph( ME_TextEditor *editor, ME_Context *c, ME_Parag
   /* Calculate paragraph numbering label */
   para_num_init( c, para );
 
-  /* For now treating all non-password text as complex for better testing */
-  if (!c->editor->password_char /* &&
-      ScriptIsComplex( tp->member.para.text->szData, tp->member.para.text->nLen, SIC_COMPLEX ) == S_OK */)
+  if (shape_paragraph( c, para ))
   {
       if (SUCCEEDED( itemize_para( c, para ) ))
           shape_para( c, para );

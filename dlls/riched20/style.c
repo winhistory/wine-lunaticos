@@ -19,6 +19,7 @@
  */
 
 #include "editor.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(richedit);
 WINE_DECLARE_DEBUG_CHANNEL(richedit_style);
@@ -326,6 +327,12 @@ ME_LogFontFromStyle(ME_Context* c, LOGFONTW *lf, const ME_Style *s)
     lf->lfPitchAndFamily = s->fmt.bPitchAndFamily;
   if (s->fmt.dwMask & CFM_CHARSET)
     lf->lfCharSet = s->fmt.bCharSet;
+  /* In the Windows 7 shell, the face is used for its own characters and GDI
+   * links fonts for the others (Japanese text in Segoe UI takes Meiryo), as
+   * Windows' rich edit binds fonts: the system's charset asked for a Japanese
+   * face for the whole text. */
+  if (win4wine_shell() == WIN4WINE_SHELL_WIN7 && lf->lfCharSet != SYMBOL_CHARSET)
+    lf->lfCharSet = DEFAULT_CHARSET;
 }
 
 void ME_CharFormatFromLogFont(HDC hDC, const LOGFONTW *lf, CHARFORMAT2W *fmt)

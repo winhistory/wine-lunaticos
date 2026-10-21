@@ -29,6 +29,7 @@
 #include "textserv.h"
 #include "wine/debug.h"
 #include "editstr.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(richedit);
 
@@ -457,6 +458,24 @@ HRESULT __thiscall fnTextSrv_OnTxPropertyBitsChange( ITextServices *iface, DWORD
     {
         hr = update_client_rect( services, NULL );
         if (SUCCEEDED( hr )) repaint = TRUE;
+    }
+
+    /* win4wine: the host's new default character format (Windows 7's search
+     * boxes give theirs, Segoe UI, after creating the services). */
+    if ((mask & TXTBIT_CHARFORMATCHANGE) && win4wine_external_shell())
+    {
+        const CHARFORMATW *host_cf;
+
+        if (ITextHost_TxGetCharFormat( services->editor->texthost, &host_cf ) == S_OK)
+        {
+            CHARFORMAT2W cf = { sizeof(cf) };
+
+            if (cfany_to_cf2w( &cf, (CHARFORMAT2W *)host_cf ))
+            {
+                ME_SetDefaultCharFormat( services->editor, &cf );
+                repaint = TRUE;
+            }
+        }
     }
 
     if (mask & TXTBIT_USEPASSWORD)
