@@ -110,6 +110,13 @@ STATUSBAR_ComputeHeight(STATUS_INFO *infoPtr)
         COMCTL32_GetFontMetrics(infoPtr->hDefaultFont, &tm);
         return max(tm.tmHeight + 2 * GetSystemMetrics(SM_CYBORDER), infoPtr->minHeight) + 2 * infoPtr->verticalBorder;
     }
+    /* XP's (SP3, with sh.exe): 24 pixels at 96 dpi for any font, MS UI
+     * Gothic -12 to Arial -20 */
+    if (COMCTL32_IsXPShell())
+    {
+        COMCTL32_GetFontMetrics(infoPtr->hDefaultFont, &tm);
+        return max(tm.tmHeight + 2 * GetSystemMetrics(SM_CYBORDER), infoPtr->minHeight);
+    }
 
     COMCTL32_GetFontMetrics(infoPtr->hFont ? infoPtr->hFont : infoPtr->hDefaultFont, &tm);
     margin = (tm.tmInternalLeading ? tm.tmInternalLeading : 2);

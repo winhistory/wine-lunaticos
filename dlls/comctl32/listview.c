@@ -1085,6 +1085,16 @@ static inline DWORD notify_customdraw (const LISTVIEW_INFO *infoPtr, DWORD dwDra
     return result;
 }
 
+/* XP (comctl32 6 in the XP shell session) */
+static BOOL xp_listview(void)
+{
+#if __WINE_COMCTL32_VERSION == 6
+    return COMCTL32_IsXPShell();
+#else
+    return FALSE;
+#endif
+}
+
 /* Windows 7 (comctl32 6 in the Windows 7 shell session, measured on SP1
  * with tests/listview-layout.c and screenshots): report view rows are as
  * tall as the font plus four pixels (or a small icon plus one), the first
@@ -4836,6 +4846,8 @@ static void LISTVIEW_DrawItemPart(LISTVIEW_INFO *infoPtr, LVITEMW *item, const N
     {
         if (himl && item->iImage >= 0 && !IsRectEmpty(&rcIcon)) rcLabel.left += IMAGE_PADDING;
         else if (win7_listview() && infoPtr->uView == LV_VIEW_DETAILS) rcLabel.left += 2;
+        /* a pixel less in XP's report view (xpcmp.exe on the reference XP machine) */
+        else if (xp_listview() && infoPtr->uView == LV_VIEW_DETAILS) rcLabel.left += LABEL_HOR_PADDING - 1;
         else rcLabel.left += LABEL_HOR_PADDING;
     }
     else if (format & DT_RIGHT) rcLabel.right -= LABEL_HOR_PADDING;

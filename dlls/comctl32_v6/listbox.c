@@ -689,7 +689,7 @@ static void LISTBOX_PaintItem( LB_DESCR *descr, HDC hdc, const RECT *rect,
               descr->self, index, debugstr_w(item_str), action,
               wine_dbgstr_rect(rect) );
         /* Windows 7 SP1 starts the text a pixel further right */
-        text_x = rect->left + (COMCTL32_IsWin7Shell() ? 2 : 1);
+        text_x = rect->left + (COMCTL32_IsWin7Shell() || COMCTL32_IsXPShell() ? 2 : 1);
         if (!item_str)
             ExtTextOutW( hdc, text_x, rect->top,
                            ETO_OPAQUE | ETO_CLIPPED, rect, NULL, 0, NULL );

@@ -79,9 +79,12 @@ static UINT	CBitHeight, CBitWidth;
 static void CBCalcPlacement(HEADCOMBO *combo);
 static void CBResetPos(HEADCOMBO *combo);
 
+/* XP's comctl32 6 where it differs from Wine's: in the XP shell's controls
+ * and in the applications of the XP shell session (xpcmp.exe on the
+ * reference XP machine: the drop-down button one pixel from the frame) */
 static BOOL is_external_alias(void)
 {
-    return COMCTL32_IsExternalAlias();
+    return COMCTL32_IsExternalAlias() || COMCTL32_IsXPShell();
 }
 
 /* Windows 7's (a version 4 style's) drop-down lists are drawn as a button

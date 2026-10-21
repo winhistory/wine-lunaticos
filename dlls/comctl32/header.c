@@ -637,6 +637,13 @@ static void HEADER_DrawRestBackground(HEADER_INFO *infoPtr, HDC hdc, RECT *rect)
         DrawThemeBackground(theme, hdc, HP_HEADERITEMRIGHT, HIRS_NORMAL, rect, NULL);
         return;
     }
+    /* XP SP3 draws it with the class's own image (part 0; theme-part-pixels
+     * on the reference XP machine: Luna's is lighter than the items) */
+    if (theme && COMCTL32_IsXPShell())
+    {
+        DrawThemeBackground(theme, hdc, 0, 0, rect, NULL);
+        return;
+    }
     if (theme)
     {
         DrawThemeBackground(theme, hdc, HP_HEADERITEM, HIS_NORMAL, rect, NULL);
@@ -2117,7 +2124,11 @@ HEADER_SetFont (HEADER_INFO *infoPtr, HFONT hFont, WORD Redraw)
     hdc = GetDC (0);
     hOldFont = SelectObject (hdc, infoPtr->hFont ? infoPtr->hFont : GetStockObject (SYSTEM_FONT));
     GetTextMetricsW (hdc, &tm);
-    infoPtr->nHeight = tm.tmHeight + VERT_BORDER;
+    /* XP's header keeps the height it got from the system font when it was
+     * created (22 pixels for MS UI Gothic -12 to Arial -20 with hh.exe on
+     * the reference XP machine) */
+    if (!COMCTL32_IsXPShell())
+        infoPtr->nHeight = tm.tmHeight + VERT_BORDER;
     SelectObject (hdc, hOldFont);
     ReleaseDC (0, hdc);
 
