@@ -741,6 +741,29 @@ static BOOL X11DRV_FocusIn( HWND hwnd, XEvent *xev )
     return TRUE;
 }
 
+/* win4wine: Windows gives a click outside the foreground application to the
+ * window that has the mouse capture, and a combo box closes its list on it.
+ * Under a window manager the click goes to the other X client (the shell's
+ * taskbar) and the application may keep the foreground, as when its own
+ * taskbar button is clicked: give the capture window a click where the
+ * pointer is when the X focus leaves. */
+static void click_outside_capture(void)
+{
+    GUITHREADINFO info = { .cbSize = sizeof(info) };
+    POINT pt;
+    RECT rect;
+
+    if (!win4wine_external_shell()) return;
+    if (!NtUserGetGUIThreadInfo( GetCurrentThreadId(), &info ) || !info.hwndCapture) return;
+    if (info.flags & (GUI_INMOVESIZE | GUI_INMENUMODE)) return;
+    if (!NtUserGetCursorPos( &pt )) return;
+    NtUserMapWindowPoints( 0, info.hwndCapture, &pt, 1, 0 );
+    if (NtUserGetClientRect( info.hwndCapture, &rect, 0 ) && PtInRect( &rect, pt )) return;
+    TRACE( "click outside the capture window %p at %s\n", info.hwndCapture, wine_dbgstr_point( &pt ) );
+    NtUserPostMessage( info.hwndCapture, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM( pt.x, pt.y ) );
+    NtUserPostMessage( info.hwndCapture, WM_LBUTTONUP, 0, MAKELPARAM( pt.x, pt.y ) );
+}
+
 /**********************************************************************
  *              focus_out
  */
@@ -753,6 +776,7 @@ static void focus_out( Display *display , HWND hwnd )
 
     if (is_virtual_desktop()) return;
     if (hwnd != NtUserGetForegroundWindow()) return;
+    click_outside_capture();
     if (!(NtUserGetWindowLongW( hwnd, GWL_STYLE ) & WS_MINIMIZE))
         send_message( hwnd, WM_CANCELMODE, 0, 0 );
 
