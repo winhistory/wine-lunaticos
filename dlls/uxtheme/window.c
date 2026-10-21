@@ -463,6 +463,7 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
     HFONT font = NULL;
     WCHAR title[512];
     HICON icon;
+    DWORD options;
 
     if (!win4wine_external_shell()
         || (style & WS_CAPTION) != WS_CAPTION || (style & WS_CHILD)
@@ -545,6 +546,7 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
     text.top = border_y;
     text.left += border_x + 2;
     text.right -= border_x + 2;
+    options = (DWORD)(DWORD_PTR)GetPropW(hwnd, L"Win4WineNonClientOptions");
     icon = (HICON)SendMessageW(hwnd, WM_GETICON, ICON_SMALL, 0);
     if (!icon) icon = (HICON)SendMessageW(hwnd, WM_GETICON, ICON_BIG, 0);
     if (!icon) icon = (HICON)GetClassLongPtrW(hwnd, GCLP_HICONSM);
@@ -554,6 +556,8 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
         icon = LoadImageW(NULL, (LPCWSTR)IDI_WINLOGO, IMAGE_ICON,
                          GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
                          LR_DEFAULTCOLOR | LR_SHARED);
+    /* SetWindowThemeAttribute: Windows 7's folder windows draw neither */
+    if (options & WTNCA_NODRAWICON) icon = NULL;
     if (icon && (style & WS_SYSMENU))
     {
         int width = GetSystemMetrics(SM_CXSMICON), height = GetSystemMetrics(SM_CYSMICON);
@@ -612,7 +616,8 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
     }
     if (font) SelectObject(dc, font);
     SetBkMode(dc, TRANSPARENT);
-    GetWindowTextW(hwnd, title, ARRAY_SIZE(title));
+    title[0] = 0;
+    if (!(options & WTNCA_NODRAWCAPTION)) GetWindowTextW(hwnd, title, ARRAY_SIZE(title));
     SetTextColor(dc, GetThemeSysColor(theme, active ? COLOR_CAPTIONTEXT : COLOR_INACTIVECAPTIONTEXT));
     text.bottom = text.top + GetSystemMetrics(SM_CYCAPTION);
     DrawThemeText(theme, dc, maximized ? WP_MAXCAPTION : WP_CAPTION, state, title, -1,

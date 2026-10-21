@@ -864,8 +864,22 @@ HRESULT WINAPI SetWindowTheme(HWND hwnd, LPCWSTR pszSubAppName,
 HRESULT WINAPI SetWindowThemeAttribute(HWND hwnd, enum WINDOWTHEMEATTRIBUTETYPE type,
                                        PVOID attribute, DWORD size)
 {
-   FIXME("(%p,%d,%p,%ld): stub\n", hwnd, type, attribute, size);
-   return E_NOTIMPL;
+    const WTA_OPTIONS *options = attribute;
+    DWORD flags;
+
+    TRACE("(%p,%d,%p,%ld)\n", hwnd, type, attribute, size);
+
+    if (type != WTA_NONCLIENT || !options || size != sizeof(*options) ||
+        (options->dwMask & ~WTNCA_VALIDBITS))
+        return E_INVALIDARG;
+    if (!IsWindow(hwnd)) return E_HANDLE;
+
+    flags = (DWORD)(DWORD_PTR)GetPropW(hwnd, L"Win4WineNonClientOptions");
+    flags = (flags & ~options->dwMask) | (options->dwFlags & options->dwMask);
+    if (flags) SetPropW(hwnd, L"Win4WineNonClientOptions", (HANDLE)(DWORD_PTR)flags);
+    else RemovePropW(hwnd, L"Win4WineNonClientOptions");
+    RedrawWindow(hwnd, NULL, 0, RDW_FRAME | RDW_INVALIDATE);
+    return S_OK;
 }
 
 /***********************************************************************
