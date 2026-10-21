@@ -92,6 +92,36 @@ static void external_shell_draw_nonclient( HWND hwnd, HDC dc )
     if (draw) draw( hwnd, dc );
 }
 
+/* RDW_FRAME sends WM_NCPAINT even when only client pixels or the side and
+ * bottom borders were exposed, as when a bridged native window moves off its
+ * frame. Repaint just that part unless the update reaches the caption. */
+static void external_shell_paint_nonclient( HWND hwnd, HRGN update )
+{
+    RECT window, caption;
+    POINT origin = {0, 0};
+    HRGN clip;
+    HDC dc;
+
+    GetWindowRect( hwnd, &window );
+    ClientToScreen( hwnd, &origin );
+    SetRect( &caption, window.left, window.top, window.right, origin.y );
+    if ((UINT_PTR)update <= 1 || RectInRegion( update, &caption ) ||
+        !(clip = CreateRectRgn( 0, 0, 0, 0 )))
+    {
+        external_shell_draw_nonclient( hwnd, NULL );
+        return;
+    }
+    CombineRgn( clip, update, NULL, RGN_COPY );
+    /* The DC owns the clip region from here on. */
+    if (!(dc = NtUserGetDCEx( hwnd, clip, DCX_USESTYLE | DCX_WINDOW | DCX_INTERSECTRGN )))
+    {
+        DeleteObject( clip );
+        return;
+    }
+    external_shell_draw_nonclient( hwnd, dc );
+    NtUserReleaseDC( hwnd, dc );
+}
+
 static LRESULT external_shell_nonclient_hit( HWND hwnd, LPARAM point, LRESULT original )
 {
     HMODULE theme;
@@ -214,6 +244,8 @@ static LRESULT external_shell_defwnd( HWND hwnd, UINT msg, WPARAM wparam, LPARAM
     switch (msg)
     {
     case WM_NCPAINT:
+        external_shell_paint_nonclient( hwnd, (HRGN)wparam );
+        break;
     case WM_NCACTIVATE:
     case WM_SETTEXT:
     /* WM_SETICON repaints the caption with the classic code too, as when a

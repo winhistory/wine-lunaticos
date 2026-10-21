@@ -40,6 +40,14 @@ struct caption_region
     BOOL updating, abandoned;
 };
 
+/* A move keeps the window's size, so its region and caption pixels stay. */
+static BOOL moved_only(UINT msg, LPARAM lparam)
+{
+    const WINDOWPOS *pos = (const WINDOWPOS *)lparam;
+    return msg == WM_WINDOWPOSCHANGED && (pos->flags & SWP_NOSIZE) &&
+           !(pos->flags & (SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_HIDEWINDOW));
+}
+
 static LRESULT CALLBACK caption_region_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 {
     struct caption_region *region = (void *)GetPropW(hwnd, region_property);
@@ -58,7 +66,8 @@ static LRESULT CALLBACK caption_region_proc(HWND hwnd, UINT msg, WPARAM wparam, 
 
     result = CallWindowProcW(original, hwnd, msg, wparam, lparam);
     if ((msg == WM_WINDOWPOSCHANGED || msg == WM_STYLECHANGED || msg == WM_DPICHANGED ||
-         msg == WM_THEMECHANGED) && GetPropW(hwnd, region_property) == (HANDLE)region && !region->updating)
+         msg == WM_THEMECHANGED) && GetPropW(hwnd, region_property) == (HANDLE)region && !region->updating &&
+        !moved_only(msg, lparam))
         Win4WineDrawNonClient(hwnd, NULL);
     return result;
 }
@@ -365,7 +374,7 @@ BOOL WINAPI Win4WineDrawNonClient(HWND hwnd, HDC target)
     DWORD style = GetWindowLongW(hwnd, GWL_STYLE), exstyle = GetWindowLongW(hwnd, GWL_EXSTYLE);
     RECT window, client, caption, part, text, buttons[3];
     POINT origin;
-    BOOL active, maximized;
+    BOOL active, maximized, caption_visible;
     int saved, border_x, border_y, caption_height, state;
     LOGFONTW lf;
     HFONT font = NULL;
@@ -436,13 +445,17 @@ BOOL WINAPI Win4WineDrawNonClient(HWND hwnd, HDC target)
      * row that would otherwise stay in the window colour above the client. */
     caption.bottom = max(caption.bottom, min(border_y + GetSystemMetrics(SM_CYCAPTION), client.top));
     if (!target) caption_region_update(hwnd, theme, &caption, maximized);
-    DrawThemeBackground(theme, dc, maximized ? WP_MAXCAPTION : WP_CAPTION, state, &caption, NULL);
+    /* A target clipped to the borders skips the caption, the costly part. */
+    caption_visible = RectVisible(dc, &caption);
+    if (caption_visible)
+        DrawThemeBackground(theme, dc, maximized ? WP_MAXCAPTION : WP_CAPTION, state, &caption, NULL);
     part = window; part.top = caption.bottom; part.right = border_x;
     DrawThemeBackground(theme, dc, WP_FRAMELEFT, active ? FS_ACTIVE : FS_INACTIVE, &part, NULL);
     part = window; part.top = caption.bottom; part.left = window.right - border_x;
     DrawThemeBackground(theme, dc, WP_FRAMERIGHT, active ? FS_ACTIVE : FS_INACTIVE, &part, NULL);
     part = window; part.top = window.bottom - border_y;
     DrawThemeBackground(theme, dc, WP_FRAMEBOTTOM, active ? FS_ACTIVE : FS_INACTIVE, &part, NULL);
+    if (!caption_visible) goto done;
 
     text = caption;
     text.top = border_y;
@@ -511,6 +524,7 @@ BOOL WINAPI Win4WineDrawNonClient(HWND hwnd, HDC target)
     text.bottom = text.top + GetSystemMetrics(SM_CYCAPTION);
     DrawThemeText(theme, dc, maximized ? WP_MAXCAPTION : WP_CAPTION, state, title, -1,
                   DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS, 0, &text);
+done:
     RestoreDC(dc, saved);
     if (font) DeleteObject(font);
     if (!target) ReleaseDC(hwnd, dc);
