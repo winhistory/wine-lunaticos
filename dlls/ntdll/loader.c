@@ -3251,6 +3251,99 @@ done:
     return status;
 }
 
+/* whether PATH is a PE file that is not a Wine builtin */
+static BOOL native_pe_file( const WCHAR *path )
+{
+    static const char builtin_signature[] = "Wine builtin DLL";
+    UNICODE_STRING nt_name;
+    OBJECT_ATTRIBUTES attr;
+    IO_STATUS_BLOCK io;
+    char header[0x40 + sizeof(builtin_signature)];
+    LARGE_INTEGER offset = {{ 0 }};
+    HANDLE file;
+    BOOL native = FALSE;
+
+    if (RtlDosPathNameToNtPathName_U_WithStatus( path, &nt_name, NULL, NULL )) return FALSE;
+    InitializeObjectAttributes( &attr, &nt_name, OBJ_CASE_INSENSITIVE, 0, NULL );
+    if (!NtOpenFile( &file, GENERIC_READ | SYNCHRONIZE, &attr, &io, FILE_SHARE_READ | FILE_SHARE_DELETE,
+                     FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE ))
+    {
+        if (!NtReadFile( file, 0, NULL, NULL, &io, header, sizeof(header), &offset, NULL ) &&
+            io.Information == sizeof(header) && header[0] == 'M' && header[1] == 'Z')
+            native = memcmp( header + 0x40, builtin_signature, sizeof(builtin_signature) - 1 ) != 0;
+        NtClose( file );
+    }
+    RtlFreeUnicodeString( &nt_name );
+    return native;
+}
+
+/* whether the active activation context is that of a native (Windows) DLL's own manifest */
+static BOOL native_module_context(void)
+{
+    ACTIVATION_CONTEXT_DETAILED_INFORMATION *info;
+    struct _ACTIVATION_CONTEXT *context = NULL;
+    SIZE_T size = 0;
+    BOOL ret = FALSE;
+
+    if (RtlGetActiveActivationContext( &context ) || !context) return FALSE;
+    RtlQueryInformationActivationContext( 0, context, NULL, ActivationContextDetailedInformation, NULL, 0, &size );
+    if (size && (info = RtlAllocateHeap( GetProcessHeap(), 0, size )))
+    {
+        if (!RtlQueryInformationActivationContext( 0, context, NULL, ActivationContextDetailedInformation,
+                                                   info, size, NULL ) && info->lpRootManifestPath)
+        {
+            size_t len = wcslen( info->lpRootManifestPath );
+            ret = len > 4 && !wcsicmp( info->lpRootManifestPath + len - 4, L".dll" ) &&
+                  native_pe_file( info->lpRootManifestPath );
+        }
+        RtlFreeHeap( GetProcessHeap(), 0, info );
+    }
+    RtlReleaseActivationContext( context );
+    return ret;
+}
+
+/***********************************************************************
+ *	shell_comctl32
+ *
+ * Windows 7's shell (w7-explorer.exe) takes Windows 7's Common Controls 6
+ * from beside its executable (C:\w7\comctl32.dll), where its manifest's SxS
+ * redirection leads to Wine's own assembly. In other programs, Windows 7's
+ * DLLs (its shell32 and explorerframe in their file dialogs) take it from
+ * C:\w7 (C:\w7\wow64 for 32-bit programs) when they ask for it in their own
+ * manifest's context; the programs themselves keep Wine's assembly. A copy
+ * there that is a Wine builtin is not used.
+ */
+static WCHAR *shell_comctl32(void)
+{
+    const UNICODE_STRING *image = &NtCurrentTeb()->Peb->ProcessParameters->ImagePathName;
+    WCHAR *path;
+    unsigned int dir;
+    BOOL shell;
+
+    if (win4wine_shell() != WIN4WINE_SHELL_WIN7 || !image->Buffer) return NULL;
+    for (dir = image->Length / sizeof(WCHAR); dir && image->Buffer[dir - 1] != '\\'; dir--);
+    shell = image->Length / sizeof(WCHAR) - dir == 15 && !wcsnicmp( image->Buffer + dir, L"w7-explorer.exe", 15 );
+    if (shell)
+    {
+        if (!dir || !(path = RtlAllocateHeap( GetProcessHeap(), 0, (dir + 13) * sizeof(WCHAR) ))) return NULL;
+        memcpy( path, image->Buffer, dir * sizeof(WCHAR) );
+        wcscpy( path + dir, L"comctl32.dll" );
+    }
+    else if (native_module_context())
+    {
+        /* A Windows 7 DLL that another program loaded (the shell's DLLs in its file
+         * dialogs) binds to Windows 7's Common Controls 6, the program to Wine's. */
+        static const WCHAR native64[] = L"C:\\w7\\comctl32.dll", native32[] = L"C:\\w7\\wow64\\comctl32.dll";
+        const WCHAR *native = sizeof(void *) == 8 ? native64 : native32;
+        if (!(path = RtlAllocateHeap( GetProcessHeap(), 0, (wcslen( native ) + 1) * sizeof(WCHAR) ))) return NULL;
+        wcscpy( path, native );
+    }
+    else return NULL;
+    if (native_pe_file( path )) return path;
+    RtlFreeHeap( GetProcessHeap(), 0, path );
+    return NULL;
+}
+
 /***********************************************************************
  *	find_dll_file
  *
@@ -3277,6 +3370,15 @@ static NTSTATUS find_dll_file( const WCHAR *load_path, const WCHAR *libname, UNI
         {
             status = find_actctx_dll( libname, &fullname );
             if (status == STATUS_SUCCESS) *redirected = TRUE;
+            if (status == STATUS_SUCCESS && !wcsicmp( libname, L"comctl32.dll" ))
+            {
+                WCHAR *shell = shell_comctl32();
+                if (shell)
+                {
+                    RtlFreeHeap( GetProcessHeap(), 0, fullname );
+                    fullname = shell;
+                }
+            }
         }
 
         if (status == STATUS_SUCCESS)
