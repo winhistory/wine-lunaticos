@@ -1097,9 +1097,17 @@ static HRESULT reader_more(xmlreader *reader)
     /* just copy for UTF-16 case */
     if (cp == 1200)
     {
+        int left;
+
+        len &= ~1;
         readerinput_grow(readerinput, len);
         memcpy(dest->data + dest->written, src->data + src->cur, len);
         dest->written += len;
+        /* get rid of processed data, keeping a partly read character */
+        left = src->written - src->cur - len;
+        memmove(src->data, src->data + src->cur + len, left);
+        src->written = left;
+        src->cur = 0;
     }
     else
     {
