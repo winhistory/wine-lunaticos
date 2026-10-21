@@ -37,6 +37,7 @@
 #include "usp10.h"
 #include "user_private.h"
 #include "wine/debug.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(text);
 
@@ -348,6 +349,48 @@ static void TEXT_PathEllipsify (HDC hdc, WCHAR *str, unsigned int max_len,
  *     DT_PATH_ELLIPSIS is
  */
 
+/* Japanese XP breaks a line before or after any double-byte character and
+ * between single-byte ones at spaces and after closing punctuation. When the next line would start
+ * with one of these characters it moves the break back by one character,
+ * except when that character cannot start a line either and follows a
+ * double-byte one that can; no character is kept from ending a line.
+ * Measured on the reference XP machine with tests/text-wrap.c. */
+static const WCHAR xp_no_line_start[] =
+    L"\x3001\x3002\xff0c\xff0e\xff1a\xff1b\xff1f\xff01\x309b\x309c\x3005\x2015\xff5e\x2026\x2025"
+    L"\x2019\x201d\xff09\x3015\xff3d\xff5d\x3009\x300b\x300d\x300f\x3011\x2018\xff61\xff63\xff64"
+    L"\xff9e\xff9f!%),.:;?]}\xffe5\x2032\x2033\x2103\xff05\x00b0>";
+
+static BOOL xp_double_byte( WCHAR c )
+{
+    char bytes[2];
+    BOOL used_default = FALSE;
+    return WideCharToMultiByte( 932, 0, &c, 1, bytes, sizeof(bytes), NULL, &used_default ) == 2 && !used_default;
+}
+
+static BOOL xp_japanese_break( WCHAR *str, unsigned int *len_str, unsigned int chars_fit,
+                               unsigned int *chars_used )
+{
+    unsigned int b = chars_fit;
+
+    if (!chars_fit || GetACP() != 932 || !win4wine_external_shell())
+        return FALSE;
+    while (b > 0 && str[b] != SPACE && str[b - 1] != SPACE && !xp_double_byte( str[b - 1] ) &&
+           !xp_double_byte( str[b] ) && !wcschr( L"!%),.:;?]}", str[b - 1] ))
+        b--;
+    if (!b) return FALSE;
+    if (b > 1 && wcschr( xp_no_line_start, str[b] ))
+    {
+        if (!wcschr( xp_no_line_start, str[b - 1] ) || b < 2 || wcschr( xp_no_line_start, str[b - 2] ) ||
+            !xp_double_byte( str[b - 2] ))
+            b--;
+    }
+    *chars_used = b;
+    if (str[b] == SPACE) (*chars_used)++;
+    else if (str[b - 1] == SPACE) b--;
+    *len_str = b;
+    return TRUE;
+}
+
 static void TEXT_WordBreak (HDC hdc, WCHAR *str, unsigned int max_str,
                             unsigned int *len_str,
                             int width, int format, unsigned int chars_fit,
@@ -361,6 +404,12 @@ static void TEXT_WordBreak (HDC hdc, WCHAR *str, unsigned int max_str,
 
     assert (format & DT_WORDBREAK);
     assert (chars_fit < *len_str);
+
+    if (xp_japanese_break( str, len_str, chars_fit, chars_used ))
+    {
+        GetTextExtentExPointW( hdc, str, *len_str, 0, NULL, NULL, size );
+        return;
+    }
 
     sla = malloc(sizeof(SCRIPT_LOGATTR) * *len_str);
 
@@ -649,6 +698,12 @@ static const WCHAR *TEXT_NextLineW( HDC hdc, const WCHAR *str, int *count,
                (str[i] != TAB || !(format & DT_EXPANDTABS)) &&
                ((str[i] != CR && str[i] != LF) || (format & DT_SINGLELINE)))
         {
+            /* XP drops a lone prefix at the end of the text (tests/text-underline.c). */
+            if (!(format & DT_NOPREFIX) && *count == 1 && str[i] == PREFIX && win4wine_external_shell())
+            {
+                (*count)--, i++;
+                continue;
+            }
             if ((format & DT_NOPREFIX) || *count <= 1)
             {
                 (*count)--; if (j < maxl) dest[j++] = str[i++]; else i++;
@@ -835,6 +890,8 @@ static void TEXT_DrawUnderscore (HDC hdc, int x, int y, const WCHAR *str, int of
     prefix_x = x + size.cx;
     GetTextExtentPointW (hdc, str, offset+1, &size);
     prefix_end = x + size.cx - 1;
+    /* XP's underline covers the character's whole advance (tests/text-underline.c). */
+    if (win4wine_external_shell()) prefix_end++;
     /* The above method may eventually be slightly wrong due to kerning etc. */
 
     /* Check for clipping */
@@ -993,8 +1050,13 @@ INT WINAPI DrawTextExW( HDC hdc, LPWSTR str, INT i_count,
 
 	if (flags & DT_SINGLELINE)
 	{
-	    if (flags & DT_VCENTER) y = rect->top +
-	    	(rect->bottom - rect->top) / 2 - size.cy / 2;
+	    if (flags & DT_VCENTER)
+            {
+                if (win4wine_external_shell())
+                    y = rect->top + (rect->bottom - rect->top - size.cy) / 2;
+                else
+                    y = rect->top + (rect->bottom - rect->top) / 2 - size.cy / 2;
+            }
 	    else if (flags & DT_BOTTOM) y = rect->bottom - size.cy;
         }
 
@@ -1044,6 +1106,9 @@ INT WINAPI DrawTextExW( HDC hdc, LPWSTR str, INT i_count,
                              */
                             prefix_offset = -1;
                         }
+                        /* The tab is not drawn but is in the line too. */
+                        else if (win4wine_external_shell())
+                            prefix_offset -= len_seg + 1;
                         else
                             prefix_offset -= len_seg;
                     }
