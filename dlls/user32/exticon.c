@@ -25,6 +25,7 @@
 #include <stdlib.h>
 #include "user_private.h"
 #include "wine/debug.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(icon);
 
@@ -236,6 +237,24 @@ static BYTE * ICO_GetIconDirectory( LPBYTE peimage, LPicoICONDIR* lplpiID, ULONG
 	return 0;
 }
 
+/* win4wine: XP's icon locations name its shell, %SystemRoot%\explorer.exe
+ * (My Computer's DefaultIcon, also written by Display Properties' themes).
+ * That file is Wine's desktop manager here; XP's explorer is renamed. */
+static void get_xp_shell_icon_file( WCHAR *path, DWORD size )
+{
+    static const WCHAR xp_explorer[] = L"C:\\xp\\xp-explorer.exe";
+    WCHAR explorer[MAX_PATH];
+    UINT len;
+
+    if (win4wine_shell() != WIN4WINE_SHELL_XP) return;
+    len = GetSystemWindowsDirectoryW( explorer, ARRAY_SIZE(explorer) );
+    if (!len || len + wcslen( L"\\explorer.exe" ) >= ARRAY_SIZE(explorer)) return;
+    lstrcatW( explorer, L"\\explorer.exe" );
+    if (wcsicmp( path, explorer ) || GetFileAttributesW( xp_explorer ) == INVALID_FILE_ATTRIBUTES) return;
+    TRACE( "%s -> %s\n", debugstr_w(path), debugstr_w(xp_explorer) );
+    lstrcpynW( path, xp_explorer, size );
+}
+
 /*************************************************************************
  *	ICO_ExtractIconExW		[internal]
  *
@@ -277,6 +296,7 @@ static UINT ICO_ExtractIconExW(
             WARN("File %s not found or path too long\n", debugstr_w(lpszExeFileName));
             return -1;
         }
+        get_xp_shell_icon_file( szExePath, ARRAY_SIZE(szExePath) );
 
 	hFile = CreateFileW(szExePath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, 0);
 	if (hFile == INVALID_HANDLE_VALUE) return ret;
