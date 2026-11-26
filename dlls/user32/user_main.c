@@ -334,6 +334,27 @@ BOOL WINAPI ExitWindowsEx( UINT flags, DWORD reason )
  */
 BOOL WINAPI LockWorkStation(void)
 {
+    WCHAR path[MAX_PATH];
+
+    /* An external shell session locks the screen itself. As on Windows, the
+     * call only asks for it and does not wait for the screen to be locked. */
+    if (GetEnvironmentVariableW( L"WIN4WINE_LOCK_REQUEST", path, MAX_PATH ) - 1 < MAX_PATH - 1)
+    {
+        HANDLE file = CreateFileW( path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS,
+                                   FILE_ATTRIBUTE_NORMAL, NULL );
+        DWORD written;
+        BOOL ret;
+
+        if (file == INVALID_HANDLE_VALUE)
+        {
+            ERR( "cannot record lock request in %s\n", debugstr_w(path) );
+            return FALSE;
+        }
+        ret = WriteFile( file, "lock\n", 5, &written, NULL );
+        CloseHandle( file );
+        return ret;
+    }
+
     TRACE(": stub\n");
     SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
     return FALSE;

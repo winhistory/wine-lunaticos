@@ -2669,6 +2669,14 @@ static BOOL task_list_key( const MSG *msg )
             return FALSE;
         }
         win_key_alone = FALSE;
+        /* Win+L locks the screen and no program gets it, as on Windows. The
+         * session's window manager asks for the lock and passes the key on,
+         * so that the Windows key does not count as pressed alone. */
+        if (msg->wParam == 'L' && win4wine_shell() == WIN4WINE_SHELL_XP &&
+            ((NtUserGetKeyState( VK_LWIN ) | NtUserGetKeyState( VK_RWIN )) & 0x8000) &&
+            !((NtUserGetKeyState( VK_CONTROL ) | NtUserGetKeyState( VK_SHIFT ) |
+               NtUserGetKeyState( VK_MENU )) & 0x8000))
+            return TRUE;
         /* The thread's key state is that of this message, also for keys that
          * SendInput entered all at once. */
         if (msg->wParam != VK_ESCAPE || !(NtUserGetKeyState( VK_CONTROL ) & 0x8000) ||
