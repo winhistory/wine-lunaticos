@@ -765,9 +765,7 @@ NTSTATUS WINAPI NtCreateUserProcess( HANDLE *process_handle_ptr, HANDLE *thread_
         {
             *process_handle_ptr = *thread_handle_ptr = 0;
             memset( info, 0, sizeof(*info) );
-            free( unix_name );
-            free( nt_name.Buffer );
-            return STATUS_SUCCESS;
+            status = STATUS_SUCCESS;
         }
         goto done;
     }
