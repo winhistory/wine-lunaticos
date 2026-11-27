@@ -779,7 +779,7 @@ static inline BOOL set_cache_glyph_widths(SCRIPT_CACHE *psc, WORD glyph, ABC *ab
 
 static HRESULT init_script_cache(const HDC hdc, SCRIPT_CACHE *psc)
 {
-    ScriptCache *sc;
+    ScriptCache *sc, *other;
     unsigned size;
     LOGFONTW lf;
 
@@ -829,23 +829,23 @@ static HRESULT init_script_cache(const HDC hdc, SCRIPT_CACHE *psc)
     }
     sc->lf = lf;
     sc->refcount = 1;
-    *psc = sc;
 
     EnterCriticalSection(&cs_script_cache);
-    list_add_head(&script_cache_list, &sc->entry);
-    LIST_FOR_EACH_ENTRY(sc, &script_cache_list, ScriptCache, entry)
+    LIST_FOR_EACH_ENTRY(other, &script_cache_list, ScriptCache, entry)
     {
-        if (sc != *psc && !memcmp(&sc->lf, &lf, sizeof(lf)))
+        if (!memcmp(&other->lf, &lf, sizeof(lf)))
         {
             /* Another thread won the race. Use their cache instead of ours */
-            list_remove(&sc->entry);
-            sc->refcount++;
+            other->refcount++;
             LeaveCriticalSection(&cs_script_cache);
-            free(*psc);
-            *psc = sc;
+            free(sc->otm);
+            free(sc);
+            *psc = other;
             return S_OK;
         }
     }
+    list_add_head(&script_cache_list, &sc->entry);
+    *psc = sc;
     LeaveCriticalSection(&cs_script_cache);
     TRACE("<- %p\n", sc);
     return S_OK;
