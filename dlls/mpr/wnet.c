@@ -40,6 +40,10 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(mpr);
 
+/* not in npapi.h */
+typedef DWORD (APIENTRY *PF_NPGetResourceParent)(LPNETRESOURCEW lpNetResource,
+ LPVOID lpBuffer, LPDWORD lpcbBuffer);
+
 /* Data structures representing network service providers.  Assumes only one
  * thread creates them, and that they are constant for the life of the process
  * (and therefore doesn't synchronize access).
@@ -58,6 +62,8 @@ typedef struct _WNetProvider
     PF_NPEnumResource enumResource;
     PF_NPCloseEnum    closeEnum;
     PF_NPGetResourceInformation getResourceInformation;
+    PF_NPGetResourceParent getResourceParent;
+    PF_NPFormatNetworkName formatNetworkName;
     PF_NPAddConnection addConnection;
     PF_NPAddConnection3 addConnection3;
     PF_NPCancelConnection cancelConnection;
@@ -211,6 +217,10 @@ static void _tryLoadProvider(PCWSTR provider)
                                 WARN("Couldn't load enumeration functions\n");
                             }
                         }
+                        if (getCaps(WNNC_DIALOG) & WNNC_DLG_GETRESOURCEPARENT)
+                            provider->getResourceParent = MPR_GETPROC(NPGetResourceParent);
+                        if (getCaps(WNNC_DIALOG) & WNNC_DLG_FORMATNETWORKNAME)
+                            provider->formatNetworkName = MPR_GETPROC(NPFormatNetworkName);
                         connectCap = getCaps(WNNC_CONNECTION);
                         if (connectCap & WNNC_CON_ADDCONNECTION)
                             provider->addConnection = MPR_GETPROC(NPAddConnection);
@@ -1818,11 +1828,87 @@ DWORD WINAPI WNetGetResourceParentA( LPNETRESOURCEA lpNetResource,
 DWORD WINAPI WNetGetResourceParentW( LPNETRESOURCEW lpNetResource,
                                      LPVOID lpBuffer, LPDWORD lpBufferSize )
 {
-    FIXME( "(%p, %p, %p): stub\n",
-           lpNetResource, lpBuffer, lpBufferSize );
+    DWORD ret, index;
 
-    SetLastError(WN_NO_NETWORK);
-    return WN_NO_NETWORK;
+    TRACE( "(%p, %p, %p)\n", lpNetResource, lpBuffer, lpBufferSize );
+
+    if (!providerTable || providerTable->numProviders == 0)
+        ret = WN_NO_NETWORK;
+    else if (!lpNetResource || !lpBufferSize)
+        ret = WN_BAD_POINTER;
+    else if (!lpNetResource->lpProvider ||
+             (index = _findProviderIndexW(lpNetResource->lpProvider)) == BAD_PROVIDER_INDEX)
+        ret = WN_BAD_PROVIDER;
+    else if (!providerTable->table[index].getResourceParent)
+        ret = WN_NOT_SUPPORTED;
+    else
+        ret = providerTable->table[index].getResourceParent(lpNetResource, lpBuffer, lpBufferSize);
+
+    if (ret)
+        SetLastError(ret);
+    return ret;
+}
+
+/*********************************************************************
+ * WNetGetProviderTypeW [MPR.@]
+ *
+ * XP's shell delay-loads it: its folder of network resources asks for the
+ * type of the provider that a resource names.
+ */
+DWORD WINAPI WNetGetProviderTypeW( const WCHAR *provider, DWORD *type )
+{
+    DWORD ret = WN_SUCCESS, index;
+
+    TRACE( "(%s, %p)\n", debugstr_w(provider), type );
+
+    if (!provider || !type)
+        ret = WN_BAD_POINTER;
+    else if ((index = _findProviderIndexW(provider)) == BAD_PROVIDER_INDEX)
+        ret = WN_BAD_PROVIDER;
+    else
+        *type = providerTable->table[index].dwNetType;
+
+    if (ret)
+        SetLastError(ret);
+    return ret;
+}
+
+/*********************************************************************
+ * WNetFormatNetworkNameW [MPR.@]
+ *
+ * A provider without NPFormatNetworkName leaves the name as it is.
+ */
+DWORD WINAPI WNetFormatNetworkNameW( const WCHAR *provider, const WCHAR *remote, WCHAR *formatted,
+                                     DWORD *length, DWORD flags, DWORD chars_per_line )
+{
+    DWORD ret, index, needed;
+
+    TRACE( "(%s, %s, %p, %p, 0x%lx, %lu)\n", debugstr_w(provider), debugstr_w(remote), formatted,
+           length, flags, chars_per_line );
+
+    if (!provider || !remote || !length)
+        ret = WN_BAD_POINTER;
+    else if ((index = _findProviderIndexW(provider)) == BAD_PROVIDER_INDEX)
+        ret = WN_BAD_PROVIDER;
+    else if (providerTable->table[index].formatNetworkName)
+        ret = providerTable->table[index].formatNetworkName((WCHAR *)remote, formatted, length,
+                                                            flags, chars_per_line);
+    else if (*length < (needed = lstrlenW(remote) + 1))
+    {
+        *length = needed;
+        ret = WN_MORE_DATA;
+    }
+    else if (!formatted)
+        ret = WN_BAD_POINTER;
+    else
+    {
+        lstrcpyW(formatted, remote);
+        ret = WN_SUCCESS;
+    }
+
+    if (ret)
+        SetLastError(ret);
+    return ret;
 }
 
 
@@ -2033,7 +2119,8 @@ static DWORD wnet_use_connection( struct use_connection_context *ctxt )
         }
     }
 
-    if (ret == WN_SUCCESS && ctxt->flags & CONNECT_UPDATE_PROFILE)
+    /* only a connection with a drive letter is remembered */
+    if (ret == WN_SUCCESS && ctxt->flags & CONNECT_UPDATE_PROFILE && netres.lpLocalName)
     {
         HKEY user_profile;
 

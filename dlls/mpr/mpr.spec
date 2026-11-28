@@ -70,7 +70,7 @@
 @ stub WNetFMXGetPermCaps
 @ stub WNetFMXGetPermHelp
 @ stub WNetFormatNetworkNameA
-@ stub WNetFormatNetworkNameW
+@ stdcall WNetFormatNetworkNameW(wstr wstr ptr ptr long long)
 @ stdcall WNetGetCachedPassword(ptr long ptr ptr long)
 @ stdcall WNetGetConnectionA(str ptr ptr)
 @ stdcall WNetGetConnection3W(ptr ptr ptr ptr ptr)
@@ -85,6 +85,7 @@
 @ stub WNetGetPropertyTextA
 @ stdcall WNetGetProviderNameA(long ptr ptr)
 @ stdcall WNetGetProviderNameW(long ptr ptr)
+@ stdcall WNetGetProviderTypeW(wstr ptr)
 @ stdcall WNetGetResourceInformationA(ptr ptr ptr ptr)
 @ stdcall WNetGetResourceInformationW(ptr ptr ptr ptr)
 @ stdcall WNetGetResourceParentA(ptr ptr ptr)
