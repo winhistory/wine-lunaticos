@@ -2384,7 +2384,7 @@ DWORD WINAPI SHRegSetPathA(HKEY hkey, const char *subkey, const char *value, con
 
     /* FIXME: PathUnExpandEnvStringsA() */
 
-    return SHSetValueA(hkey, subkey, value, REG_SZ, path, lstrlenA(path));
+    return SHSetValueA(hkey, subkey, value, REG_SZ, path, (lstrlenA(path) + 1) * sizeof(*path));
 }
 
 /*************************************************************************
@@ -2397,7 +2397,7 @@ DWORD WINAPI SHRegSetPathW(HKEY hkey, const WCHAR *subkey, const WCHAR *value, c
 
     /* FIXME: PathUnExpandEnvStringsW(); */
 
-    return SHSetValueW(hkey, subkey, value, REG_SZ, path, lstrlenW(path));
+    return SHSetValueW(hkey, subkey, value, REG_SZ, path, (lstrlenW(path) + 1) * sizeof(*path));
 }
 
 /*************************************************************************
