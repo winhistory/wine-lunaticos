@@ -27,6 +27,8 @@ LANGUAGE LANG_ENGLISH, SUBLANG_DEFAULT
 STRINGTABLE
 {
     IDS_ENTIRENETWORK "Entire Network"
+    IDS_RESTORE_TITLE "Restoring Network Connections"
+    IDS_RESTORE_ERROR "An error occurred while reconnecting %1 to %2\n%3: %4\nThis connection has not been restored."
 }
 
 IDD_PROXYDLG DIALOG 36, 24, 228, 145

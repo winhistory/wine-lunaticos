@@ -22,6 +22,8 @@
 #include <winuser.h>
 
 #define IDS_ENTIRENETWORK 1
+#define IDS_RESTORE_TITLE 2
+#define IDS_RESTORE_ERROR 3
 
 #define IDD_PROXYDLG     0x400
 

@@ -21,6 +21,7 @@
  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
  */
 
+#include <limits.h>
 #include <stdarg.h>
 #include "windef.h"
 #include "winbase.h"
@@ -2008,9 +2009,6 @@ static DWORD wnet_use_connection( struct use_connection_context *ctxt )
         netres.lpLocalName = letter;
     }
 
-    if (ctxt->flags & CONNECT_INTERACTIVE)
-        return ERROR_BAD_NET_NAME;
-
     if ((ret = ctxt->pre_set_accessname(ctxt, netres.lpLocalName)))
         return ret;
 
@@ -2062,8 +2060,11 @@ static DWORD wnet_use_connection( struct use_connection_context *ctxt )
                                (const BYTE *)&provider->dwNetType, sizeof(DWORD));
                 len = (lstrlenW(netres.lpRemoteName) + 1) * sizeof(WCHAR);
                 RegSetValueExW(network, L"RemotePath", 0, REG_SZ, (const BYTE *)netres.lpRemoteName, len);
-                len = sizeof(L"");
-                RegSetValueExW(network, L"UserName", 0, REG_SZ, (const BYTE *) L"", len);
+                if (ctxt->userid)
+                    RegSetValueExW(network, L"UserName", 0, REG_SZ, (const BYTE *)ctxt->userid,
+                                   (lstrlenW(ctxt->userid) + 1) * sizeof(WCHAR));
+                else
+                    RegSetValueExW(network, L"UserName", 0, REG_SZ, (const BYTE *)L"", sizeof(L""));
                 RegCloseKey(network);
             }
 
@@ -2238,6 +2239,25 @@ DWORD WINAPI WNetCancelConnection2A( LPCSTR lpName, DWORD dwFlags, BOOL fForce )
     return ret;
 }
 
+/* whether HKCU\Network has a connection for this drive letter */
+static BOOL is_remembered( WCHAR letter )
+{
+    WCHAR subkey[10] = {'N', 'e', 't', 'w', 'o', 'r', 'k', '\\', letter, 0};
+    HKEY user_profile, connection;
+    BOOL ret = FALSE;
+
+    if (RegOpenCurrentUser(KEY_READ, &user_profile) == ERROR_SUCCESS)
+    {
+        if (RegOpenKeyExW(user_profile, subkey, 0, KEY_READ, &connection) == ERROR_SUCCESS)
+        {
+            RegCloseKey(connection);
+            ret = TRUE;
+        }
+        RegCloseKey(user_profile);
+    }
+    return ret;
+}
+
 /*********************************************************************
  *  WNetCancelConnection2W [MPR.@]
  */
@@ -2263,6 +2283,10 @@ DWORD WINAPI WNetCancelConnection2W( LPCWSTR lpName, DWORD dwFlags, BOOL fForce 
         }
     }
 
+    if (dwFlags & CONNECT_UPDATE_PROFILE && ret == WN_NOT_CONNECTED &&
+        iswalpha(lpName[0]) && lpName[1] == ':' && !lpName[2] && is_remembered(lpName[0]))
+        ret = WN_SUCCESS;
+
     if (ret == WN_SUCCESS && dwFlags & CONNECT_UPDATE_PROFILE)
     {
         HKEY user_profile;
@@ -2282,15 +2306,80 @@ DWORD WINAPI WNetCancelConnection2W( LPCWSTR lpName, DWORD dwFlags, BOOL fForce 
     return ret;
 }
 
-/*****************************************************************
- *  WNetRestoreConnectionA [MPR.@]
- */
-DWORD WINAPI WNetRestoreConnectionA( HWND hwndOwner, LPCSTR lpszDevice )
-{
-    FIXME( "(%p, %s), stub\n", hwndOwner, debugstr_a(lpszDevice) );
+static LPWSTR strdupAtoW( LPCSTR str );
+static DWORD get_drive_connection( WCHAR letter, LPWSTR remote, LPDWORD size );
 
-    SetLastError(WN_NO_NETWORK);
-    return WN_NO_NETWORK;
+/* whether the root of a drive can be reached */
+static BOOL drive_reachable( WCHAR letter )
+{
+    WCHAR root[4] = {letter, ':', '\\', 0};
+
+    return GetFileAttributesW(root) != INVALID_FILE_ATTRIBUTES;
+}
+
+/* says that a drive could not be reconnected */
+static void show_restore_error( HWND owner, const WCHAR *local, const WCHAR *remote, const WCHAR *provider,
+                                DWORD error )
+{
+    HMODULE module = GetModuleHandleW(L"mpr.dll");
+    WCHAR title[128], format[256], reason[256], *text;
+    DWORD_PTR args[4];
+
+    if (!LoadStringW(module, IDS_RESTORE_TITLE, title, ARRAY_SIZE(title)) ||
+        !LoadStringW(module, IDS_RESTORE_ERROR, format, ARRAY_SIZE(format)))
+        return;
+    if (!FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, error, 0,
+                        reason, ARRAY_SIZE(reason), NULL))
+        swprintf(reason, ARRAY_SIZE(reason), L"%lu", error);
+    args[0] = (DWORD_PTR)local;
+    args[1] = (DWORD_PTR)remote;
+    args[2] = (DWORD_PTR)(provider ? provider : L"");
+    args[3] = (DWORD_PTR)reason;
+    if (!FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_STRING |
+                        FORMAT_MESSAGE_ARGUMENT_ARRAY, format, 0, 0, (WCHAR *)&text, 0, (va_list *)args))
+        return;
+    MessageBoxW(owner, text, title, MB_OK | MB_ICONERROR);
+    LocalFree(text);
+}
+
+/* connects a drive letter as HKCU\Network remembers it */
+static DWORD restore_connection( HWND owner, HKEY network, WCHAR letter )
+{
+    WCHAR subkey[2] = {letter, 0}, local[3] = {towupper(letter), ':', 0}, root[4] = {letter, ':', '\\', 0};
+    WCHAR remote[MAX_PATH], *path, *provider, *user;
+    DWORD len, size = ARRAY_SIZE(remote), ret;
+    NETRESOURCEW resource;
+    HKEY key;
+
+    if (RegOpenKeyExW(network, subkey, 0, KEY_READ, &key) != ERROR_SUCCESS)
+        return ERROR_NOT_CONNECTED;
+    path = get_reg_str(key, L"RemotePath", &len);
+    provider = get_reg_str(key, L"ProviderName", &len);
+    user = get_reg_str(key, L"UserName", &len);
+    RegCloseKey(key);
+
+    if (!path)
+        ret = ERROR_BAD_PROFILE;
+    else if (GetDriveTypeW(root) == DRIVE_REMOTE && !get_drive_connection(letter, remote, &size) &&
+             !lstrcmpiW(remote, path) && drive_reachable(letter))
+        ret = WN_SUCCESS;  /* it still is connected */
+    else
+    {
+        memset(&resource, 0, sizeof(resource));
+        resource.dwType = RESOURCETYPE_DISK;
+        resource.lpLocalName = local;
+        resource.lpRemoteName = path;
+        resource.lpProvider = provider;
+        ret = WNetUseConnectionW(owner, &resource, NULL, user && *user ? user : NULL,
+                                 owner ? CONNECT_INTERACTIVE : 0, NULL, NULL, NULL);
+    }
+    TRACE("%s %s: %ld\n", debugstr_w(local), debugstr_w(path), ret);
+    if (owner && path && ret != WN_SUCCESS && ret != WN_CANCEL)
+        show_restore_error(owner, local, path, provider, ret);
+    free(path);
+    free(provider);
+    free(user);
+    return ret;
 }
 
 /*****************************************************************
@@ -2298,10 +2387,76 @@ DWORD WINAPI WNetRestoreConnectionA( HWND hwndOwner, LPCSTR lpszDevice )
  */
 DWORD WINAPI WNetRestoreConnectionW( HWND hwndOwner, LPCWSTR lpszDevice )
 {
-    FIXME( "(%p, %s), stub\n", hwndOwner, debugstr_w(lpszDevice) );
+    HKEY user_profile, network;
+    DWORD ret = WN_SUCCESS, index, len, error;
+    WCHAR name[8];
 
-    SetLastError(WN_NO_NETWORK);
-    return WN_NO_NETWORK;
+    TRACE( "(%p, %s)\n", hwndOwner, debugstr_w(lpszDevice) );
+
+    if (lpszDevice && *lpszDevice && (!iswalpha(lpszDevice[0]) || (lpszDevice[1] && lpszDevice[1] != ':')))
+        ret = WN_BAD_LOCALNAME;
+    else if (RegOpenCurrentUser(KEY_READ, &user_profile) != ERROR_SUCCESS)
+        ret = ERROR_BAD_PROFILE;
+    else
+    {
+        if (RegOpenKeyExW(user_profile, L"Network", 0, KEY_READ, &network) == ERROR_SUCCESS)
+        {
+            if (lpszDevice && *lpszDevice)
+                ret = restore_connection(hwndOwner, network, lpszDevice[0]);
+            else for (index = 0;; index++)
+            {
+                len = ARRAY_SIZE(name);
+                error = RegEnumKeyExW(network, index, name, &len, NULL, NULL, NULL, NULL);
+                if (error == ERROR_MORE_DATA) continue;  /* not a drive letter */
+                if (error != ERROR_SUCCESS) break;
+                if (len != 1 || !iswalpha(name[0])) continue;
+                /* the others are tried all the same */
+                if ((error = restore_connection(hwndOwner, network, name[0]))) ret = error;
+            }
+            RegCloseKey(network);
+        }
+        else if (lpszDevice && *lpszDevice)
+            ret = ERROR_NOT_CONNECTED;
+        RegCloseKey(user_profile);
+    }
+    if (ret)
+        SetLastError(ret);
+    return ret;
+}
+
+/* WNetRestoreConnection2W's flag against dialogs */
+#define RESTORE_WITHOUT_UI 0x00000001
+
+/*****************************************************************
+ *  WNetRestoreConnection2W [MPR.@]
+ *
+ * XP's shell calls it to reconnect a network drive that is opened.
+ */
+DWORD WINAPI WNetRestoreConnection2W( HWND hwndOwner, LPCWSTR lpszDevice, DWORD dwFlags,
+                                      BOOL *pfReconnectFailed )
+{
+    DWORD ret;
+
+    TRACE( "(%p, %s, 0x%08lX, %p)\n", hwndOwner, debugstr_w(lpszDevice), dwFlags, pfReconnectFailed );
+
+    ret = WNetRestoreConnectionW(dwFlags & RESTORE_WITHOUT_UI ? NULL : hwndOwner, lpszDevice);
+    if (pfReconnectFailed)
+        *pfReconnectFailed = ret != WN_SUCCESS;
+    return ret;
+}
+
+/*****************************************************************
+ *  WNetRestoreConnectionA [MPR.@]
+ */
+DWORD WINAPI WNetRestoreConnectionA( HWND hwndOwner, LPCSTR lpszDevice )
+{
+    WCHAR *device = strdupAtoW(lpszDevice);
+    DWORD ret;
+
+    if (lpszDevice && !device) return WN_OUT_OF_MEMORY;
+    ret = WNetRestoreConnectionW(hwndOwner, device);
+    free(device);
+    return ret;
 }
 
 /**************************************************************************
@@ -2479,6 +2634,54 @@ DWORD WINAPI WNetGetConnectionW( LPCWSTR lpLocalName,
     return ret;
 }
 
+/* WNetGetConnection3W's information level, and what it says there */
+#define CONNECTION_STATE_LEVEL  1
+#define CONNECTION_CONNECTED    0
+#define CONNECTION_DISCONNECTED 1
+
+/**************************************************************************
+ * WNetGetConnection3W [MPR.@]
+ *
+ * XP's shell asks it whether a network drive is connected or only remembered.
+ */
+DWORD WINAPI WNetGetConnection3W( LPCWSTR lpLocalName, LPCWSTR lpProvider, DWORD dwLevel,
+                                  LPVOID lpBuffer, LPDWORD lpBufferSize )
+{
+    WCHAR remote[MAX_PATH];
+    DWORD size = ARRAY_SIZE(remote), ret, state;
+
+    TRACE("(%s, %s, %lu, %p, %p)\n", debugstr_w(lpLocalName), debugstr_w(lpProvider), dwLevel,
+          lpBuffer, lpBufferSize);
+
+    if (dwLevel != CONNECTION_STATE_LEVEL)
+        ret = ERROR_INVALID_LEVEL;
+    else if (!lpLocalName || !lpBufferSize)
+        ret = WN_BAD_POINTER;
+    else if (*lpBufferSize < sizeof(DWORD))
+    {
+        *lpBufferSize = sizeof(DWORD);
+        ret = WN_MORE_DATA;
+    }
+    else if (!lpBuffer)
+        ret = WN_BAD_POINTER;
+    else
+    {
+        ret = WNetGetConnectionW(lpLocalName, remote, &size);
+        if ((ret == WN_SUCCESS || ret == WN_MORE_DATA) && drive_reachable(lpLocalName[0]))
+            state = CONNECTION_CONNECTED;
+        else if (ret == WN_SUCCESS || ret == WN_MORE_DATA ||
+                 (iswalpha(lpLocalName[0]) && lpLocalName[1] == ':' && is_remembered(lpLocalName[0])))
+            state = CONNECTION_DISCONNECTED;
+        else
+            return ret;
+        *(DWORD *)lpBuffer = state;
+        ret = WN_SUCCESS;
+    }
+    if (ret)
+        SetLastError(ret);
+    return ret;
+}
+
 /**************************************************************************
  * WNetSetConnectionA [MPR.@]
  */
@@ -2503,51 +2706,43 @@ DWORD WINAPI WNetSetConnectionW( LPCWSTR lpName, DWORD dwProperty,
     return WN_NO_NETWORK;
 }
 
-/*****************************************************************
- * WNetGetUniversalNameA [MPR.@]
- */
-DWORD WINAPI WNetGetUniversalNameA ( LPCSTR lpLocalPath, DWORD dwInfoLevel,
-                                     LPVOID lpBuffer, LPDWORD lpBufferSize )
+/* The universal name of PATH, on a network drive, and its two parts: the
+ * share the drive is connected to and the rest of the path. */
+static DWORD get_universal_name( const WCHAR *path, WCHAR **universal, WCHAR **connection,
+                                 const WCHAR **remaining )
 {
-    DWORD err, size;
+    WCHAR root[4] = {0}, *share;
+    DWORD size = MAX_PATH, ret;
 
-    FIXME( "(%s, 0x%08lX, %p, %p): stub\n",
-           debugstr_a(lpLocalPath), dwInfoLevel, lpBuffer, lpBufferSize);
+    if (!path || !iswalpha(path[0]) || path[1] != ':')
+        return WN_NOT_CONNECTED;
+    root[0] = path[0];
+    root[1] = ':';
+    root[2] = '\\';
+    if (GetDriveTypeW(root) != DRIVE_REMOTE)
+        return WN_NOT_CONNECTED;
 
-    switch (dwInfoLevel)
+    if (!(share = malloc(size * sizeof(WCHAR))))
+        return WN_OUT_OF_MEMORY;
+    if ((ret = get_drive_connection(path[0], share, &size)) == WN_MORE_DATA)
     {
-    case UNIVERSAL_NAME_INFO_LEVEL:
+        free(share);
+        if (!(share = malloc(size * sizeof(WCHAR))))
+            return WN_OUT_OF_MEMORY;
+        ret = get_drive_connection(path[0], share, &size);
+    }
+    if (!ret && !(*universal = malloc((lstrlenW(share) + lstrlenW(path + 2) + 1) * sizeof(WCHAR))))
+        ret = WN_OUT_OF_MEMORY;
+    if (ret)
     {
-        LPUNIVERSAL_NAME_INFOA info = lpBuffer;
-
-        if (GetDriveTypeA(lpLocalPath) != DRIVE_REMOTE)
-        {
-            err = ERROR_NOT_CONNECTED;
-            break;
-        }
-
-        size = sizeof(*info) + lstrlenA(lpLocalPath) + 1;
-        if (*lpBufferSize < size)
-        {
-            err = WN_MORE_DATA;
-            break;
-        }
-        info->lpUniversalName = (char *)info + sizeof(*info);
-        lstrcpyA(info->lpUniversalName, lpLocalPath);
-        err = WN_NO_ERROR;
-        break;
+        free(share);
+        return ret;
     }
-    case REMOTE_NAME_INFO_LEVEL:
-        err = WN_NOT_CONNECTED;
-        break;
-
-    default:
-        err = WN_BAD_VALUE;
-        break;
-    }
-
-    SetLastError(err);
-    return err;
+    lstrcpyW(*universal, share);
+    lstrcatW(*universal, path + 2);
+    *connection = share;
+    *remaining = path + 2;
+    return WN_SUCCESS;
 }
 
 /*****************************************************************
@@ -2556,44 +2751,120 @@ DWORD WINAPI WNetGetUniversalNameA ( LPCSTR lpLocalPath, DWORD dwInfoLevel,
 DWORD WINAPI WNetGetUniversalNameW ( LPCWSTR lpLocalPath, DWORD dwInfoLevel,
                                      LPVOID lpBuffer, LPDWORD lpBufferSize )
 {
+    WCHAR *universal = NULL, *connection = NULL, *next;
+    const WCHAR *remaining = NULL;
     DWORD err, size;
 
-    FIXME( "(%s, 0x%08lX, %p, %p): stub\n",
+    TRACE( "(%s, 0x%08lX, %p, %p)\n",
            debugstr_w(lpLocalPath), dwInfoLevel, lpBuffer, lpBufferSize);
 
-    switch (dwInfoLevel)
+    if (dwInfoLevel != UNIVERSAL_NAME_INFO_LEVEL && dwInfoLevel != REMOTE_NAME_INFO_LEVEL)
+        err = WN_BAD_VALUE;
+    else if (!lpBufferSize)
+        err = WN_BAD_POINTER;
+    else if (!(err = get_universal_name(lpLocalPath, &universal, &connection, &remaining)))
     {
-    case UNIVERSAL_NAME_INFO_LEVEL:
-    {
-        LPUNIVERSAL_NAME_INFOW info = lpBuffer;
-
-        if (GetDriveTypeW(lpLocalPath) != DRIVE_REMOTE)
-        {
-            err = ERROR_NOT_CONNECTED;
-            break;
-        }
-
-        size = sizeof(*info) + (lstrlenW(lpLocalPath) + 1) * sizeof(WCHAR);
+        if (dwInfoLevel == UNIVERSAL_NAME_INFO_LEVEL)
+            size = sizeof(UNIVERSAL_NAME_INFOW) + (lstrlenW(universal) + 1) * sizeof(WCHAR);
+        else
+            size = sizeof(REMOTE_NAME_INFOW) + (lstrlenW(universal) + lstrlenW(connection) +
+                                                lstrlenW(remaining) + 3) * sizeof(WCHAR);
         if (*lpBufferSize < size)
         {
             *lpBufferSize = size;
             err = WN_MORE_DATA;
-            break;
         }
-        info->lpUniversalName = (LPWSTR)((char *)info + sizeof(*info));
-        lstrcpyW(info->lpUniversalName, lpLocalPath);
-        err = WN_NO_ERROR;
-        break;
-    }
-    case REMOTE_NAME_INFO_LEVEL:
-        err = WN_NO_NETWORK;
-        break;
+        else if (!lpBuffer)
+            err = WN_BAD_POINTER;
+        else if (dwInfoLevel == UNIVERSAL_NAME_INFO_LEVEL)
+        {
+            UNIVERSAL_NAME_INFOW *info = lpBuffer;
 
-    default:
+            info->lpUniversalName = (WCHAR *)(info + 1);
+            lstrcpyW(info->lpUniversalName, universal);
+        }
+        else
+        {
+            REMOTE_NAME_INFOW *info = lpBuffer;
+
+            next = (WCHAR *)(info + 1);
+            info->lpUniversalName = lstrcpyW(next, universal);
+            next += lstrlenW(next) + 1;
+            info->lpConnectionName = lstrcpyW(next, connection);
+            next += lstrlenW(next) + 1;
+            info->lpRemainingPath = lstrcpyW(next, remaining);
+        }
+    }
+    free(universal);
+    free(connection);
+    if (err != WN_NO_ERROR) SetLastError(err);
+    return err;
+}
+
+/* WideCharToMultiByte into the buffer behind a structure */
+static char *append_nameWtoA( char **next, const WCHAR *name )
+{
+    char *ret = *next;
+
+    *next += WideCharToMultiByte(CP_ACP, 0, name, -1, ret, INT_MAX, NULL, NULL);
+    return ret;
+}
+
+/*****************************************************************
+ * WNetGetUniversalNameA [MPR.@]
+ */
+DWORD WINAPI WNetGetUniversalNameA ( LPCSTR lpLocalPath, DWORD dwInfoLevel,
+                                     LPVOID lpBuffer, LPDWORD lpBufferSize )
+{
+    WCHAR *path, *universal = NULL, *connection = NULL;
+    const WCHAR *remaining = NULL;
+    DWORD err, size;
+    char *next;
+
+    TRACE( "(%s, 0x%08lX, %p, %p)\n",
+           debugstr_a(lpLocalPath), dwInfoLevel, lpBuffer, lpBufferSize);
+
+    path = strdupAtoW(lpLocalPath);
+    if (dwInfoLevel != UNIVERSAL_NAME_INFO_LEVEL && dwInfoLevel != REMOTE_NAME_INFO_LEVEL)
         err = WN_BAD_VALUE;
-        break;
-    }
+    else if (!lpBufferSize)
+        err = WN_BAD_POINTER;
+    else if (!(err = get_universal_name(path, &universal, &connection, &remaining)))
+    {
+        size = WideCharToMultiByte(CP_ACP, 0, universal, -1, NULL, 0, NULL, NULL);
+        if (dwInfoLevel == UNIVERSAL_NAME_INFO_LEVEL)
+            size += sizeof(UNIVERSAL_NAME_INFOA);
+        else
+            size += sizeof(REMOTE_NAME_INFOA) +
+                    WideCharToMultiByte(CP_ACP, 0, connection, -1, NULL, 0, NULL, NULL) +
+                    WideCharToMultiByte(CP_ACP, 0, remaining, -1, NULL, 0, NULL, NULL);
+        if (*lpBufferSize < size)
+        {
+            *lpBufferSize = size;
+            err = WN_MORE_DATA;
+        }
+        else if (!lpBuffer)
+            err = WN_BAD_POINTER;
+        else if (dwInfoLevel == UNIVERSAL_NAME_INFO_LEVEL)
+        {
+            UNIVERSAL_NAME_INFOA *info = lpBuffer;
 
+            next = (char *)(info + 1);
+            info->lpUniversalName = append_nameWtoA(&next, universal);
+        }
+        else
+        {
+            REMOTE_NAME_INFOA *info = lpBuffer;
+
+            next = (char *)(info + 1);
+            info->lpUniversalName = append_nameWtoA(&next, universal);
+            info->lpConnectionName = append_nameWtoA(&next, connection);
+            info->lpRemainingPath = append_nameWtoA(&next, remaining);
+        }
+    }
+    free(path);
+    free(universal);
+    free(connection);
     if (err != WN_NO_ERROR) SetLastError(err);
     return err;
 }

@@ -73,6 +73,7 @@
 @ stub WNetFormatNetworkNameW
 @ stdcall WNetGetCachedPassword(ptr long ptr ptr long)
 @ stdcall WNetGetConnectionA(str ptr ptr)
+@ stdcall WNetGetConnection3W(ptr ptr ptr ptr ptr)
 @ stdcall WNetGetConnectionW(wstr ptr ptr)
 @ stub WNetGetDirectoryTypeA
 @ stub WNetGetHomeDirectoryA
@@ -103,6 +104,7 @@
 @ stub WNetPropertyDialogA
 @ stdcall WNetRemoveCachedPassword(ptr long long)
 @ stub WNetRestoreConnection
+@ stdcall WNetRestoreConnection2W(ptr ptr ptr ptr)
 @ stdcall WNetRestoreConnectionA(long str)
 @ stdcall WNetRestoreConnectionW(long wstr)
 @ stdcall WNetSetConnectionA(str long ptr)
