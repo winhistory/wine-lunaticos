@@ -64,6 +64,17 @@ static CRITICAL_SECTION_DEBUG critsect_debug =
 static CRITICAL_SECTION csPendingCredentials = { &critsect_debug, -1, 0, 0, 0, 0 };
 
 
+/* The credential control: a user name and a password in a dialog, which the
+ * dialog sets and reads with these messages. */
+#define CREDENTIAL_CONTROL_CLASS L"SysCredential"
+
+#define CREDCTL_SETUSERNAMEMAX 0x1002
+#define CREDCTL_SETPASSWORDMAX 0x1003
+#define CREDCTL_SETUSERNAME    0x1005
+#define CREDCTL_GETUSERNAME    0x1007
+#define CREDCTL_SETPASSWORD    0x1009
+#define CREDCTL_GETPASSWORD    0x100b
+
 BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
 {
     struct pending_credentials *entry, *cursor2;
@@ -79,6 +90,7 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
 
     case DLL_PROCESS_DETACH:
         if (lpvReserved) break;
+        UnregisterClassW(CREDENTIAL_CONTROL_CLASS, hinstCredUI);
         LIST_FOR_EACH_ENTRY_SAFE(entry, cursor2, &pending_credentials_list, struct pending_credentials, entry)
         {
             list_remove(&entry->entry);
@@ -847,13 +859,115 @@ DWORD WINAPI CredUIReadSSOCredW(PCWSTR pszRealm, PWSTR *ppszUsername)
     return ERROR_NOT_FOUND;
 }
 
+/* the control's children, in two rows: a label and a field */
+static void credential_control_layout( HWND hwnd )
+{
+    RECT rect;
+    int row, height, label, i;
+    HWND child;
+
+    GetClientRect( hwnd, &rect );
+    height = (rect.bottom - rect.bottom / 8) / 2;
+    label = rect.right * 3 / 10;
+    for (i = 0; i < 2; i++)
+    {
+        row = i ? rect.bottom - height : 0;
+        child = GetDlgItem( hwnd, i ? IDS_PASSWORDLABEL : IDS_USERNAMELABEL );
+        SetWindowPos( child, NULL, 0, row, label, height, SWP_NOZORDER | SWP_NOACTIVATE );
+        /* a combo box takes the height of its drop-down list too */
+        child = GetDlgItem( hwnd, i ? IDC_PASSWORD : IDC_USERNAME );
+        SetWindowPos( child, NULL, label, row, rect.right - label, i ? height : height * 5,
+                      SWP_NOZORDER | SWP_NOACTIVATE );
+    }
+}
+
+static void credential_control_create( HWND hwnd )
+{
+    static const struct { const WCHAR *class; DWORD style; int id; } children[] =
+    {
+        { L"Static",   SS_CENTERIMAGE, IDS_USERNAMELABEL },
+        { L"ComboBox", CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL | WS_TABSTOP, IDC_USERNAME },
+        { L"Static",   SS_CENTERIMAGE, IDS_PASSWORDLABEL },
+        { L"Edit",     ES_PASSWORD | ES_AUTOHSCROLL | WS_TABSTOP, IDC_PASSWORD },
+    };
+    WCHAR text[64];
+    unsigned int i;
+
+    /* the keyboard moves into the control's fields */
+    SetWindowLongW( hwnd, GWL_EXSTYLE, GetWindowLongW( hwnd, GWL_EXSTYLE ) | WS_EX_CONTROLPARENT );
+    for (i = 0; i < ARRAY_SIZE(children); i++)
+    {
+        if (!LoadStringW( hinstCredUI, children[i].id, text, ARRAY_SIZE(text) )) text[0] = 0;
+        CreateWindowExW( children[i].id == IDC_PASSWORD ? WS_EX_CLIENTEDGE : 0, children[i].class, text,
+                         WS_CHILD | WS_VISIBLE | children[i].style, 0, 0, 0, 0, hwnd,
+                         (HMENU)(INT_PTR)children[i].id, hinstCredUI, NULL );
+    }
+    credential_control_layout( hwnd );
+}
+
+static LRESULT CALLBACK credential_control_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
+{
+    HWND child;
+    int id;
+
+    switch (msg)
+    {
+    case WM_CREATE:
+        credential_control_create( hwnd );
+        return 0;
+    case WM_SIZE:
+        credential_control_layout( hwnd );
+        return 0;
+    case WM_SETFONT:
+        for (child = GetWindow( hwnd, GW_CHILD ); child; child = GetWindow( child, GW_HWNDNEXT ))
+            SendMessageW( child, msg, wparam, lparam );
+        credential_control_layout( hwnd );
+        return 0;
+    case WM_SETFOCUS:
+        SetFocus( GetDlgItem( hwnd, IDC_USERNAME ) );
+        return 0;
+    case WM_ENABLE:
+        for (child = GetWindow( hwnd, GW_CHILD ); child; child = GetWindow( child, GW_HWNDNEXT ))
+            EnableWindow( child, wparam );
+        return 0;
+    case WM_CTLCOLORSTATIC:
+        return SendMessageW( GetParent( hwnd ), msg, wparam, lparam );
+    case CREDCTL_SETUSERNAMEMAX:
+        SendDlgItemMessageW( hwnd, IDC_USERNAME, CB_LIMITTEXT, wparam, 0 );
+        return TRUE;
+    case CREDCTL_SETPASSWORDMAX:
+        SendDlgItemMessageW( hwnd, IDC_PASSWORD, EM_LIMITTEXT, wparam, 0 );
+        return TRUE;
+    case CREDCTL_SETUSERNAME:
+    case CREDCTL_SETPASSWORD:
+        id = msg == CREDCTL_SETUSERNAME ? IDC_USERNAME : IDC_PASSWORD;
+        return SetDlgItemTextW( hwnd, id, (const WCHAR *)lparam );
+    case CREDCTL_GETUSERNAME:
+    case CREDCTL_GETPASSWORD:
+        if (!wparam || !lparam) return FALSE;
+        id = msg == CREDCTL_GETUSERNAME ? IDC_USERNAME : IDC_PASSWORD;
+        GetDlgItemTextW( hwnd, id, (WCHAR *)lparam, wparam );
+        return TRUE;
+    }
+    return DefWindowProcW( hwnd, msg, wparam, lparam );
+}
+
 /******************************************************************************
  * CredUIInitControls [CREDUI.@]
  */
 BOOL WINAPI CredUIInitControls(void)
 {
-    FIXME("() stub\n");
-    return TRUE;
+    WNDCLASSW class = {0};
+
+    TRACE("()\n");
+
+    class.style = CS_GLOBALCLASS;
+    class.lpfnWndProc = credential_control_proc;
+    class.hInstance = hinstCredUI;
+    class.hCursor = LoadCursorW( NULL, (const WCHAR *)IDC_ARROW );
+    class.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+    class.lpszClassName = CREDENTIAL_CONTROL_CLASS;
+    return RegisterClassW( &class ) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
 }
 
 /******************************************************************************
