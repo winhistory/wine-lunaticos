@@ -197,8 +197,12 @@ static HRESULT WINAPI fw_service_get_Scope(
 {
     fw_service *This = impl_from_INetFwService( iface );
 
-    FIXME("%p %p\n", This, scope);
-    return E_NOTIMPL;
+    TRACE("%p %p\n", This, scope);
+
+    if (!scope) return E_POINTER;
+    /* Open to every address. */
+    *scope = NET_FW_SCOPE_ALL;
+    return S_OK;
 }
 
 static HRESULT WINAPI fw_service_put_Scope(
@@ -237,8 +241,14 @@ static HRESULT WINAPI fw_service_get_Enabled(
 {
     fw_service *This = impl_from_INetFwService( iface );
 
-    FIXME("%p %p\n", This, enabled);
-    return E_NOTIMPL;
+    TRACE("%p %p\n", This, enabled);
+
+    if (!enabled) return E_POINTER;
+    /* There is no firewall here, so nothing keeps a service out.  XP's Sharing
+     * tab offers nothing while it cannot read this for file and printer
+     * sharing. */
+    *enabled = VARIANT_TRUE;
+    return S_OK;
 }
 
 static HRESULT WINAPI fw_service_put_Enabled(
