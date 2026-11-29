@@ -1004,8 +1004,8 @@
 @ stdcall RtlRestoreLastWin32Error(long) RtlSetLastWin32Error
 @ stdcall RtlRetrieveNtUserPfn(ptr ptr ptr)
 @ stub RtlRevertMemoryStream
-@ stub RtlRunDecodeUnicodeString
-@ stub RtlRunEncodeUnicodeString
+@ stdcall RtlRunDecodeUnicodeString(long ptr)
+@ stdcall RtlRunEncodeUnicodeString(ptr ptr)
 @ stdcall RtlRunOnceBeginInitialize(ptr long ptr)
 @ stdcall RtlRunOnceComplete(ptr long ptr)
 @ stdcall RtlRunOnceExecuteOnce(ptr ptr ptr ptr)

@@ -1677,3 +1677,33 @@ DWORD WINAPI RtlConvertDeviceFamilyInfoToString(DWORD *device_family_size, DWORD
     memcpy(device_form, unknown_form, form_length);
     return STATUS_SUCCESS;
 }
+
+/*********************************************************************
+ *	RtlRunEncodeUnicodeString  (NTDLL.@)
+ *
+ *  Obscures a string in the memory of the process (undocumented, and
+ *  XP's method is not public). Its encoding is a XOR with the seed, so
+ *  RtlRunDecodeUnicodeString, with the same seed, gives the string back.
+ *  netplwiz's wizard keeps a password this way while it waits for it.
+ */
+static void run_xor_unicode_string( UCHAR *seed, UNICODE_STRING *str )
+{
+    ULONG i;
+    UCHAR key = seed ? *seed : 0;
+    BYTE *bytes = (BYTE *)str->Buffer;
+
+    for (i = 0; i < str->Length; i++)
+        bytes[i] ^= key;
+}
+
+void WINAPI RtlRunEncodeUnicodeString( UCHAR *seed, UNICODE_STRING *str )
+{
+    TRACE( "seed %p, %s\n", seed, debugstr_us( str ) );
+    run_xor_unicode_string( seed, str );
+}
+
+void WINAPI RtlRunDecodeUnicodeString( UCHAR seed, UNICODE_STRING *str )
+{
+    TRACE( "seed %#x, %s\n", seed, debugstr_us( str ) );
+    run_xor_unicode_string( &seed, str );
+}
