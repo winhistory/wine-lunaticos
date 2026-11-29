@@ -33,6 +33,7 @@
 #include <errno.h>
 #include <unistd.h>
 #include <poll.h>
+#include <pwd.h>
 #ifdef HAVE_SYS_INOTIFY_H
 #include <sys/inotify.h>
 #endif
@@ -47,6 +48,7 @@
 #include "process.h"
 #include "security.h"
 #include "winternl.h"
+#include "wine/win4wine.h"
 
 /* dnotify support */
 
@@ -351,6 +353,19 @@ static struct security_descriptor *dir_get_sd( struct object *obj )
     return sd;
 }
 
+/* In the XP shell session the user's home folder is never opened to others:
+ * XP's Sharing tab gives Everyone rights even when the share is refused, and
+ * sshd takes no keys from a home folder that its group may write to. */
+static int opens_home( const struct stat *st, mode_t mode )
+{
+    const struct passwd *pwd;
+    struct stat home;
+
+    if (win4wine_shell() != WIN4WINE_SHELL_XP || !(mode & ~st->st_mode & (S_IRWXG|S_IRWXO))) return 0;
+    return (pwd = getpwuid( getuid() )) && !stat( pwd->pw_dir, &home ) &&
+           home.st_dev == st->st_dev && home.st_ino == st->st_ino;
+}
+
 static int dir_set_sd( struct object *obj, const struct security_descriptor *sd,
                        unsigned int set_info )
 {
@@ -390,6 +405,11 @@ static int dir_set_sd( struct object *obj, const struct security_descriptor *sd,
         mode = st.st_mode & (S_ISUID|S_ISGID|S_ISVTX);
         mode |= sd_to_mode( sd, owner );
 
+        if (opens_home( &st, mode ))
+        {
+            set_error( STATUS_ACCESS_DENIED );
+            return 0;
+        }
         if (((st.st_mode ^ mode) & (S_IRWXU|S_IRWXG|S_IRWXO)) && fchmod( unix_fd, mode ) == -1)
         {
             file_set_error();
