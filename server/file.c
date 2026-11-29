@@ -47,6 +47,7 @@
 #include "request.h"
 #include "process.h"
 #include "security.h"
+#include "wine/win4wine.h"
 
 static const WCHAR file_name[] = {'F','i','l','e'};
 
@@ -278,6 +279,15 @@ static struct fd *file_get_fd( struct object *obj )
     return (struct fd *)grab_object( file->fd );
 }
 
+/* In the XP shell session a folder of one's own also gives Administrators what
+ * its owner has, as XP's folders do: XP's Sharing tab takes a folder that only
+ * the owner and SYSTEM may use for a private one, which cannot be shared. */
+static int gives_admins( mode_t mode, const struct sid *user )
+{
+    return win4wine_shell() == WIN4WINE_SHELL_XP && S_ISDIR(mode) && (mode & S_IRWXU) &&
+           equal_sid( user, security_unix_uid_to_sid( getuid() ) );
+}
+
 struct security_descriptor *mode_to_sd( mode_t mode, const struct sid *user, const struct sid *group )
 {
     struct security_descriptor *sd;
@@ -294,6 +304,7 @@ struct security_descriptor *mode_to_sd( mode_t mode, const struct sid *user, con
         (!(mode & S_IXUSR) && (mode & (S_IXGRP|S_IXOTH))))
         dacl_size += sizeof(*ace) + sid_len( user );
     if (mode & S_IRWXO) dacl_size += sizeof(*ace) + sid_len( &world_sid );
+    if (gives_admins( mode, user )) dacl_size += sizeof(*ace) + sid_len( &builtin_admins_sid );
 
     sd = mem_alloc( sizeof(*sd) + sid_len( user ) + sid_len( group ) + dacl_size );
     if (!sd) return sd;
@@ -319,6 +330,7 @@ struct security_descriptor *mode_to_sd( mode_t mode, const struct sid *user, con
         (!(mode & S_IXUSR) && (mode & (S_IXGRP|S_IXOTH))))
         dacl->count++;
     if (mode & S_IRWXO) dacl->count++;
+    if (gives_admins( mode, user )) dacl->count++;
 
     flags = (mode & S_IFDIR) ? OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE : 0;
 
@@ -344,6 +356,14 @@ struct security_descriptor *mode_to_sd( mode_t mode, const struct sid *user, con
         if (!(mode & S_IWUSR) && (mode & (S_IWGRP|S_IWOTH)))
             ace->mask |= FILE_GENERIC_WRITE | DELETE | FILE_DELETE_CHILD;
         ace->mask &= ~STANDARD_RIGHTS_ALL; /* never deny standard rights */
+    }
+    if (gives_admins( mode, user ))
+    {
+        /* exactly the owner's rights: written back, the list gives the same mode
+         * as without this entry */
+        ace = set_ace( ace_next( ace ), &builtin_admins_sid, ACCESS_ALLOWED_ACE_TYPE, flags, WRITE_DAC | WRITE_OWNER );
+        if (mode & S_IRUSR) ace->mask |= FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
+        if (mode & S_IWUSR) ace->mask |= FILE_GENERIC_WRITE | DELETE | FILE_DELETE_CHILD;
     }
     if (mode & S_IRWXO)
     {
