@@ -26,6 +26,7 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <shellapi.h>
+#include "wine/win4wine.h"
 
 
 extern void WINAPI Control_RunDLLW(HWND hWnd, HINSTANCE hInst, LPCWSTR cmd, DWORD nCmdShow);
@@ -36,6 +37,27 @@ static void launch(LPCWSTR what)
   ExitProcess(0);
 }
 
+/* XP's "control userpasswords2" runs netplwiz.dll's UsersRunDll in rundll32.
+ * XP's netplwiz.dll is 32-bit, so a 64-bit control.exe starts the 32-bit
+ * rundll32 too. */
+static void launch_user_accounts(void)
+{
+    static const WCHAR rundll32[] = L"\\rundll32.exe";
+    WCHAR path[MAX_PATH], cmdline[MAX_PATH + 40];
+    STARTUPINFOW startup = { sizeof(startup) };
+    PROCESS_INFORMATION process;
+    UINT length = GetSystemWow64DirectoryW(path, ARRAY_SIZE(path));
+
+    if (!length) length = GetSystemDirectoryW(path, ARRAY_SIZE(path));
+    if (!length || length + ARRAY_SIZE(rundll32) > ARRAY_SIZE(path)) ExitProcess(1);
+    lstrcatW(path, rundll32);
+    wsprintfW(cmdline, L"\"%s\" netplwiz.dll,UsersRunDll", path);
+    if (!CreateProcessW(path, cmdline, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process)) ExitProcess(1);
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    ExitProcess(0);
+}
+
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpszCmdLine, INT nCmdShow)
 {
     InitCommonControls();
@@ -44,6 +66,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpszCmdLine, INT nC
     if (!*lpszCmdLine) {
         launch(lpszCmdLine);
     }
+
+    if (win4wine_external_shell() && !lstrcmpiW(lpszCmdLine, L"USERPASSWORDS2"))
+        launch_user_accounts();
 
     /* check for optional parameter */
     if (!lstrcmpiW(lpszCmdLine, L"COLOR"))
