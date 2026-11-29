@@ -308,7 +308,7 @@
 # @ stub FreeEncryptedFileKeyInfo
 # @ stub FreeEncryptedFileMetadata
 # @ stub FreeEncryptionCertificateHashList
-# @ stub FreeInheritedFromArray
+@ stdcall FreeInheritedFromArray(ptr long ptr)
 @ stdcall -import FreeSid(ptr)
 # @ stub GetAccessPermissionsForObjectA
 # @ stub GetAccessPermissionsForObjectW
@@ -330,7 +330,7 @@
 # @ stub GetInformationCodeAuthzLevelW
 # @ stub GetInformationCodeAuthzPolicyW
 # @ stub GetInheritanceSourceA
-# @ stub GetInheritanceSourceW
+@ stdcall GetInheritanceSourceW(wstr long long long ptr long ptr ptr ptr ptr)
 @ stdcall -import GetKernelObjectSecurity(long long ptr long ptr)
 @ stdcall -import GetLengthSid(ptr)
 # @ stub GetLocalManagedApplicationData

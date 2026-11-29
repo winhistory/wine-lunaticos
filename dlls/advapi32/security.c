@@ -3324,6 +3324,142 @@ DWORD WINAPI TreeResetNamedSecurityInfoW( LPWSTR pObjectName,
     return ERROR_SUCCESS;
 }
 
+/* Cut a full path down to the folder that holds it.  FALSE at the root of a
+ * drive or of a share. */
+static BOOL parent_path( WCHAR *path )
+{
+    BOOL drive = path[0] && path[1] == ':';
+    WCHAR *root, *p;
+
+    if (drive) root = path + 2;
+    else if (path[0] == '\\' && path[1] == '\\')
+    {
+        if (!(root = wcschr( path + 2, '\\' ))) return FALSE;
+        root = wcschr( root + 1, '\\' );
+    }
+    else return FALSE;
+    if (!root || *root != '\\' || !root[1]) return FALSE;
+
+    p = root + wcslen( root ) - 1;
+    while (p > root && *p == '\\') p--;
+    while (p > root && *p != '\\') p--;
+    if (p == root && drive) p++;
+    *p = 0;
+    return TRUE;
+}
+
+/* Whether an ancestor's list has, as its own, the entry that an object below it
+ * inherited. */
+static BOOL passes_on_ace( ACL *acl, const ACCESS_ALLOWED_ACE *ace, BYTE inherit,
+                           LONG generation, GENERIC_MAPPING *mapping )
+{
+    ACCESS_ALLOWED_ACE *other;
+    DWORD i, mask, other_mask;
+
+    for (i = 0; acl && i < acl->AceCount; i++)
+    {
+        if (!GetAce( acl, i, (void **)&other )) return FALSE;
+        if (other->Header.AceType != ace->Header.AceType) continue;
+        if (other->Header.AceFlags & INHERITED_ACE) continue;
+        if (!(other->Header.AceFlags & inherit)) continue;
+        if (generation > 1 && (other->Header.AceFlags & NO_PROPAGATE_INHERIT_ACE)) continue;
+        mask = ace->Mask;
+        other_mask = other->Mask;
+        if (mapping)
+        {
+            MapGenericMask( &mask, mapping );
+            MapGenericMask( &other_mask, mapping );
+        }
+        if (mask == other_mask && EqualSid( &other->SidStart, (PSID)&ace->SidStart )) return TRUE;
+    }
+    return FALSE;
+}
+
+/******************************************************************************
+ * FreeInheritedFromArray   [ADVAPI32.@]
+ */
+DWORD WINAPI FreeInheritedFromArray( INHERITED_FROMW *array, USHORT count, void *functions )
+{
+    USHORT i;
+
+    TRACE( "(%p %u %p)\n", array, count, functions );
+
+    if (!array) return ERROR_INVALID_PARAMETER;
+    for (i = 0; i < count; i++)
+    {
+        LocalFree( array[i].AncestorName );
+        array[i].AncestorName = NULL;
+    }
+    return ERROR_SUCCESS;
+}
+
+/******************************************************************************
+ * GetInheritanceSourceW   [ADVAPI32.@]
+ *
+ * For each entry of a file's or folder's access list: how many folders up it
+ * was inherited from (0 for the object's own entries, -1 if none has it).
+ */
+DWORD WINAPI GetInheritanceSourceW( WCHAR *name, SE_OBJECT_TYPE type, SECURITY_INFORMATION info,
+                                    BOOL container, GUID **guids, DWORD guid_count, ACL *acl,
+                                    void *functions, GENERIC_MAPPING *mapping, INHERITED_FROMW *result )
+{
+    BYTE inherit = container ? CONTAINER_INHERIT_ACE : OBJECT_INHERIT_ACE;
+    ACCESS_ALLOWED_ACE *ace;
+    DWORD i, len, ret = ERROR_SUCCESS;
+    WCHAR *full, *path;
+
+    TRACE( "(%s %d %#lx %d %p %lu %p %p %p %p)\n", debugstr_w(name), type, info, container,
+           guids, guid_count, acl, functions, mapping, result );
+
+    if (!name || !acl || !result) return ERROR_INVALID_PARAMETER;
+    if (type != SE_FILE_OBJECT || info != DACL_SECURITY_INFORMATION)
+    {
+        FIXME( "type %d, information %#lx not supported\n", type, info );
+        return ERROR_CALL_NOT_IMPLEMENTED;
+    }
+    if (!(len = GetFullPathNameW( name, 0, NULL, NULL ))) return GetLastError();
+    if (!(full = malloc( 2 * len * sizeof(WCHAR) ))) return ERROR_NOT_ENOUGH_MEMORY;
+    path = full + len;
+    GetFullPathNameW( name, len, full, NULL );
+    memset( result, 0, acl->AceCount * sizeof(*result) );
+
+    for (i = 0; i < acl->AceCount && !ret; i++)
+    {
+        LONG generation;
+
+        if (!GetAce( acl, i, (void **)&ace )) { ret = ERROR_INVALID_ACL; break; }
+        if (!(ace->Header.AceFlags & INHERITED_ACE)) continue;
+        result[i].GenerationGap = -1;
+        if (ace->Header.AceType > SYSTEM_AUDIT_ACE_TYPE) continue;
+
+        wcscpy( path, full );
+        for (generation = 1; parent_path( path ); generation++)
+        {
+            PSECURITY_DESCRIPTOR sd;
+            ACL *parent_acl = NULL;
+            BOOL found;
+
+            if (GetNamedSecurityInfoW( path, type, info, NULL, NULL, &parent_acl, NULL, &sd )) break;
+            found = passes_on_ace( parent_acl, ace, inherit, generation, mapping );
+            LocalFree( sd );
+            if (!found) continue;
+
+            if (!(result[i].AncestorName = LocalAlloc( LMEM_FIXED, (wcslen( path ) + 1) * sizeof(WCHAR) )))
+                ret = ERROR_NOT_ENOUGH_MEMORY;
+            else
+            {
+                wcscpy( result[i].AncestorName, path );
+                result[i].GenerationGap = generation;
+            }
+            break;
+        }
+    }
+
+    if (ret) FreeInheritedFromArray( result, acl->AceCount, functions );
+    free( full );
+    return ret;
+}
+
 /******************************************************************************
  * SaferGetPolicyInformation   [ADVAPI32.@]
  */
