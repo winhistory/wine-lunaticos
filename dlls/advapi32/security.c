@@ -3353,6 +3353,196 @@ BOOL WINAPI SaferCloseLevel(SAFER_LEVEL_HANDLE handle)
     return TRUE;
 }
 
+/* The tree walk of TreeResetNamedSecurityInfoW. Rules 4 and 5 of plans/acl-overhaul.md: opening up (an inheriting
+ * allow for someone else) skips dot files and files with several links; closing skips nothing; links, mount points
+ * and other users' files are never followed or changed silently; the first error is returned. */
+struct tree_walk
+{
+    DWORD uid;               /* the chosen folder's owner: LxUid */
+    BOOL opening;
+    BOOL keep_explicit;
+    FN_PROGRESS progress;
+    PROG_INVOKE_SETTING invoke;
+    PVOID args;
+    BOOL cancelled;
+    DWORD err;               /* the first error */
+};
+
+static void tree_record( struct tree_walk *w, DWORD err )
+{
+    if (err && !w->err) w->err = err;
+}
+
+static NTSTATUS query_lx_info( const WCHAR *path, FILE_STAT_LX_INFORMATION *info )
+{
+    UNICODE_STRING nt_name;
+    OBJECT_ATTRIBUTES attr;
+    IO_STATUS_BLOCK io;
+    NTSTATUS status;
+
+    if (!RtlDosPathNameToNtPathName_U( path, &nt_name, NULL, NULL )) return STATUS_OBJECT_PATH_NOT_FOUND;
+    attr.Length = sizeof(attr);
+    attr.RootDirectory = NULL;
+    attr.Attributes = OBJ_CASE_INSENSITIVE;
+    attr.ObjectName = &nt_name;
+    attr.SecurityDescriptor = NULL;
+    attr.SecurityQualityOfService = NULL;
+    status = NtQueryInformationByName( &attr, &io, info, sizeof(*info), FileStatLxInformation );
+    RtlFreeUnicodeString( &nt_name );
+    return status;
+}
+
+/* the list a child gets: an empty one, or with KeepExplicit its own entries that are not inherited */
+static DWORD tree_child_list( const WCHAR *path, BOOL keep_explicit, ACL **list )
+{
+    PSECURITY_DESCRIPTOR sd = NULL;
+    ACL *dacl = NULL;
+    DWORD err;
+
+    *list = calloc( 1, sizeof(ACL) );
+    if (!*list) return ERROR_NOT_ENOUGH_MEMORY;
+    InitializeAcl( *list, sizeof(ACL), ACL_REVISION );
+    if (!keep_explicit) return ERROR_SUCCESS;
+
+    err = GetNamedSecurityInfoW( (LPWSTR)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+                                 NULL, NULL, &dacl, NULL, &sd );
+    if (err) return err;
+    if (dacl)
+    {
+        DWORD i;
+        ACE_HEADER *ace;
+
+        free( *list );
+        *list = calloc( 1, dacl->AclSize );
+        if (!*list)
+        {
+            LocalFree( sd );
+            return ERROR_NOT_ENOUGH_MEMORY;
+        }
+        InitializeAcl( *list, dacl->AclSize, ACL_REVISION );
+        for (i = 0; i < dacl->AceCount; i++)
+        {
+            if (!GetAce( dacl, i, (void *)&ace ) || (ace->AceFlags & INHERITED_ACE)) continue;
+            AddAce( *list, ACL_REVISION, MAXDWORD, ace, ace->AceSize );
+        }
+    }
+    LocalFree( sd );
+    return ERROR_SUCCESS;
+}
+
+static DWORD tree_set_child_once( struct tree_walk *w, const WCHAR *path )
+{
+    ACL *list;
+    DWORD err;
+
+    err = tree_child_list( path, w->keep_explicit, &list );
+    if (!err)
+        err = SetNamedSecurityInfoW( (LPWSTR)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION,
+                                     NULL, NULL, list, NULL );
+    free( list );
+    return err;
+}
+
+/* sets one child, then asks the progress function as documented: each object, or on an error, and what it
+ * answers (cancel, or retry the child once more) */
+static DWORD tree_set_child( struct tree_walk *w, const WCHAR *path )
+{
+    PROG_INVOKE_SETTING setting;
+    DWORD err = tree_set_child_once( w, path );
+
+    if (!w->progress || w->invoke == ProgressInvokeNever) return err;
+    if (w->invoke == ProgressInvokeOnError && !err) return err;
+
+    setting = w->invoke;
+    w->progress( (LPWSTR)path, err, &setting, w->args, !err );
+    if (setting == ProgressCancelOperation)
+    {
+        w->cancelled = TRUE;
+        return err ? err : ERROR_CANCELLED;
+    }
+    if (setting == ProgressRetryOperation) err = tree_set_child_once( w, path );
+    return err;
+}
+
+static DWORD tree_walk_folder( struct tree_walk *w, const WCHAR *folder );
+
+static DWORD tree_walk_folder( struct tree_walk *w, const WCHAR *folder )
+{
+    WCHAR pattern[MAX_PATH], child[MAX_PATH];
+    WIN32_FIND_DATAW data;
+    HANDLE find;
+
+    if (lstrlenW( folder ) + 3 > MAX_PATH) return ERROR_FILENAME_EXCED_RANGE;
+    lstrcpyW( pattern, folder );
+    lstrcatW( pattern, L"\\*" );
+    find = FindFirstFileW( pattern, &data );
+    if (find == INVALID_HANDLE_VALUE) return GetLastError();
+
+    do
+    {
+        FILE_STAT_LX_INFORMATION info;
+        NTSTATUS status;
+
+        if (!lstrcmpW( data.cFileName, L".") || !lstrcmpW( data.cFileName, L".." )) continue;
+        if (lstrlenW( folder ) + 1 + lstrlenW( data.cFileName ) >= MAX_PATH)
+        {
+            tree_record( w, ERROR_FILENAME_EXCED_RANGE );
+            continue;
+        }
+        lstrcpyW( child, folder );
+        lstrcatW( child, L"\\" );
+        lstrcatW( child, data.cFileName );
+
+        /* lstat: a symbolic link is looked at, never followed */
+        status = query_lx_info( child, &info );
+        if (status)
+        {
+            tree_record( w, RtlNtStatusToDosError( status ) );
+            continue;
+        }
+        if (info.ReparseTag || (info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+        if (w->opening && (data.cFileName[0] == '.' || info.NumberOfLinks > 1)) continue;
+        if (info.LxUid != w->uid)
+        {
+            tree_record( w, ERROR_ACCESS_DENIED );
+            continue;
+        }
+
+        {
+            DWORD err = tree_set_child( w, child );
+
+            tree_record( w, err );
+            if (!err && (info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !w->cancelled)
+                tree_record( w, tree_walk_folder( w, child ) );
+        }
+    } while (!w->cancelled && FindNextFileW( find, &data ));
+
+    FindClose( find );
+    return w->err;
+}
+
+/* whether a list gives rights to a SID that children inherit, other than the owner, CREATOR OWNER, SYSTEM and
+ * Administrators: the list then opens the folder up */
+static BOOL list_opens( const ACL *dacl, PSID owner )
+{
+    DWORD i;
+    ACE_HEADER *ace;
+
+    for (i = 0; dacl && i < dacl->AceCount; i++)
+    {
+        const SID *sid;
+
+        if (!GetAce( (ACL *)dacl, i, (void *)&ace ) || ace->AceType != ACCESS_ALLOWED_ACE_TYPE) continue;
+        if (!(ace->AceFlags & (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE))) continue;
+        sid = (const SID *)&((ACCESS_ALLOWED_ACE *)ace)->SidStart;
+        if (EqualSid( (PSID)sid, owner ) || IsWellKnownSid( (PSID)sid, WinCreatorOwnerSid ) ||
+            IsWellKnownSid( (PSID)sid, WinLocalSystemSid ) || IsWellKnownSid( (PSID)sid, WinBuiltinAdministratorsSid ))
+            continue;
+        return TRUE;
+    }
+    return FALSE;
+}
+
 /******************************************************************************
  * TreeSetNamedSecurityInfoW   [ADVAPI32.@]
  */
@@ -3363,11 +3553,15 @@ DWORD WINAPI TreeSetNamedSecurityInfoW(WCHAR *name, SE_OBJECT_TYPE type, SECURIT
     FIXME("(%s, %d, %lu, %p, %p, %p, %p, %lu, %p, %d, %p) stub\n",
           debugstr_w(name), type, info, owner, group, dacl, sacl, action, progress, pis, args);
 
-    return ERROR_SUCCESS;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 /******************************************************************************
  * TreeResetNamedSecurityInfoW   [ADVAPI32.@]
+ *
+ * Sets the folder, then its children: each gets the empty list (or with
+ * KeepExplicit its own explicit entries), so that what the folder above passes on
+ * is what it has. Only the DACL, PROTECTED_DACL and UNPROTECTED_DACL flags are done (the tab's).
  */
 DWORD WINAPI TreeResetNamedSecurityInfoW( LPWSTR pObjectName,
                 SE_OBJECT_TYPE ObjectType, SECURITY_INFORMATION SecurityInfo,
@@ -3375,11 +3569,48 @@ DWORD WINAPI TreeResetNamedSecurityInfoW( LPWSTR pObjectName,
                 BOOL KeepExplicit, FN_PROGRESS fnProgress,
                 PROG_INVOKE_SETTING ProgressInvokeSetting, PVOID Args)
 {
-    FIXME("(%s, %i, %li, %p, %p, %p, %p, %i, %p, %i, %p) stub\n",
+    const SECURITY_INFORMATION dacl_flags = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION |
+                                            UNPROTECTED_DACL_SECURITY_INFORMATION;
+    FILE_STAT_LX_INFORMATION info;
+    struct tree_walk walk;
+    BYTE token_buffer[256];
+    TOKEN_USER *token_user = (TOKEN_USER *)token_buffer;
+    HANDLE token;
+    DWORD err, length;
+    NTSTATUS status;
+
+    FIXME("(%s, %i, %li, %p, %p, %p, %p, %i, %p, %i, %p) partly implemented\n",
         debugstr_w(pObjectName), ObjectType, SecurityInfo, pOwner, pGroup,
         pDacl, pSacl, KeepExplicit, fnProgress, ProgressInvokeSetting, Args);
 
-    return ERROR_SUCCESS;
+    if (!pObjectName) return ERROR_INVALID_PARAMETER;
+    if (ObjectType != SE_FILE_OBJECT || (SecurityInfo & ~dacl_flags))
+        return ERROR_CALL_NOT_IMPLEMENTED;
+
+    err = SetNamedSecurityInfoW( pObjectName, SE_FILE_OBJECT, SecurityInfo, NULL, NULL, pDacl, NULL );
+    if (err) return err;
+
+    status = query_lx_info( pObjectName, &info );
+    if (status) return RtlNtStatusToDosError( status );
+    if (!(info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return ERROR_SUCCESS;
+
+    walk.uid = info.LxUid;
+    walk.opening = FALSE;
+    if (pDacl && OpenProcessToken( GetCurrentProcess(), TOKEN_QUERY, &token ))
+    {
+        if (GetTokenInformation( token, TokenUser, token_buffer, sizeof(token_buffer), &length ))
+            walk.opening = list_opens( pDacl, token_user->User.Sid );
+        CloseHandle( token );
+    }
+    walk.keep_explicit = KeepExplicit;
+    walk.progress = fnProgress;
+    walk.invoke = ProgressInvokeSetting;
+    walk.args = Args;
+    walk.cancelled = FALSE;
+    walk.err = ERROR_SUCCESS;
+
+    tree_walk_folder( &walk, pObjectName );
+    return walk.err;
 }
 
 /* Cut a full path down to the folder that holds it.  FALSE at the root of a
