@@ -3037,57 +3037,96 @@ BOOL WINAPI FileEncryptionStatusA(LPCSTR lpFileName, LPDWORD lpStatus)
     return TRUE;
 }
 
-static NTSTATUS combine_dacls(ACL *parent, ACL *child, ACL **result)
+static BOOL add_ace_copy(ACL *acl, ACE_HEADER *ace, BYTE flags)
+{
+    ACE_HEADER *copy;
+    BOOL ret;
+
+    copy = malloc(ace->AceSize);
+    if (!copy)
+        return FALSE;
+    memcpy(copy, ace, ace->AceSize);
+    copy->AceFlags = flags;
+    ret = AddAce(acl, ACL_REVISION, MAXDWORD, copy, copy->AceSize);
+    free(copy);
+    return ret;
+}
+
+#ifndef PROTECTED_DACL_SECURITY_INFORMATION
+#define PROTECTED_DACL_SECURITY_INFORMATION   0x80000000
+#endif
+#ifndef UNPROTECTED_DACL_SECURITY_INFORMATION
+#define UNPROTECTED_DACL_SECURITY_INFORMATION 0x20000000
+#endif
+
+/* The list an object gets from SetSecurityInfo. A protected list is the given one without INHERITED_ACE.
+ * An unprotected one has the given entries without INHERITED_ACE first, then the entries the parent passes
+ * on, as copies with INHERITED_ACE. The parent's list is never changed. */
+static NTSTATUS combine_dacls(ACL *child, ACL *parent, BOOL is_dir, BOOL protect, ACL **result)
 {
     NTSTATUS status;
     ACL *combined;
-    int i;
+    DWORD size = child->AclSize + (parent ? parent->AclSize : 0);
+    DWORD i;
 
-    /* initialize a combined DACL containing both inherited and new ACEs */
-    combined = calloc(1, child->AclSize + parent->AclSize);
+    combined = calloc(1, size);
     if (!combined)
         return STATUS_NO_MEMORY;
 
-    status = RtlCreateAcl(combined, parent->AclSize+child->AclSize, ACL_REVISION);
+    status = RtlCreateAcl(combined, size, ACL_REVISION);
     if (status != STATUS_SUCCESS)
     {
         free(combined);
         return status;
     }
 
-    /* copy the new ACEs */
-    for (i=0; i<child->AceCount; i++)
+    for (i = 0; i < child->AceCount; i++)
     {
         ACE_HEADER *ace;
 
         if (!GetAce(child, i, (void*)&ace))
             continue;
-        if (!AddAce(combined, ACL_REVISION, MAXDWORD, ace, ace->AceSize))
+        if (!protect && (ace->AceFlags & INHERITED_ACE))
+            continue;
+        if (!add_ace_copy(combined, ace, ace->AceFlags & ~INHERITED_ACE))
             WARN("error adding new ACE\n");
     }
 
-    /* copy the inherited ACEs */
-    for (i=0; i<parent->AceCount; i++)
+    for (i = 0; !protect && parent && i < parent->AceCount; i++)
     {
         ACE_HEADER *ace;
+        BYTE flags;
 
         if (!GetAce(parent, i, (void*)&ace))
             continue;
-        if (!(ace->AceFlags & (OBJECT_INHERIT_ACE|CONTAINER_INHERIT_ACE)))
-            continue;
-        if ((ace->AceFlags & (OBJECT_INHERIT_ACE|CONTAINER_INHERIT_ACE)) !=
-                (OBJECT_INHERIT_ACE|CONTAINER_INHERIT_ACE))
+
+        flags = ace->AceFlags;
+        if (!is_dir)
         {
-            FIXME("unsupported flags: %x\n", ace->AceFlags);
-            continue;
+            /* a file takes only the entries that objects inherit */
+            if (!(flags & OBJECT_INHERIT_ACE))
+                continue;
+            flags &= ~(OBJECT_INHERIT_ACE|CONTAINER_INHERIT_ACE|NO_PROPAGATE_INHERIT_ACE|INHERIT_ONLY_ACE);
         }
+        else if (flags & CONTAINER_INHERIT_ACE)
+        {
+            /* a folder takes the entries that folders inherit, active unless they are for objects only */
+            if (flags & NO_PROPAGATE_INHERIT_ACE)
+                flags &= ~(OBJECT_INHERIT_ACE|CONTAINER_INHERIT_ACE|NO_PROPAGATE_INHERIT_ACE|INHERIT_ONLY_ACE);
+            else
+                flags &= ~INHERIT_ONLY_ACE;
+        }
+        else if (flags & OBJECT_INHERIT_ACE)
+        {
+            /* entries for objects only: a folder gets them as inherit-only, unless they do not propagate */
+            if (flags & NO_PROPAGATE_INHERIT_ACE)
+                continue;
+            flags |= INHERIT_ONLY_ACE;
+        }
+        else
+            continue;
 
-        if (ace->AceFlags & NO_PROPAGATE_INHERIT_ACE)
-            ace->AceFlags &= ~(OBJECT_INHERIT_ACE|CONTAINER_INHERIT_ACE|NO_PROPAGATE_INHERIT_ACE);
-        ace->AceFlags &= ~INHERIT_ONLY_ACE;
-        ace->AceFlags |= INHERITED_ACE;
-
-        if (!AddAce(combined, ACL_REVISION, MAXDWORD, ace, ace->AceSize))
+        if (!add_ace_copy(combined, ace, flags | INHERITED_ACE))
             WARN("error adding inherited ACE\n");
     }
 
@@ -3098,7 +3137,7 @@ static NTSTATUS combine_dacls(ACL *parent, ACL *child, ACL **result)
 /******************************************************************************
  * SetSecurityInfo [ADVAPI32.@]
  */
-DWORD WINAPI SetSecurityInfo(HANDLE handle, SE_OBJECT_TYPE ObjectType, 
+DWORD WINAPI SetSecurityInfo(HANDLE handle, SE_OBJECT_TYPE ObjectType,
                       SECURITY_INFORMATION SecurityInfo, PSID psidOwner,
                       PSID psidGroup, PACL pDacl, PACL pSacl)
 {
@@ -3123,6 +3162,11 @@ DWORD WINAPI SetSecurityInfo(HANDLE handle, SE_OBJECT_TYPE ObjectType,
             SECURITY_DESCRIPTOR_CONTROL control;
             PSECURITY_DESCRIPTOR psd;
             OBJECT_NAME_INFORMATION *name_info;
+            FILE_BASIC_INFORMATION basic;
+            IO_STATUS_BLOCK io;
+            BOOL protect, is_dir = FALSE;
+            ACL *parent_dacl = NULL;
+            PSECURITY_DESCRIPTOR parent_sd = NULL;
             DWORD size, rev;
 
             status = NtQuerySecurityObject(handle, SecurityInfo, NULL, 0, &size);
@@ -3144,10 +3188,21 @@ DWORD WINAPI SetSecurityInfo(HANDLE handle, SE_OBJECT_TYPE ObjectType,
             free(psd);
             if (status)
                 return RtlNtStatusToDosError(status);
-            /* TODO: copy some control flags to new sd */
+
+            /* protected if SecurityInfo says so, unprotected if it says so, else as the object is now */
+            if (SecurityInfo & PROTECTED_DACL_SECURITY_INFORMATION)
+                protect = TRUE;
+            else if (SecurityInfo & UNPROTECTED_DACL_SECURITY_INFORMATION)
+                protect = FALSE;
+            else
+                protect = !!(control & SE_DACL_PROTECTED);
+
+            status = NtQueryInformationFile(handle, &io, &basic, sizeof(basic), FileBasicInformation);
+            if (!status)
+                is_dir = !!(basic.FileAttributes & FILE_ATTRIBUTE_DIRECTORY);
 
             /* inherit parent directory DACL */
-            if (!(control & SE_DACL_PROTECTED))
+            if (!protect)
             {
                 status = NtQueryObject(handle, ObjectNameInformation, NULL, 0, &size);
                 if (status != STATUS_INFO_LENGTH_MISMATCH)
@@ -3172,10 +3227,7 @@ DWORD WINAPI SetSecurityInfo(HANDLE handle, SE_OBJECT_TYPE ObjectType,
                 if (name_info->Name.Length)
                 {
                     OBJECT_ATTRIBUTES attr;
-                    IO_STATUS_BLOCK io;
                     HANDLE parent;
-                    PSECURITY_DESCRIPTOR parent_sd;
-                    ACL *parent_dacl;
                     DWORD err = ERROR_ACCESS_DENIED;
 
                     name_info->Name.Buffer[name_info->Name.Length/2] = 0;
@@ -3195,18 +3247,24 @@ DWORD WINAPI SetSecurityInfo(HANDLE handle, SE_OBJECT_TYPE ObjectType,
                                 NULL, NULL, &parent_dacl, NULL, &parent_sd);
                         CloseHandle(parent);
                     }
-
-                    if (!err)
-                    {
-                        status = combine_dacls(parent_dacl, pDacl, &dacl);
-                        LocalFree(parent_sd);
-                        if (status != STATUS_SUCCESS)
-                            return RtlNtStatusToDosError(status);
-                    }
+                    /* without the parent's list, the given entries are set alone */
+                    if (err)
+                        parent_dacl = NULL;
                 }
                 else
                     free(name_info);
             }
+
+            status = combine_dacls(pDacl, parent_dacl, is_dir, protect, &dacl);
+            if (parent_sd)
+                LocalFree(parent_sd);
+            if (status != STATUS_SUCCESS)
+                return RtlNtStatusToDosError(status);
+
+            if (protect)
+                SetSecurityDescriptorControl(&sd, SE_DACL_PROTECTED, SE_DACL_PROTECTED);
+            else
+                SetSecurityDescriptorControl(&sd, SE_DACL_AUTO_INHERITED, SE_DACL_AUTO_INHERITED);
         }
 
         SetSecurityDescriptorDacl(&sd, TRUE, dacl, FALSE);
