@@ -3353,6 +3353,42 @@ static WCHAR *shell_comctl32(void)
     return NULL;
 }
 
+/* In the XP shell's session, XP's comctl32.dll beside the executable
+ * (XP's common controls 6, as for XP Explorer and the rundll32 of XP's
+ * Display Properties) also stands in for the SxS redirection: otherwise a
+ * module's manifest loads Wine's common controls 6 beside XP's, and the
+ * shell's dialogs mix the two. Programs in the system directories are not
+ * beside it: their comctl32.dll is Wine's, or XP's version 5. In the Windows
+ * directory the file is there for rundll32 alone. */
+static BOOL shell_comctl32_beside_exe( const WCHAR *libname )
+{
+    static int beside = -1;
+    if (wcsicmp( libname, L"comctl32.dll" ) || win4wine_shell() != WIN4WINE_SHELL_XP) return FALSE;
+    if (beside == -1)
+    {
+        const UNICODE_STRING *image = &NtCurrentTeb()->Peb->ProcessParameters->ImagePathName;
+        WCHAR path[MAX_PATH];
+        const WCHAR *slash;
+        size_t length = image->Length / sizeof(WCHAR);
+        beside = 0;
+        if (length && length < MAX_PATH - 13)
+        {
+            memcpy( path, image->Buffer, length * sizeof(WCHAR) );
+            path[length] = 0;
+            if ((slash = wcsrchr( path, '\\' )) &&
+                (slash - path != 19 || (wcsnicmp( path, L"C:\\windows\\system32", 19 ) &&
+                                        wcsnicmp( path, L"C:\\windows\\syswow64", 19 ))) &&
+                (slash - path != 10 || wcsnicmp( path, L"C:\\windows", 10 ) ||
+                 !wcsicmp( slash + 1, L"rundll32.exe" )))
+            {
+                wcscpy( (WCHAR *)slash + 1, L"comctl32.dll" );
+                beside = native_pe_file( path ) ? 1 : 0;
+            }
+        }
+    }
+    return beside == 1;
+}
+
 /***********************************************************************
  *	find_dll_file
  *
@@ -3375,7 +3411,8 @@ static NTSTATUS find_dll_file( const WCHAR *load_path, const WCHAR *libname, UNI
         status = find_apiset_dll( libname, &fullname );
         if (status == STATUS_DLL_NOT_FOUND) return status;
 
-        if (status)
+        if (status && shell_comctl32_beside_exe( libname )) status = STATUS_SXS_KEY_NOT_FOUND;
+        else if (status)
         {
             status = find_actctx_dll( libname, &fullname );
             if (status == STATUS_SUCCESS) *redirected = TRUE;
