@@ -2506,20 +2506,6 @@ UINT WINAPI MsiProvideAssemblyW( const WCHAR *szAssemblyName, const WCHAR *szApp
     return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
-UINT WINAPI MsiProvideComponentFromDescriptorA( LPCSTR szDescriptor,
-                LPSTR szPath, LPDWORD pcchPath, LPDWORD pcchArgs )
-{
-    FIXME("%s %p %p %p\n", debugstr_a(szDescriptor), szPath, pcchPath, pcchArgs );
-    return ERROR_CALL_NOT_IMPLEMENTED;
-}
-
-UINT WINAPI MsiProvideComponentFromDescriptorW( LPCWSTR szDescriptor,
-                LPWSTR szPath, LPDWORD pcchPath, LPDWORD pcchArgs )
-{
-    FIXME("%s %p %p %p\n", debugstr_w(szDescriptor), szPath, pcchPath, pcchArgs );
-    return ERROR_CALL_NOT_IMPLEMENTED;
-}
-
 HRESULT WINAPI MsiGetFileSignatureInformationA( const char *path, DWORD flags, PCCERT_CONTEXT *cert, BYTE *hash,
                                                 DWORD *hashlen )
 {
@@ -3385,6 +3371,31 @@ static WCHAR *reg_get_sz( HKEY hkey, const WCHAR *name )
 
 #define BASE85_SIZE 20
 
+/* the first component of a feature, for a descriptor that names none */
+static UINT get_first_component( const WCHAR *product, const WCHAR *feature, WCHAR *comp, int comp_len )
+{
+    MSIINSTALLCONTEXT ctx;
+    WCHAR *components;
+    GUID guid;
+    HKEY hkey;
+    UINT ret;
+
+    if ((ret = msi_locate_product( product, &ctx ))) return ret;
+    if (MSIREG_OpenUserDataFeaturesKey( product, NULL, ctx, &hkey, FALSE )) return ERROR_FILE_NOT_FOUND;
+    components = reg_get_sz( hkey, feature );
+    RegCloseKey( hkey );
+    if (!components) return ERROR_FILE_NOT_FOUND;
+
+    if (lstrlenW( components ) < BASE85_SIZE || !decode_base85_guid( components, &guid ))
+    {
+        free( components );
+        return ERROR_FILE_NOT_FOUND;
+    }
+    free( components );
+    StringFromGUID2( &guid, comp, comp_len );
+    return ERROR_SUCCESS;
+}
+
 /***********************************************************************
  * MSI_ProvideQualifiedComponentEx [internal]
  */
@@ -3412,30 +3423,7 @@ static UINT MSI_ProvideQualifiedComponentEx(LPCWSTR szComponent,
     if (ret != ERROR_SUCCESS) return ret;
 
     if (!szProduct) szProduct = product;
-    if (!comp[0])
-    {
-        MSIINSTALLCONTEXT ctx;
-        WCHAR *components;
-        GUID guid;
-
-        /* use the first component of the feature if the descriptor component is empty */
-        if ((ret = msi_locate_product( szProduct, &ctx ))) return ret;
-        if ((ret = MSIREG_OpenUserDataFeaturesKey( szProduct, NULL, ctx, &hkey, FALSE )))
-        {
-            return ERROR_FILE_NOT_FOUND;
-        }
-        components = reg_get_sz( hkey, feature );
-        RegCloseKey( hkey );
-        if (!components) return ERROR_FILE_NOT_FOUND;
-
-        if (lstrlenW( components ) < BASE85_SIZE || !decode_base85_guid( components, &guid ))
-        {
-            free( components );
-            return ERROR_FILE_NOT_FOUND;
-        }
-        free( components );
-        StringFromGUID2( &guid, comp, ARRAY_SIZE( comp ));
-    }
+    if (!comp[0] && (ret = get_first_component( szProduct, feature, comp, ARRAY_SIZE( comp ) ))) return ret;
 
     state = MSI_GetComponentPath( szProduct, comp, L"S-1-1-0", MSIINSTALLCONTEXT_ALL, lpPathBuf, pcchPathBuf );
 
@@ -4307,6 +4295,97 @@ UINT WINAPI MsiProvideComponentW( const WCHAR *product, const WCHAR *feature, co
         TRACE("MsiGetComponentPathW returned %d\n", state);
         return ERROR_INSTALL_FAILURE;
     }
+}
+
+/* The command a descriptor stands for: the component's file in quotes, then
+ * whatever follows the descriptor, which is how the "command" value of a file
+ * type keeps the arguments. */
+static UINT get_descriptor_command( const WCHAR *descriptor, WCHAR **command, DWORD *args_offset )
+{
+    WCHAR product[MAX_FEATURE_CHARS+1], feature[MAX_FEATURE_CHARS+1], comp[MAX_FEATURE_CHARS+1];
+    MSIINSTALLCONTEXT ctx;
+    DWORD used, len = 0;
+    const WCHAR *args;
+    WCHAR *ret;
+    UINT r;
+
+    if (!descriptor) return ERROR_INVALID_PARAMETER;
+    if ((r = MsiDecomposeDescriptorW( descriptor, product, feature, comp, &used ))) return r;
+    /* XP gives 0 for every descriptor it can decompose */
+    if (args_offset) *args_offset = 0;
+    args = descriptor + used;
+
+    if ((r = msi_locate_product( product, &ctx ))) return r;
+    if (MsiQueryFeatureStateW( product, feature ) == INSTALLSTATE_UNKNOWN) return ERROR_UNKNOWN_FEATURE;
+    if (!comp[0] && get_first_component( product, feature, comp, ARRAY_SIZE( comp ) ))
+        return ERROR_INSTALL_FAILURE;
+
+    /* Installing what is missing is not implemented. */
+    if (MsiGetComponentPathW( product, comp, NULL, &len ) != INSTALLSTATE_LOCAL) return ERROR_INSTALL_FAILURE;
+    if (!(ret = malloc( (++len + lstrlenW( args ) + 2) * sizeof(WCHAR) ))) return ERROR_OUTOFMEMORY;
+    ret[0] = '"';
+    if (MsiGetComponentPathW( product, comp, ret + 1, &len ) != INSTALLSTATE_LOCAL)
+    {
+        free( ret );
+        return ERROR_INSTALL_FAILURE;
+    }
+    lstrcatW( ret, L"\"" );
+    lstrcatW( ret, args );
+    MsiUseFeatureW( product, feature );
+
+    *command = ret;
+    return ERROR_SUCCESS;
+}
+
+/***********************************************************************
+ * MsiProvideComponentFromDescriptorW     [MSI.@]
+ */
+UINT WINAPI MsiProvideComponentFromDescriptorW( const WCHAR *descriptor, WCHAR *path, DWORD *path_len,
+                                                DWORD *args_offset )
+{
+    WCHAR *command;
+    DWORD len;
+    UINT r;
+
+    TRACE( "%s, %p, %p, %p\n", debugstr_w(descriptor), path, path_len, args_offset );
+
+    if ((r = get_descriptor_command( descriptor, &command, args_offset ))) return r;
+    len = lstrlenW( command );
+
+    if (path && !path_len) r = ERROR_INSTALL_FAILURE;
+    else if (path && len >= *path_len) r = ERROR_MORE_DATA;
+    else if (path) lstrcpyW( path, command );
+    if (path_len) *path_len = len;
+
+    free( command );
+    return r;
+}
+
+/***********************************************************************
+ * MsiProvideComponentFromDescriptorA     [MSI.@]
+ */
+UINT WINAPI MsiProvideComponentFromDescriptorA( const char *descriptor, char *path, DWORD *path_len,
+                                                DWORD *args_offset )
+{
+    WCHAR *descriptorW = NULL, *command;
+    DWORD len;
+    UINT r;
+
+    TRACE( "%s, %p, %p, %p\n", debugstr_a(descriptor), path, path_len, args_offset );
+
+    if (descriptor && !(descriptorW = strdupAtoW( descriptor ))) return ERROR_OUTOFMEMORY;
+    r = get_descriptor_command( descriptorW, &command, args_offset );
+    free( descriptorW );
+    if (r != ERROR_SUCCESS) return r;
+    len = WideCharToMultiByte( CP_ACP, 0, command, -1, NULL, 0, NULL, NULL ) - 1;
+
+    if (path && !path_len) r = ERROR_INSTALL_FAILURE;
+    else if (path && len >= *path_len) r = ERROR_MORE_DATA;
+    else if (path) WideCharToMultiByte( CP_ACP, 0, command, -1, path, *path_len, NULL, NULL );
+    if (path_len) *path_len = len;
+
+    free( command );
+    return r;
 }
 
 /***********************************************************************
