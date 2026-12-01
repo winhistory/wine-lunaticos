@@ -616,6 +616,7 @@ static WCHAR *get_cups_queue( HANDLE printer )
 
 static void wake_change_worker( void );
 static BOOL set_default_printer( LPCWSTR name );
+static DWORD delete_printer_entry( const WCHAR *name );
 
 /* The default printer that this process last wrote into the registry.  XP's own Set As Default
  * Printer (printui.dll) writes the registry value itself and calls nothing of ours, so a default
@@ -1073,7 +1074,7 @@ static LPWSTR get_servername_from_name(LPCWSTR name)
     len = ARRAY_SIZE(buffer);
     if (GetComputerNameW(buffer, &len))
     {
-        if (!wcscmp( buffer, server ))
+        if (!wcsicmp( buffer, server ))
         {
             /* The requested Servername is our computername */
             free(server);
@@ -1187,13 +1188,17 @@ static HANDLE get_opened_printer_entry(LPWSTR name, LPPRINTER_DEFAULTSW pDefault
         goto end;
     }
 
+    /* a printer on this computer is known by its own name, as \\COMPUTER\PRINTER or PRINTER; the print
+     * server (\\COMPUTER alone) keeps what it was given */
+    if (printername) name = (LPWSTR)printername;
+
     /* get a printer handle from the backend */
     if (! backend->fpOpenPrinter(name, &printer->backend_printer, pDefault)) {
         handle = 0;
         goto end;
     }
 
-    /* clone the full name */
+    /* clone the name */
     printer->name = wcsdup(name);
     if (name && (!printer->name)) {
         handle = 0;
@@ -1216,7 +1221,6 @@ static void old_printer_check( BOOL delete_phase )
     DWORD needed, type, num, delete, i, size;
     const DWORD one = 1;
     HKEY key;
-    HANDLE hprn;
 
     EnumPrintersW( PRINTER_ENUM_LOCAL, NULL, 5, NULL, 0, &needed, &num );
     if (GetLastError() != ERROR_INSUFFICIENT_BUFFER) return;
@@ -1247,11 +1251,7 @@ static void old_printer_check( BOOL delete_phase )
             if (delete)
             {
                 TRACE( "Deleting old printer %s\n", debugstr_w(pi[i].pPrinterName) );
-                if (OpenPrinterW( pi[i].pPrinterName, &hprn, NULL ))
-                {
-                    DeletePrinter( hprn );
-                    ClosePrinter( hprn );
-                }
+                delete_printer_entry( pi[i].pPrinterName ); /* only the registry: CUPS no longer has it */
                 DeletePrinterDriverExW( NULL, NULL, pi[i].pPrinterName, 0, 0 );
             }
         }
@@ -3115,48 +3115,42 @@ BOOL WINAPI DeleteFormW( HANDLE printer, WCHAR *name )
     return backend->fpDeleteForm( handle, name );
 }
 
-/*****************************************************************************
- *          DeletePrinter  [WINSPOOL.@]
- */
-BOOL WINAPI DeletePrinter(HANDLE hPrinter)
+/* The registry part of deleting a printer; the import calls it for a queue that CUPS no longer has.
+ * Gives an error if the printer's key could not be deleted. */
+static DWORD delete_printer_entry( const WCHAR *name )
 {
-    LPCWSTR lpNameW = get_opened_printer_name(hPrinter);
     config_module_t *config_module;
     HKEY key;
     WCHAR def[MAX_PATH];
-    DWORD size = ARRAY_SIZE(def);
-
-    if(!lpNameW) {
-        SetLastError(ERROR_INVALID_HANDLE);
-        return FALSE;
-    }
+    DWORD size = ARRAY_SIZE(def), err;
 
     EnterCriticalSection(&config_modules_cs);
-    if ((config_module = get_config_module(lpNameW, FALSE))) {
+    if ((config_module = get_config_module(name, FALSE))) {
         wine_rb_remove(&config_modules, &config_module->entry);
         release_config_module(config_module);
     }
     LeaveCriticalSection(&config_modules_cs);
 
-    if (!create_printers_reg_key( system_printers_key, &key ))
+    err = create_printers_reg_key( system_printers_key, &key );
+    if (!err)
     {
-        RegDeleteTreeW( key, lpNameW );
+        err = RegDeleteTreeW( key, name );
         RegCloseKey( key );
     }
 
     if (!create_printers_reg_key( user_printers_key, &key ))
     {
-        RegDeleteValueW( key, lpNameW );
+        RegDeleteValueW( key, name );
         RegCloseKey( key );
     }
 
     if (!create_printers_reg_key( user_ports_key, &key ))
     {
-        RegDeleteValueW( key, lpNameW );
+        RegDeleteValueW( key, name );
         RegCloseKey( key );
     }
 
-    if (GetDefaultPrinterW( def, &size ) && !wcscmp( def, lpNameW ))
+    if (GetDefaultPrinterW( def, &size ) && !wcscmp( def, name ))
     {
         if (!create_printers_reg_key( user_default_key, &key ))
         {
@@ -3167,6 +3161,43 @@ BOOL WINAPI DeletePrinter(HANDLE hPrinter)
         set_default_printer( NULL );
     }
 
+    return err;
+}
+
+/*****************************************************************************
+ *          DeletePrinter  [WINSPOOL.@]
+ *
+ * With the opt-in, a CUPS printer is deleted in CUPS first, and nothing is changed in XP if CUPS
+ * says no (a queue that CUPS no longer has counts as deleted).
+ */
+BOOL WINAPI DeletePrinter(HANDLE hPrinter)
+{
+    LPCWSTR lpNameW = get_opened_printer_name(hPrinter);
+    WCHAR *queue;
+    DWORD err;
+
+    if(!lpNameW) {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    if (win4wine_external_shell() && (queue = get_cups_queue( hPrinter )))
+    {
+        err = cups_change( queue, CUPS_OP_DELETE, 0 );
+        free( queue );
+        if (err && err != ERROR_INVALID_PRINTER_NAME)
+        {
+            SetLastError( err );
+            return FALSE;
+        }
+    }
+
+    err = delete_printer_entry( lpNameW );
+    if (err)
+    {
+        SetLastError( err );
+        return FALSE;
+    }
     return TRUE;
 }
 
