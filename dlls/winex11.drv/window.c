@@ -1673,6 +1673,7 @@ static Window create_shadow( Display *display, Window above, int part, const str
     XSetWindowAttributes attr;
     XImage *image;
     Pixmap pixmap;
+    double bias;
     GC gc;
 
     /* only the part on the screen can be read back */
@@ -1681,6 +1682,10 @@ static Window create_shadow( Display *display, Window above, int part, const str
     if (cx <= 0 || cy <= 0) return 0;
     x = max( x, 0 );
     y = max( y, 0 );
+    /* XP truncates the shadowed colors; Windows 7 rounds them (its menus' shadow
+     * on the reference machine is otherwise the same) */
+    bias = win4wine_shell() == WIN4WINE_SHELL_WIN7 ? 0.5 : 0.0;
+
     X11DRV_expect_error( display, shadow_image_error, NULL );
     image = XGetImage( display, root, x, y, cx, cy, AllPlanes, ZPixmap );
     if (X11DRV_check_error() || !image)
@@ -1701,7 +1706,8 @@ static Window create_shadow( Display *display, Window above, int part, const str
             /* in double: 32-bit (x87) and 64-bit builds then round alike */
             double keep = 1.0 - (shape ? shape->darkness[(k + y - top) * width + i + x - left]
                                        : shadow_darkness( part, i + x - left, k + y - top, part ? width : height ));
-            unsigned int r = ((pixel >> 16) & 0xff) * keep, g = ((pixel >> 8) & 0xff) * keep, b = (pixel & 0xff) * keep;
+            unsigned int r = ((pixel >> 16) & 0xff) * keep + bias, g = ((pixel >> 8) & 0xff) * keep + bias;
+            unsigned int b = (pixel & 0xff) * keep + bias;
             XPutPixel( image, i, k, (pixel & ~0xffffffUL) | (r << 16) | (g << 8) | b );
         }
     pixmap = XCreatePixmap( display, root, cx, cy, image->depth );
