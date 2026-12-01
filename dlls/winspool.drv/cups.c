@@ -81,7 +81,9 @@ static void *libcups_handle;
 #define CUPS_FUNCS \
     DO_FUNC(cupsEncryption); \
     DO_FUNC(cupsFreeDests); \
+    DO_FUNC(cupsFreeJobs); \
     DO_FUNC(cupsGetDests2); \
+    DO_FUNC(cupsGetJobs2); \
     DO_FUNC(cupsGetOption); \
     DO_FUNC(cupsLastError); \
     DO_FUNC(cupsServer); \
@@ -296,6 +298,7 @@ static NTSTATUS enum_printers( void *args )
     WCHAR *comment, *location, *ptr;
     struct printer_info *info;
     cups_dest_t *dests = NULL;
+    cups_job_t *jobs = NULL;
     const char *state;
     ipp_status_t error;
     http_t *http;
@@ -307,6 +310,18 @@ static NTSTATUS enum_printers( void *args )
     if (!(http = cups_connect()))
     {
         TRACE( "CUPS cannot be reached, error %#x\n", pcupsLastError() );
+        return STATUS_CONNECTION_REFUSED;
+    }
+    /* cupsGetDests2 makes two requests.  When the first gets no answer, it reconnects for the second,
+     * which cups_connect's check does not cover.  So ask for the jobs first: that is one request.  A
+     * server error (0x05xx) is no answer; any other, such as a refusal, is one */
+    count = pcupsGetJobs2( http, &jobs, NULL, 0, CUPS_WHICHJOBS_ACTIVE );
+    error = pcupsLastError();
+    if (count > 0) pcupsFreeJobs( count, jobs );
+    if (count < 0 && (error & 0xff00) == IPP_STATUS_ERROR_INTERNAL)
+    {
+        TRACE( "CUPS did not answer, error %#x\n", error );
+        phttpClose( http );
         return STATUS_CONNECTION_REFUSED;
     }
     count = pcupsGetDests2( http, &dests );
@@ -374,6 +389,124 @@ static NTSTATUS enum_printers( void *args )
         return STATUS_BUFFER_OVERFLOW;
     }
     return STATUS_SUCCESS;
+#else
+    *params->num = 0;
+    return STATUS_NOT_SUPPORTED;
+#endif /* SONAME_LIBCUPS */
+}
+
+static WCHAR *utf8_to_wstr( const char *str )
+{
+    int len;
+    WCHAR *ret;
+
+    if (!str) str = "";
+    len = strlen( str ) + 1;
+    if ((ret = malloc( len * sizeof(WCHAR) ))) ntdll_umbstowcs( str, len, ret, len );
+    return ret;
+}
+
+/* CUPS's active jobs, of one queue or of all.  Only jobs that XP can number are listed: a CUPS
+ * number below 1, or with the bit that task 5 adds (0x40000000), is left out. */
+static NTSTATUS enum_jobs( void *args )
+{
+    const struct enum_jobs_params *params = args;
+#ifdef SONAME_LIBCUPS
+    unsigned int num = 0, i, needed, total = 0;
+    WCHAR **strings = NULL, *ptr;
+    struct job_info *info;
+    cups_job_t *jobs = NULL;
+    NTSTATUS status = STATUS_SUCCESS;
+    char *queue = NULL;
+    ipp_status_t error;
+    http_t *http;
+    int count;
+
+    *params->num = 0;
+    if (!libcups_handle) return STATUS_NOT_SUPPORTED;
+
+    if (params->queue)
+    {
+        int len = wcslen( params->queue );
+        if (!(queue = malloc( len * 3 + 1 ))) return STATUS_NO_MEMORY;
+        ntdll_wcstoumbs( params->queue, len + 1, queue, len * 3 + 1, FALSE );
+    }
+    if (!(http = cups_connect()))
+    {
+        free( queue );
+        return STATUS_CONNECTION_REFUSED;
+    }
+    count = pcupsGetJobs2( http, &jobs, queue, 0, CUPS_WHICHJOBS_ACTIVE );
+    error = pcupsLastError();
+    phttpClose( http );
+    free( queue );
+
+    /* a queue that is gone, or none: an empty list.  Any other error is no answer */
+    if (count < 0)
+    {
+        if (error == IPP_STATUS_ERROR_NOT_FOUND) return STATUS_SUCCESS;
+        TRACE( "CUPS did not answer, error %#x\n", error );
+        return STATUS_CONNECTION_REFUSED;
+    }
+    if (!count) return STATUS_SUCCESS;
+
+    /* the numbered jobs, and their strings as wide ones: strings[] is in the order of jobs[],
+     * and has none for a job that is left out */
+    if (!(strings = calloc( count * 3, sizeof(*strings) ))) status = STATUS_NO_MEMORY;
+    for (i = 0; !status && i < count; i++)
+    {
+        if (jobs[i].id < 1 || (jobs[i].id & 0x40000000)) continue;
+        if (!(strings[i * 3] = utf8_to_wstr( jobs[i].dest )) ||
+            !(strings[i * 3 + 1] = utf8_to_wstr( jobs[i].title )) ||
+            !(strings[i * 3 + 2] = utf8_to_wstr( jobs[i].user )))
+        {
+            status = STATUS_NO_MEMORY;
+            break;
+        }
+        total += wcslen( strings[i * 3] ) + wcslen( strings[i * 3 + 1] ) + wcslen( strings[i * 3 + 2] ) + 3;
+        num++;
+    }
+    needed = num * sizeof(*info) + total * sizeof(WCHAR);
+
+    if (!status && needed > *params->size)
+    {
+        *params->size = needed;
+        status = STATUS_BUFFER_OVERFLOW;
+    }
+    else if (!status)
+    {
+        info = params->jobs;
+        ptr = (WCHAR *)(info + num);
+        for (i = 0; i < count; i++)
+        {
+            WCHAR **dst[3];
+            unsigned int j, len;
+
+            if (!strings[i * 3]) continue;
+            info->id = jobs[i].id;
+            info->state = jobs[i].state;
+            info->size = jobs[i].size < 0 ? 0 : jobs[i].size;
+            info->priority = jobs[i].priority;
+            info->created_low = (unsigned int)jobs[i].creation_time;
+            info->created_high = (unsigned long long)jobs[i].creation_time >> 32;
+            dst[0] = &info->queue;
+            dst[1] = &info->title;
+            dst[2] = &info->user;
+            for (j = 0; j < 3; j++)
+            {
+                len = wcslen( strings[i * 3 + j] ) + 1;
+                memcpy( ptr, strings[i * 3 + j], len * sizeof(WCHAR) );
+                *dst[j] = ptr;
+                ptr += len;
+            }
+            info++;
+        }
+        *params->num = num;
+    }
+    for (i = 0; strings && i < count * 3; i++) free( strings[i] );
+    free( strings );
+    pcupsFreeJobs( count, jobs );
+    return status;
 #else
     *params->num = 0;
     return STATUS_NOT_SUPPORTED;
@@ -478,6 +611,7 @@ const unixlib_entry_t __wine_unix_call_funcs[] =
     enum_printers,
     get_default_page_size,
     get_ppd,
+    enum_jobs,
 };
 
 C_ASSERT( ARRAYSIZE(__wine_unix_call_funcs) == unix_funcs_count );
@@ -566,12 +700,69 @@ static NTSTATUS wow64_get_ppd( void *args )
     return get_ppd( &params );
 }
 
+struct job_info32
+{
+    unsigned int id;
+    unsigned int state;
+    unsigned int size;
+    int priority;
+    unsigned int created_low;
+    unsigned int created_high;
+    PTR32 queue;
+    PTR32 title;
+    PTR32 user;
+};
+
+static NTSTATUS wow64_enum_jobs( void *args )
+{
+    struct
+    {
+        PTR32 queue;
+        PTR32 jobs;
+        PTR32 size;
+        PTR32 num;
+    } const *params32 = args;
+
+    NTSTATUS status;
+    unsigned int i;
+    struct enum_jobs_params params =
+    {
+        ULongToPtr( params32->queue ),
+        ULongToPtr( params32->jobs ),
+        ULongToPtr( params32->size ),
+        ULongToPtr( params32->num )
+    };
+
+    if (!(status = enum_jobs( &params )))
+    {
+        /* convert structures in place: the smaller ones never overtake the others */
+        struct job_info *info = ULongToPtr( params32->jobs );
+        struct job_info32 *info32 = (struct job_info32 *)info;
+        unsigned int num = *(unsigned int *)ULongToPtr( params32->num );
+
+        for (i = 0; i < num; i++)
+        {
+            info32[i].id = info[i].id;
+            info32[i].state = info[i].state;
+            info32[i].size = info[i].size;
+            info32[i].priority = info[i].priority;
+            info32[i].created_low = info[i].created_low;
+            info32[i].created_high = info[i].created_high;
+            info32[i].queue = PtrToUlong(info[i].queue);
+            info32[i].title = PtrToUlong(info[i].title);
+            info32[i].user = PtrToUlong(info[i].user);
+        }
+    }
+    return status;
+}
+
 const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
 {
     process_attach,
     wow64_enum_printers,
     wow64_get_default_page_size,
     wow64_get_ppd,
+    wow64_enum_jobs,
 };
 
 C_ASSERT( ARRAYSIZE(__wine_unix_call_wow64_funcs) == unix_funcs_count );

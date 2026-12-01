@@ -55,6 +55,29 @@ struct enum_printers_params
     unsigned int *num;
 };
 
+/* One of CUPS's active jobs.  The sizes are the same in both versions of the Unix call: the time is
+ * two halves, the strings are behind the array of jobs. */
+struct job_info
+{
+    unsigned int id;
+    unsigned int state;    /* IPP's job-state: 3 pending, 4 held, 5 processing */
+    unsigned int size;     /* in KB */
+    int priority;
+    unsigned int created_low;  /* seconds since 1970 */
+    unsigned int created_high;
+    WCHAR *queue;
+    WCHAR *title;
+    WCHAR *user;
+};
+
+struct enum_jobs_params
+{
+    const WCHAR *queue; /* NULL for the jobs of all queues */
+    struct job_info *jobs;
+    unsigned int *size;
+    unsigned int *num;
+};
+
 struct get_default_page_size_params
 {
     WCHAR *name;
@@ -75,5 +98,6 @@ enum cups_funcs
     unix_enum_printers,
     unix_get_default_page_size,
     unix_get_ppd,
+    unix_enum_jobs,
     unix_funcs_count,
 };

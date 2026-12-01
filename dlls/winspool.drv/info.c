@@ -588,6 +588,26 @@ static DWORD WINSPOOL_GetOpenedPrinterRegKey(HANDLE hPrinter, HKEY *phkey)
     return open_printer_reg_key( name, phkey );
 }
 
+/* The jobs of CUPS's queues.  A job's number is CUPS's with this bit, so that it is never the
+ * number of a job of Wine's own backend, which both start at 1. */
+#define CUPS_JOB_ID_BIT 0x40000000
+
+/* The CUPS queue of an opened printer, or NULL if it is not one: its port is "CUPS:" and the queue.
+ * The caller frees it. */
+static WCHAR *get_cups_queue( HANDLE printer )
+{
+    WCHAR port[300], *queue = NULL;
+    DWORD size = sizeof(port);
+    HKEY key;
+
+    if (WINSPOOL_GetOpenedPrinterRegKey( printer, &key )) return NULL;
+    if (!RegGetValueW( key, NULL, L"Port", RRF_RT_REG_SZ, NULL, port, &size ) && !wcsncmp( port, L"CUPS:", 5 ) &&
+        port[5])
+        queue = wcsdup( port + 5 );
+    RegCloseKey( key );
+    return queue;
+}
+
 static BOOL get_internal_fallback_ppd( const WCHAR *ppd )
 {
     char *ptr, *end;
@@ -732,6 +752,30 @@ static NTSTATUS get_cups_printers( struct printer_info **printers, unsigned int 
     return status;
 }
 
+/* CUPS's active jobs, of one queue or of all (queue NULL), in one buffer that the caller frees.
+ * An empty list is a success with no buffer. */
+static NTSTATUS get_cups_jobs( const WCHAR *queue, struct job_info **jobs, unsigned int *num )
+{
+    unsigned int size;
+    struct enum_jobs_params enum_params = { queue, NULL, &size, num };
+    NTSTATUS status;
+
+    *jobs = NULL;
+    *num = 0;
+    size = 4000;
+    do
+    {
+        size *= 2;
+        free( enum_params.jobs );
+        if (!(enum_params.jobs = malloc( size ))) return STATUS_NO_MEMORY;
+        status = UNIX_CALL( enum_jobs, &enum_params );
+    } while (status == STATUS_BUFFER_OVERFLOW);
+
+    if (status || !*num) free( enum_params.jobs );
+    else *jobs = enum_params.jobs;
+    return status;
+}
+
 /* FNV-1a */
 static ULONGLONG hash_bytes( ULONGLONG hash, const void *data, SIZE_T size )
 {
@@ -760,6 +804,24 @@ static ULONGLONG hash_printers( const struct printer_info *printers, unsigned in
         hash = hash_string( hash, printers[i].location );
         hash = hash_bytes( hash, &printers[i].state, sizeof(printers[i].state) );
         hash = hash_bytes( hash, &printers[i].is_default, sizeof(printers[i].is_default) );
+    }
+    return hash;
+}
+
+/* Of what a user sees of the jobs: their numbers, queues, states, titles and owners.  Not their
+ * sizes, which grow while a job is received. */
+static ULONGLONG hash_jobs( const struct job_info *jobs, unsigned int num )
+{
+    ULONGLONG hash = 0xcbf29ce484222325;
+    unsigned int i;
+
+    for (i = 0; i < num; i++)
+    {
+        hash = hash_bytes( hash, &jobs[i].id, sizeof(jobs[i].id) );
+        hash = hash_string( hash, jobs[i].queue );
+        hash = hash_bytes( hash, &jobs[i].state, sizeof(jobs[i].state) );
+        hash = hash_string( hash, jobs[i].title );
+        hash = hash_string( hash, jobs[i].user );
     }
     return hash;
 }
@@ -1146,19 +1208,68 @@ static void old_printer_check( BOOL delete_phase )
 
 static HANDLE init_mutex;
 
+static BOOL get_reg_dword( HKEY key, const WCHAR *name, DWORD *value )
+{
+    DWORD size = sizeof(*value);
+
+    return !RegGetValueW( key, NULL, name, RRF_RT_REG_DWORD, NULL, value, &size );
+}
+
+/* Writes the printers' Status (paused, printing) and cJobs, when they differ from what the registry
+ * has: GetPrinter level 2 gives them.  Status keeps PRINTER_STATUS_DRIVER_UPDATE_NEEDED, which is
+ * not CUPS's.  Without the jobs (have_jobs FALSE) cJobs stays.  The caller holds init_mutex. */
+static void update_printer_status( const struct printer_info *printers, unsigned int num,
+                                   const struct job_info *jobs, unsigned int njobs, BOOL have_jobs )
+{
+    HKEY printers_key, key;
+    unsigned int i, j;
+
+    if (create_printers_reg_key( system_printers_key, &printers_key )) return;
+    for (i = 0; i < num; i++)
+    {
+        DWORD old, status, count = 0;
+
+        if (RegOpenKeyW( printers_key, printers[i].name, &key )) continue;
+
+        if (!get_reg_dword( key, L"Status", &old )) old = 0;
+        status = old & PRINTER_STATUS_DRIVER_UPDATE_NEEDED;
+        if (printers[i].state == 5) status |= PRINTER_STATUS_PAUSED;
+        else if (printers[i].state == 4) status |= PRINTER_STATUS_PRINTING;
+        if (status != old) set_reg_DWORD( key, L"Status", status );
+
+        if (have_jobs)
+        {
+            for (j = 0; j < njobs; j++) if (!wcscmp( jobs[j].queue, printers[i].name )) count++;
+            if (!get_reg_dword( key, L"cJobs", &old ) || old != count) set_reg_DWORD( key, L"cJobs", count );
+        }
+        RegCloseKey( key );
+    }
+    RegCloseKey( printers_key );
+}
+
 /* Makes the registry's printers those of CUPS; the caller holds init_mutex.  hash, if not NULL, gets
  * the hash of what was imported.  When CUPS does not answer, nothing is changed: it used to delete
- * every printer, with its settings. */
-static BOOL import_printers( BOOL startup, ULONGLONG *hash )
+ * every printer, with its settings.  The jobs are for the printers' cJobs: the caller's, if it has
+ * them, else asked for here. */
+static BOOL import_printers( BOOL startup, ULONGLONG *hash, struct job_info *jobs, unsigned int njobs,
+                             BOOL have_jobs )
 {
+    struct job_info *own_jobs = NULL;
     struct printer_info *printers;
     unsigned int num;
 
     if (get_cups_printers( &printers, &num )) return FALSE;
     if (hash) *hash = hash_printers( printers, num );
+    if (!have_jobs)
+    {
+        have_jobs = !get_cups_jobs( NULL, &own_jobs, &njobs );
+        jobs = own_jobs;
+    }
     old_printer_check( FALSE );
     init_unix_printers( printers, num, startup );
+    update_printer_status( printers, num, jobs, njobs, have_jobs );
     old_printer_check( TRUE );
+    free( own_jobs );
     free( printers );
     return TRUE;
 }
@@ -1201,7 +1312,7 @@ void WINSPOOL_LoadSystemPrinters(void)
         RegCloseKey( printers_key );
     }
 
-    import_printers( TRUE, NULL );
+    import_printers( TRUE, NULL, NULL, 0, FALSE );
 
     ReleaseMutex( init_mutex );
     return;
@@ -3209,8 +3320,17 @@ BOOL WINAPI SetJobW(HANDLE printer, DWORD job_id, DWORD level,
                     LPBYTE data, DWORD command)
 {
     HANDLE handle = get_backend_handle(printer);
+    WCHAR *queue;
 
     TRACE("(%p, %ld, %ld, %p, %ld)\n", printer, job_id, level, data, command);
+
+    /* the commands for CUPS's jobs come with task 6 */
+    if ((job_id & CUPS_JOB_ID_BIT) && (queue = get_cups_queue( printer )))
+    {
+        free( queue );
+        SetLastError( ERROR_NOT_SUPPORTED );
+        return FALSE;
+    }
 
     if (!handle)
     {
@@ -3793,6 +3913,10 @@ static BOOL WINSPOOL_GetPrinter_2(HKEY hkeyPrinter, PRINTER_INFO_2W *pi2,
         pi2->DefaultPriority = get_dword_from_reg( hkeyPrinter, L"Default Priority" );
         pi2->StartTime = get_dword_from_reg( hkeyPrinter, L"StartTime" );
         pi2->UntilTime = get_dword_from_reg( hkeyPrinter, L"UntilTime" );
+        /* CUPS's: the import and the change worker write them; the driver flag is not a status */
+        if (!get_reg_dword( hkeyPrinter, L"Status", &pi2->Status )) pi2->Status = 0;
+        pi2->Status &= ~PRINTER_STATUS_DRIVER_UPDATE_NEEDED;
+        if (!get_reg_dword( hkeyPrinter, L"cJobs", &pi2->cJobs )) pi2->cJobs = 0;
     }
 
     if(!space && pi2) /* zero out pi2 if we can't completely fill buf */
@@ -5009,6 +5133,155 @@ BOOL WINAPI PrinterProperties(HWND hWnd,      /* [in] handle to parent window */
     return FALSE;
 }
 
+static DWORD job_string_size( const WCHAR *str, BOOL ansi )
+{
+    if (ansi) return WideCharToMultiByte( CP_ACP, 0, str, -1, NULL, 0, NULL, NULL );
+    return (wcslen( str ) + 1) * sizeof(WCHAR);
+}
+
+/* The jobs first to first + count - 1 of the list as JOB_INFO_1 or JOB_INFO_2 (the W and the A
+ * structures have the same layout), strings behind all structures.  Without buf it only counts.
+ * Returns the bytes: the same from both calls, which the caller checks. */
+static DWORD pack_jobs( const struct job_info *jobs, DWORD first, DWORD count, DWORD level, BOOL ansi,
+                        BYTE *buf )
+{
+    static const DWORD offsets1[3] = { FIELD_OFFSET(JOB_INFO_1W, pPrinterName), FIELD_OFFSET(JOB_INFO_1W, pUserName),
+                                       FIELD_OFFSET(JOB_INFO_1W, pDocument) };
+    static const DWORD offsets2[3] = { FIELD_OFFSET(JOB_INFO_2W, pPrinterName), FIELD_OFFSET(JOB_INFO_2W, pUserName),
+                                       FIELD_OFFSET(JOB_INFO_2W, pDocument) };
+    const DWORD *offsets = level == 1 ? offsets1 : offsets2;
+    DWORD i, j, struct_size = level == 1 ? sizeof(JOB_INFO_1W) : sizeof(JOB_INFO_2W);
+    DWORD used = count * struct_size;
+    BYTE *strings = buf ? buf + used : NULL;
+
+    for (i = 0; i < count; i++)
+    {
+        const struct job_info *job = jobs + first + i;
+        const WCHAR *src[3] = { job->queue, job->user, job->title };
+        BYTE *info = buf ? buf + i * struct_size : NULL;
+
+        if (info)
+        {
+            JOB_INFO_1W *info1 = (JOB_INFO_1W *)info;
+            JOB_INFO_2W *info2 = (JOB_INFO_2W *)info;
+            ULONGLONG bytes = (ULONGLONG)job->size * 1024;
+            ULARGE_INTEGER time;
+            FILETIME ft;
+            SYSTEMTIME st = { 0 };
+            DWORD status = job->state == 4 ? JOB_STATUS_PAUSED : job->state == 5 ? JOB_STATUS_PRINTING : 0;
+
+            time.QuadPart = (((ULONGLONG)job->created_high << 32) | job->created_low) * 10000000 +
+                            116444736000000000ull;
+            ft.dwLowDateTime = time.LowPart;
+            ft.dwHighDateTime = time.HighPart;
+            if (!FileTimeToSystemTime( &ft, &st )) memset( &st, 0, sizeof(st) );
+
+            if (level == 1)
+            {
+                info1->JobId = job->id | CUPS_JOB_ID_BIT;
+                info1->Status = status;
+                info1->Priority = job->priority;
+                info1->Position = first + i + 1;
+                info1->Submitted = st;
+            }
+            else
+            {
+                info2->JobId = job->id | CUPS_JOB_ID_BIT;
+                info2->Status = status;
+                info2->Priority = job->priority;
+                info2->Position = first + i + 1;
+                info2->Size = bytes > 0xffffffff ? 0xffffffff : bytes;
+                info2->Submitted = st;
+            }
+        }
+        for (j = 0; j < 3; j++)
+        {
+            DWORD size = job_string_size( src[j], ansi );
+
+            if (info)
+            {
+                if (ansi) WideCharToMultiByte( CP_ACP, 0, src[j], -1, (char *)strings, size, NULL, NULL );
+                else memcpy( strings, src[j], size );
+                *(BYTE **)(info + offsets[j]) = strings;
+                strings += size;
+            }
+            used += size;
+        }
+    }
+    return used;
+}
+
+static DWORD cups_status_error( NTSTATUS status )
+{
+    return status == STATUS_NO_MEMORY ? ERROR_NOT_ENOUGH_MEMORY : RPC_S_SERVER_UNAVAILABLE;
+}
+
+static BOOL enum_jobs( HANDLE printer, DWORD first, DWORD requested, DWORD level, BYTE *buf, DWORD size,
+                       DWORD *needed, DWORD *returned, BOOL ansi )
+{
+    struct job_info *jobs;
+    unsigned int num;
+    NTSTATUS status;
+    DWORD count, bytes;
+    WCHAR *queue;
+
+    if (!needed || !returned)
+    {
+        SetLastError( RPC_X_NULL_REF_POINTER );
+        return FALSE;
+    }
+    *needed = *returned = 0;
+
+    if (!get_opened_printer( printer ))
+    {
+        SetLastError( ERROR_INVALID_HANDLE );
+        return FALSE;
+    }
+    if (level != 1 && level != 2)
+    {
+        SetLastError( ERROR_INVALID_LEVEL );
+        return FALSE;
+    }
+    if (!buf && size)
+    {
+        SetLastError( ERROR_INVALID_USER_BUFFER );
+        return FALSE;
+    }
+    if (!(queue = get_cups_queue( printer ))) return TRUE; /* not CUPS's: no jobs */
+
+    status = get_cups_jobs( queue, &jobs, &num );
+    free( queue );
+    if (status)
+    {
+        SetLastError( cups_status_error( status ) );
+        return FALSE;
+    }
+
+    count = first >= num ? 0 : min( requested, num - first );
+    bytes = pack_jobs( jobs, first, count, level, ansi, NULL );
+    *needed = bytes;
+    if (bytes > size)
+    {
+        SetLastError( ERROR_INSUFFICIENT_BUFFER );
+        free( jobs );
+        return FALSE;
+    }
+    if (count)
+    {
+        memset( buf, 0, bytes );
+        if (pack_jobs( jobs, first, count, level, ansi, buf ) != bytes)
+        {
+            ERR( "the jobs were not the size that was counted\n" );
+            SetLastError( ERROR_INTERNAL_ERROR );
+            free( jobs );
+            return FALSE;
+        }
+    }
+    *returned = count;
+    free( jobs );
+    return TRUE;
+}
+
 /*****************************************************************************
  *          EnumJobsA [WINSPOOL.@]
  *
@@ -5017,29 +5290,24 @@ BOOL WINAPI EnumJobsA(HANDLE hPrinter, DWORD FirstJob, DWORD NoJobs,
 		      DWORD Level, LPBYTE pJob, DWORD cbBuf, LPDWORD pcbNeeded,
 		      LPDWORD pcReturned)
 {
-    FIXME("(%p,first=%ld,no=%ld,level=%ld,job=%p,cb=%ld,%p,%p), stub!\n",
-	hPrinter, FirstJob, NoJobs, Level, pJob, cbBuf, pcbNeeded, pcReturned
-    );
-    if(pcbNeeded) *pcbNeeded = 0;
-    if(pcReturned) *pcReturned = 0;
-    return FALSE;
+    TRACE( "(%p,first=%ld,no=%ld,level=%ld,job=%p,cb=%ld,%p,%p)\n",
+           hPrinter, FirstJob, NoJobs, Level, pJob, cbBuf, pcbNeeded, pcReturned );
+    return enum_jobs( hPrinter, FirstJob, NoJobs, Level, pJob, cbBuf, pcbNeeded, pcReturned, TRUE );
 }
 
 
 /*****************************************************************************
  *          EnumJobsW [WINSPOOL.@]
  *
+ * Only CUPS's printers have jobs here: for others the list is empty.
  */
 BOOL WINAPI EnumJobsW(HANDLE hPrinter, DWORD FirstJob, DWORD NoJobs,
 		      DWORD Level, LPBYTE pJob, DWORD cbBuf, LPDWORD pcbNeeded,
 		      LPDWORD pcReturned)
 {
-    FIXME("(%p,first=%ld,no=%ld,level=%ld,job=%p,cb=%ld,%p,%p), stub!\n",
-	hPrinter, FirstJob, NoJobs, Level, pJob, cbBuf, pcbNeeded, pcReturned
-    );
-    if(pcbNeeded) *pcbNeeded = 0;
-    if(pcReturned) *pcReturned = 0;
-    return FALSE;
+    TRACE( "(%p,first=%ld,no=%ld,level=%ld,job=%p,cb=%ld,%p,%p)\n",
+           hPrinter, FirstJob, NoJobs, Level, pJob, cbBuf, pcbNeeded, pcReturned );
+    return enum_jobs( hPrinter, FirstJob, NoJobs, Level, pJob, cbBuf, pcbNeeded, pcReturned, FALSE );
 }
 
 /*****************************************************************************
@@ -7400,40 +7668,60 @@ static CRITICAL_SECTION change_cs = { &change_cs_debug, -1, 0, 0, 0, 0 };
 static struct list change_notifications = LIST_INIT( change_notifications );
 static HANDLE change_worker_stop; /* the running worker's, NULL if none runs */
 
-/* under init_mutex: what this process's workers imported last */
-static BOOL imported_valid;
-static ULONGLONG imported_hash;
+/* under init_mutex: what this process's workers imported last, and the jobs they saw.  The two
+ * hashes are apart, so that a job alone never causes an import. */
+static BOOL imported_valid, imported_jobs_valid;
+static ULONGLONG imported_hash, imported_jobs_hash;
 
 static void check_printer_changes( void )
 {
     struct change_notification *notification;
     struct printer_info *printers;
-    unsigned int num;
-    ULONGLONG hash;
-    BOOL imported = FALSE;
+    struct job_info *jobs;
+    unsigned int num, njobs;
+    ULONGLONG hash, jobs_hash;
+    BOOL imported = FALSE, jobs_changed;
+    DWORD changed;
 
-    /* no lock held: CUPS may take seconds to answer */
+    /* no lock held: CUPS may take seconds to answer.  If either question gets no answer, nothing
+     * changes */
     if (get_cups_printers( &printers, &num )) return;
+    if (get_cups_jobs( NULL, &jobs, &njobs ))
+    {
+        free( printers );
+        return;
+    }
     hash = hash_printers( printers, num );
-    free( printers );
+    jobs_hash = hash_jobs( jobs, njobs );
 
     WaitForSingleObject( init_mutex, INFINITE );
+    jobs_changed = !imported_jobs_valid || jobs_hash != imported_jobs_hash;
     if (!imported_valid || hash != imported_hash)
     {
         /* CUPS may have changed again, so the hash is the one of what is imported now */
-        if ((imported = import_printers( FALSE, &hash )))
+        if ((imported = import_printers( FALSE, &hash, jobs, njobs, TRUE )))
         {
             imported_valid = TRUE;
             imported_hash = hash;
         }
+        else jobs_changed = FALSE; /* nothing was written */
+    }
+    else if (jobs_changed) update_printer_status( printers, num, jobs, njobs, TRUE );
+    if (imported || jobs_changed)
+    {
+        imported_jobs_valid = TRUE;
+        imported_jobs_hash = jobs_hash;
     }
     ReleaseMutex( init_mutex );
-    if (!imported) return;
+    free( printers );
+    free( jobs );
+    if (!imported && !jobs_changed) return;
 
+    changed = (imported ? PRINTER_CHANGE_PRINTER : 0) | (jobs_changed ? PRINTER_CHANGE_JOB | PRINTER_CHANGE_PRINTER : 0);
     EnterCriticalSection( &change_cs );
     LIST_FOR_EACH_ENTRY( notification, &change_notifications, struct change_notification, entry )
     {
-        notification->changed |= notification->filter & PRINTER_CHANGE_PRINTER;
+        notification->changed |= notification->filter & changed;
         if (notification->changed) SetEvent( notification->event );
     }
     LeaveCriticalSection( &change_cs );
@@ -7688,8 +7976,58 @@ BOOL WINAPI GetJobW(HANDLE printer, DWORD job_id, DWORD level, BYTE *data,
         DWORD size, DWORD *needed)
 {
     HANDLE handle = get_backend_handle(printer);
+    WCHAR *queue;
 
     TRACE("(%p, %ld, %ld, %p, %ld, %p)\n", printer, job_id, level, data, size, needed);
+
+    if ((job_id & CUPS_JOB_ID_BIT) && (queue = get_cups_queue( printer )))
+    {
+        struct job_info *jobs;
+        unsigned int num, i;
+        NTSTATUS status;
+        DWORD bytes, dummy;
+
+        if (!needed) needed = &dummy;
+        *needed = 0;
+        if (level != 1 && level != 2)
+        {
+            free( queue );
+            SetLastError( ERROR_INVALID_LEVEL );
+            return FALSE;
+        }
+        status = get_cups_jobs( queue, &jobs, &num );
+        free( queue );
+        if (status)
+        {
+            SetLastError( cups_status_error( status ) );
+            return FALSE;
+        }
+        for (i = 0; i < num; i++) if ((jobs[i].id | CUPS_JOB_ID_BIT) == job_id) break;
+        if (i == num)
+        {
+            free( jobs );
+            SetLastError( ERROR_INVALID_PARAMETER );
+            return FALSE;
+        }
+        bytes = pack_jobs( jobs, i, 1, level, FALSE, NULL );
+        *needed = bytes;
+        if (bytes > size || !data)
+        {
+            free( jobs );
+            SetLastError( ERROR_INSUFFICIENT_BUFFER );
+            return FALSE;
+        }
+        memset( data, 0, bytes );
+        if (pack_jobs( jobs, i, 1, level, FALSE, data ) != bytes)
+        {
+            ERR( "the job was not the size that was counted\n" );
+            free( jobs );
+            SetLastError( ERROR_INTERNAL_ERROR );
+            return FALSE;
+        }
+        free( jobs );
+        return TRUE;
+    }
 
     if (!handle)
     {
