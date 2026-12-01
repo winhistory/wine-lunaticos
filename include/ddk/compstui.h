@@ -461,6 +461,13 @@ typedef struct _PROPSHEETUI_INFO {
     ULONG_PTR       Result;
 } PROPSHEETUI_INFO, *PPROPSHEETUI_INFO;
 
+typedef struct _SETRESULT_INFO {
+    WORD            cbSize;
+    WORD            wReserved;
+    HANDLE          hSetResult;
+    LRESULT         Result;
+} SETRESULT_INFO, *PSETRESULT_INFO;
+
 typedef LONG  (CALLBACK *PFNPROPSHEETUI)(PROPSHEETUI_INFO*, LPARAM);
 
 /* FUNCTIONS */

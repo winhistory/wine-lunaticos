@@ -230,7 +230,19 @@ typedef struct
 {
     PRINTERINFO *pi;
     PSDRV_DEVMODE *dlgdm;
+    DOCUMENTPROPERTYHEADERW *dph;
+    HANDLE compropsheet;
+    PFNCOMPROPSHEET pfncompropsheet;
+    HANDLE page;
 } PSDRV_DLGINFO;
+
+/* Gives the caller the settings, if it asked for them. */
+static void write_devmode_out(const DOCUMENTPROPERTYHEADERW *dph, const PRINTERINFO *pi)
+{
+    if (dph->pdmOut && (dph->fMode & (DM_COPY | DM_UPDATE)))
+        memcpy(dph->pdmOut, &pi->Devmode->dmPublic,
+                pi->Devmode->dmPublic.dmSize + pi->Devmode->dmPublic.dmDriverExtra);
+}
 
 /****************************************************************
  *       PSDRV_PaperDlgProc
@@ -461,6 +473,10 @@ static INT_PTR CALLBACK PSDRV_PaperDlgProc(HWND hwnd, UINT msg,
     switch(nmhdr->code) {
     case PSN_APPLY:
       *di->pi->Devmode = *di->dlgdm;
+      /* The caller saves the settings only if the page reports this, and may
+       * do so at once: they have to be there first. */
+      write_devmode_out(di->dph, di->pi);
+      di->pfncompropsheet(di->compropsheet, CPSFUNC_SET_RESULT, (LPARAM)di->page, CPSUI_OK);
       SetWindowLongPtrW(hwnd, DWLP_MSGRESULT, PSNRET_NOERROR);
       return TRUE;
 
@@ -485,6 +501,13 @@ LONG WINAPI DrvDocumentPropertySheets(PROPSHEETUI_INFO *info, LPARAM lparam)
     PRINTERINFO *pi;
 
     TRACE("(info=%p, lparam=%Id)\n", info, lparam);
+
+    if (info && info->Reason == PROPSHEETUI_REASON_SET_RESULT)
+    {
+        /* Passed on to whoever opened the property sheet. */
+        info->Result = ((SETRESULT_INFO *)lparam)->Result;
+        return CPSUI_OK;
+    }
 
     dph = (DOCUMENTPROPERTYHEADERW *)(info ? info->lParamInit : lparam);
 
@@ -529,6 +552,7 @@ LONG WINAPI DrvDocumentPropertySheets(PROPSHEETUI_INFO *info, LPARAM lparam)
 
             memset(&psp, 0, sizeof(psp));
             di->pi = pi;
+            di->dph = dph;
             *di->dlgdm = *pi->Devmode;
             psp.dwSize = sizeof(psp);
             psp.hInstance = PSDRV_hInstance;
@@ -537,8 +561,11 @@ LONG WINAPI DrvDocumentPropertySheets(PROPSHEETUI_INFO *info, LPARAM lparam)
             psp.pfnDlgProc = PSDRV_PaperDlgProc;
             psp.lParam = (LPARAM)di;
 
-            if (!info->pfnComPropSheet(info->hComPropSheet, CPSFUNC_ADD_PROPSHEETPAGEW, (LPARAM)&psp, 0))
-                return ERR_CPSUI_GETLASTERROR;
+            di->compropsheet = info->hComPropSheet;
+            di->pfncompropsheet = info->pfnComPropSheet;
+            di->page = (HANDLE)info->pfnComPropSheet(info->hComPropSheet, CPSFUNC_ADD_PROPSHEETPAGEW,
+                                                     (LPARAM)&psp, 0);
+            if (!di->page) return ERR_CPSUI_GETLASTERROR;
         }
     }
 
@@ -556,9 +583,7 @@ LONG WINAPI DrvDocumentPropertySheets(PROPSHEETUI_INFO *info, LPARAM lparam)
             FIXME("Mode DM_UPDATE.  Just do the same as DM_COPY\n");
 
         /* If DM_COPY is set, should write settings to pdmOut */
-        if (dph->pdmOut && (dph->fMode & (DM_COPY | DM_UPDATE)))
-            memcpy(dph->pdmOut, &pi->Devmode->dmPublic,
-                    pi->Devmode->dmPublic.dmSize + pi->Devmode->dmPublic.dmDriverExtra);
+        write_devmode_out(dph, pi);
     }
 
     return CPSUI_OK;
