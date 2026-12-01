@@ -43,6 +43,7 @@ struct printer_info
     WCHAR *comment;
     WCHAR *location;
     BOOL is_default;
+    unsigned int state; /* IPP's printer-state: 3 idle, 4 printing, 5 stopped; 0 if unknown */
 };
 
 struct enum_printers_params
