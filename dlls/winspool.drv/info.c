@@ -50,6 +50,7 @@
 #include "prsht.h"
 #include "ddk/compstui.h"
 #include "ddk/winsplp.h"
+#include "wine/win4wine.h"
 #include "wspool.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(winspool);
@@ -594,13 +595,13 @@ static DWORD WINSPOOL_GetOpenedPrinterRegKey(HANDLE hPrinter, HKEY *phkey)
 
 /* The CUPS queue of an opened printer, or NULL if it is not one: its port is "CUPS:" and the queue.
  * The caller frees it. */
-static WCHAR *get_cups_queue( HANDLE printer )
+static WCHAR *get_cups_queue_by_name( const WCHAR *name )
 {
     WCHAR port[300], *queue = NULL;
     DWORD size = sizeof(port);
     HKEY key;
 
-    if (WINSPOOL_GetOpenedPrinterRegKey( printer, &key )) return NULL;
+    if (!name || open_printer_reg_key( name, &key )) return NULL;
     if (!RegGetValueW( key, NULL, L"Port", RRF_RT_REG_SZ, NULL, port, &size ) && !wcsncmp( port, L"CUPS:", 5 ) &&
         port[5])
         queue = wcsdup( port + 5 );
@@ -608,7 +609,35 @@ static WCHAR *get_cups_queue( HANDLE printer )
     return queue;
 }
 
+static WCHAR *get_cups_queue( HANDLE printer )
+{
+    return get_cups_queue_by_name( get_opened_printer_name( printer ));
+}
+
 static void wake_change_worker( void );
+static BOOL set_default_printer( LPCWSTR name );
+
+/* The default printer that this process last wrote into the registry.  XP's own Set As Default
+ * Printer (printui.dll) writes the registry value itself and calls nothing of ours, so a default
+ * that differs from it is XP's choice, which the change worker sends to CUPS. */
+static CRITICAL_SECTION default_cs;
+static CRITICAL_SECTION_DEBUG default_cs_debug =
+{
+    0, 0, &default_cs,
+    { &default_cs_debug.ProcessLocksList, &default_cs_debug.ProcessLocksList },
+      0, 0, { (DWORD_PTR)(__FILE__ ": default_cs") }
+};
+static CRITICAL_SECTION default_cs = { &default_cs_debug, -1, 0, 0, 0, 0 };
+static WCHAR written_default[MAX_PATH];
+static BOOL written_default_valid;
+
+static void note_written_default( const WCHAR *name )
+{
+    EnterCriticalSection( &default_cs );
+    written_default_valid = name && wcslen( name ) < ARRAY_SIZE(written_default);
+    if (written_default_valid) wcscpy( written_default, name );
+    LeaveCriticalSection( &default_cs );
+}
 
 /* Make one change in CUPS and say what went wrong as a Windows error (0 if it did not).  Nothing
  * is changed in XP before CUPS has said yes; the change worker then looks at once. */
@@ -936,7 +965,7 @@ static void init_unix_printers( struct printer_info *printers, unsigned int num,
     }
 
     if (!default_printer && num) default_printer = printers[0].name;
-    if (default_printer) SetDefaultPrinterW( default_printer );
+    if (default_printer) set_default_printer( default_printer );
 
     if (ppd_dir)
     {
@@ -3134,7 +3163,8 @@ BOOL WINAPI DeletePrinter(HANDLE hPrinter)
             RegDeleteValueW( key, L"device" );
             RegCloseKey( key );
         }
-        SetDefaultPrinterW( NULL );
+        note_written_default( NULL );
+        set_default_printer( NULL );
     }
 
     return TRUE;
@@ -5873,7 +5903,7 @@ end:
  *  the First enumerated local Printer is used.
  *
  */
-BOOL WINAPI SetDefaultPrinterW(LPCWSTR pszPrinter)
+static BOOL set_default_printer(LPCWSTR pszPrinter)
 {
     WCHAR   default_printer[MAX_PATH];
     LPWSTR  buffer = NULL;
@@ -5939,6 +5969,7 @@ BOOL WINAPI SetDefaultPrinterW(LPCWSTR pszPrinter)
         {
             RegSetValueExW( hdev, L"device", 0, REG_SZ, (BYTE *)buffer, (wcslen( buffer ) + 1) * sizeof(WCHAR) );
             RegCloseKey(hdev);
+            note_written_default( pszPrinter );
         }
     }
     else
@@ -5952,6 +5983,46 @@ BOOL WINAPI SetDefaultPrinterW(LPCWSTR pszPrinter)
     RegCloseKey(hreg);
     free(buffer);
     return (lres == ERROR_SUCCESS);
+}
+
+/* A CUPS printer's default is CUPS's: with the opt-in, CUPS is asked first, and if it says no,
+ * nothing changes.  It is sent also when XP already has that default, as XP's registry may be
+ * behind CUPS (the default was changed while no program waited for changes).  The import and
+ * DeletePrinter only change the registry (set_default_printer). */
+BOOL WINAPI SetDefaultPrinterW(LPCWSTR pszPrinter)
+{
+    WCHAR first[MAX_PATH], *queue;
+    DWORD size = ARRAY_SIZE(first), err;
+    HKEY hreg;
+
+    TRACE("(%s)\n", debugstr_w(pszPrinter));
+    if (!pszPrinter || !pszPrinter[0])
+    {
+        /* with a default printer this changes nothing */
+        if (GetDefaultPrinterW( first, &size )) return TRUE;
+        /* none: the first local printer, as set_default_printer does */
+        first[0] = 0;
+        if (!create_printers_reg_key( system_printers_key, &hreg ))
+        {
+            size = ARRAY_SIZE(first);
+            if (RegEnumKeyExW( hreg, 0, first, &size, NULL, NULL, NULL, NULL )) first[0] = 0;
+            RegCloseKey( hreg );
+        }
+        if (!first[0]) return set_default_printer( NULL ); /* fails as before */
+        pszPrinter = first;
+    }
+
+    if (win4wine_external_shell() && (queue = get_cups_queue_by_name( pszPrinter )))
+    {
+        err = cups_change( queue, CUPS_OP_SET_DEFAULT, 0 );
+        free( queue );
+        if (err)
+        {
+            SetLastError( err );
+            return FALSE;
+        }
+    }
+    return set_default_printer( pszPrinter );
 }
 
 /******************************************************************************
@@ -7736,6 +7807,38 @@ static HANDLE change_worker_stop; /* the running worker's, NULL if none runs */
 static BOOL imported_valid, imported_jobs_valid;
 static ULONGLONG imported_hash, imported_jobs_hash;
 
+/* XP's choice of the default (the registry differs from what this process wrote, and from CUPS's
+ * default) goes to CUPS.  If CUPS says no, the choice is taken back at the next import, so it is
+ * forced.  Returns TRUE if a request was sent and succeeded. */
+static BOOL send_xp_default( const struct printer_info *printers, unsigned int num )
+{
+    WCHAR name[MAX_PATH], *queue;
+    const WCHAR *cups_default = NULL;
+    DWORD size = ARRAY_SIZE(name), err;
+    BOOL changed;
+    unsigned int i;
+
+    if (!win4wine_external_shell() || !GetDefaultPrinterW( name, &size )) return FALSE;
+    EnterCriticalSection( &default_cs );
+    changed = written_default_valid && wcscmp( name, written_default );
+    if (changed) wcscpy( written_default, name );
+    LeaveCriticalSection( &default_cs );
+    if (!changed) return FALSE;
+
+    for (i = 0; i < num; i++) if (printers[i].is_default) cups_default = printers[i].name;
+    if (cups_default && !wcscmp( cups_default, name )) return FALSE;
+    if (!(queue = get_cups_queue_by_name( name ))) return FALSE;
+    err = cups_change( queue, CUPS_OP_SET_DEFAULT, 0 );
+    free( queue );
+    TRACE( "XP's default %s sent to CUPS: error %lu\n", debugstr_w( name ), err );
+    if (!err) return TRUE;
+
+    WaitForSingleObject( init_mutex, INFINITE );
+    imported_valid = FALSE; /* the next look imports, and CUPS's default is XP's again */
+    ReleaseMutex( init_mutex );
+    return FALSE;
+}
+
 static void check_printer_changes( void )
 {
     struct change_notification *notification;
@@ -7749,6 +7852,12 @@ static void check_printer_changes( void )
     /* no lock held: CUPS may take seconds to answer.  If either question gets no answer, nothing
      * changes */
     if (get_cups_printers( &printers, &num )) return;
+    if (send_xp_default( printers, num ))
+    {
+        /* sent: the change wakes the worker again, which then sees CUPS's new default */
+        free( printers );
+        return;
+    }
     if (get_cups_jobs( NULL, &jobs, &njobs ))
     {
         free( printers );
