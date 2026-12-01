@@ -79,6 +79,8 @@ WINE_DEFAULT_DEBUG_CHANNEL(winspool);
 static void *libcups_handle;
 
 #define CUPS_FUNCS \
+    DO_FUNC(cupsCancelJob2); \
+    DO_FUNC(cupsDoRequest); \
     DO_FUNC(cupsEncryption); \
     DO_FUNC(cupsFreeDests); \
     DO_FUNC(cupsFreeJobs); \
@@ -87,6 +89,9 @@ static void *libcups_handle;
     DO_FUNC(cupsGetOption); \
     DO_FUNC(cupsLastError); \
     DO_FUNC(cupsServer); \
+    DO_FUNC(cupsSetPasswordCB2); \
+    DO_FUNC(cupsUser); \
+    DO_FUNC(httpAssembleURIf); \
     DO_FUNC(httpClose); \
     DO_FUNC(httpClearFields); \
     DO_FUNC(httpConnect2); \
@@ -97,6 +102,10 @@ static void *libcups_handle;
     DO_FUNC(httpSetTimeout); \
     DO_FUNC(httpUpdate); \
     DO_FUNC(httpWait); \
+    DO_FUNC(ippAddInteger); \
+    DO_FUNC(ippAddString); \
+    DO_FUNC(ippDelete); \
+    DO_FUNC(ippNewRequest); \
     DO_FUNC(ippPort);
 #define CUPS_OPT_FUNCS \
     DO_FUNC(cupsGetPPD); \
@@ -605,6 +614,94 @@ end:
 #endif
 }
 
+#ifdef SONAME_LIBCUPS
+/* Never wait for a password: the user is in lpadmin, or the request fails */
+static const char *cups_no_password( const char *prompt, http_t *http, const char *method,
+                                     const char *resource, void *data )
+{
+    return NULL;
+}
+#endif
+
+/* One change in CUPS, over a connection of its own that is closed afterwards.  The operation is
+ * one of ours, never a number from the caller, and a job number is at least 1 (to CUPS, job 0 is
+ * the current job). */
+static NTSTATUS cups_request( void *args )
+{
+    const struct cups_request_params *params = args;
+#ifdef SONAME_LIBCUPS
+    char *queue, uri[1024];
+    ipp_status_t error;
+    BOOL job_op, ok;
+    ipp_op_t op = 0;
+    http_t *http;
+    int len;
+
+    switch (params->op)
+    {
+    case CUPS_OP_PAUSE:       op = IPP_OP_PAUSE_PRINTER; job_op = FALSE; break;
+    case CUPS_OP_RESUME:      op = IPP_OP_RESUME_PRINTER; job_op = FALSE; break;
+    case CUPS_OP_PURGE:       op = IPP_OP_CANCEL_JOBS; job_op = FALSE; break;
+    case CUPS_OP_SET_DEFAULT: op = IPP_OP_CUPS_SET_DEFAULT; job_op = FALSE; break;
+    case CUPS_OP_DELETE:      op = IPP_OP_CUPS_DELETE_PRINTER; job_op = FALSE; break;
+    case CUPS_OP_HOLD_JOB:    op = IPP_OP_HOLD_JOB; job_op = TRUE; break;
+    case CUPS_OP_RELEASE_JOB: op = IPP_OP_RELEASE_JOB; job_op = TRUE; break;
+    case CUPS_OP_CANCEL_JOB:  job_op = TRUE; break;
+    default: return STATUS_NOT_SUPPORTED;
+    }
+    if (!libcups_handle) return STATUS_NOT_SUPPORTED;
+    if (!params->queue || !params->queue[0]) return STATUS_INVALID_PARAMETER;
+    if (job_op && (params->job < 1 || params->job >= 0x40000000)) return STATUS_INVALID_PARAMETER;
+
+    len = wcslen( params->queue );
+    if (!(queue = malloc( len * 3 + 1 ))) return STATUS_NO_MEMORY;
+    ntdll_wcstoumbs( params->queue, len + 1, queue, len * 3 + 1, FALSE );
+
+    pcupsSetPasswordCB2( cups_no_password, NULL );
+    if (!(http = cups_connect()))
+    {
+        free( queue );
+        return STATUS_CONNECTION_REFUSED;
+    }
+    if (params->op == CUPS_OP_CANCEL_JOB)
+    {
+        pcupsCancelJob2( http, queue, params->job, 0 ); /* gives the status, which cupsLastError has too */
+        error = pcupsLastError();
+        ok = error <= IPP_STATUS_OK_CONFLICTING;
+    }
+    else
+    {
+        ipp_t *request = pippNewRequest( op ), *response;
+
+        phttpAssembleURIf( HTTP_URI_CODING_ALL, uri, sizeof(uri), "ipp", NULL, "localhost", 0,
+                           "/printers/%s", queue );
+        pippAddString( request, IPP_TAG_OPERATION, IPP_TAG_URI, "printer-uri", NULL, uri );
+        if (job_op) pippAddInteger( request, IPP_TAG_OPERATION, IPP_TAG_INTEGER, "job-id", params->job );
+        pippAddString( request, IPP_TAG_OPERATION, IPP_TAG_NAME, "requesting-user-name", NULL, pcupsUser() );
+        response = pcupsDoRequest( http, request, job_op ? "/jobs" : "/admin/" );
+        error = pcupsLastError();
+        if (response) pippDelete( response );
+        ok = error <= IPP_STATUS_OK_CONFLICTING;
+    }
+    phttpClose( http );
+    free( queue );
+    TRACE( "op %u queue %s job %u: error %#x\n", params->op, debugstr_w( params->queue ), params->job, error );
+
+    if (ok && error <= IPP_STATUS_OK_CONFLICTING) return STATUS_SUCCESS;
+    switch (error)
+    {
+    case IPP_STATUS_ERROR_FORBIDDEN:
+    case IPP_STATUS_ERROR_NOT_AUTHENTICATED:
+    case IPP_STATUS_ERROR_NOT_AUTHORIZED: return STATUS_ACCESS_DENIED;
+    case IPP_STATUS_ERROR_NOT_POSSIBLE: return STATUS_NOT_SUPPORTED;
+    case IPP_STATUS_ERROR_NOT_FOUND: return STATUS_OBJECT_NAME_NOT_FOUND;
+    default: return STATUS_CONNECTION_REFUSED;
+    }
+#else
+    return STATUS_NOT_IMPLEMENTED;
+#endif
+}
+
 const unixlib_entry_t __wine_unix_call_funcs[] =
 {
     process_attach,
@@ -612,6 +709,7 @@ const unixlib_entry_t __wine_unix_call_funcs[] =
     get_default_page_size,
     get_ppd,
     enum_jobs,
+    cups_request,
 };
 
 C_ASSERT( ARRAYSIZE(__wine_unix_call_funcs) == unix_funcs_count );
@@ -756,6 +854,19 @@ static NTSTATUS wow64_enum_jobs( void *args )
     return status;
 }
 
+static NTSTATUS wow64_cups_request( void *args )
+{
+    struct
+    {
+        PTR32 queue;
+        unsigned int op;
+        unsigned int job;
+    } const *params32 = args;
+    struct cups_request_params params = { ULongToPtr( params32->queue ), params32->op, params32->job };
+
+    return cups_request( &params );
+}
+
 const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
 {
     process_attach,
@@ -763,6 +874,7 @@ const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
     wow64_get_default_page_size,
     wow64_get_ppd,
     wow64_enum_jobs,
+    wow64_cups_request,
 };
 
 C_ASSERT( ARRAYSIZE(__wine_unix_call_wow64_funcs) == unix_funcs_count );

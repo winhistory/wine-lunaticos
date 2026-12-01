@@ -608,6 +608,30 @@ static WCHAR *get_cups_queue( HANDLE printer )
     return queue;
 }
 
+static void wake_change_worker( void );
+
+/* Make one change in CUPS and say what went wrong as a Windows error (0 if it did not).  Nothing
+ * is changed in XP before CUPS has said yes; the change worker then looks at once. */
+static DWORD cups_change( const WCHAR *queue, unsigned int op, unsigned int job )
+{
+    struct cups_request_params params = { queue, op, job };
+    NTSTATUS status = UNIX_CALL( cups_request, &params );
+    BOOL job_op = op >= CUPS_OP_HOLD_JOB;
+
+    TRACE( "op %u queue %s job %u: %#lx\n", op, debugstr_w( queue ), job, status );
+    switch (status)
+    {
+    case STATUS_SUCCESS:
+        wake_change_worker();
+        return ERROR_SUCCESS;
+    case STATUS_ACCESS_DENIED: return ERROR_ACCESS_DENIED;
+    case STATUS_NOT_SUPPORTED: return ERROR_NOT_SUPPORTED;
+    case STATUS_INVALID_PARAMETER: return job_op ? ERROR_INVALID_PARAMETER : ERROR_INVALID_PRINTER_NAME;
+    case STATUS_OBJECT_NAME_NOT_FOUND: return job_op ? ERROR_INVALID_PARAMETER : ERROR_INVALID_PRINTER_NAME;
+    default: return RPC_S_SERVER_UNAVAILABLE;
+    }
+}
+
 static BOOL get_internal_fallback_ppd( const WCHAR *ppd )
 {
     char *ptr, *end;
@@ -3179,6 +3203,32 @@ BOOL WINAPI SetPrinterW( HANDLE printer, DWORD level, LPBYTE data, DWORD command
 
     TRACE( "(%p, %ld, %p, %ld)\n", printer, level, data, command );
 
+    if (level == 0)
+    {
+        /* PRINTER_CONTROL_PAUSE, _RESUME and _PURGE: CUPS's queue is changed, then XP follows */
+        WCHAR *queue;
+        unsigned int op = 0;
+        DWORD err;
+
+        if (!get_opened_printer_name( printer ))
+        {
+            SetLastError( ERROR_INVALID_HANDLE );
+            return FALSE;
+        }
+        if (command == PRINTER_CONTROL_PAUSE) op = CUPS_OP_PAUSE;
+        else if (command == PRINTER_CONTROL_RESUME) op = CUPS_OP_RESUME;
+        else if (command == PRINTER_CONTROL_PURGE) op = CUPS_OP_PURGE;
+        if (!op || !(queue = get_cups_queue( printer )))
+        {
+            SetLastError( ERROR_NOT_SUPPORTED );
+            return FALSE;
+        }
+        err = cups_change( queue, op, 0 );
+        free( queue );
+        SetLastError( err );
+        return !err;
+    }
+
     if (command != 0) FIXME( "Ignoring command %ld\n", command );
 
     if (WINSPOOL_GetOpenedPrinterRegKey( printer, &key ))
@@ -3324,12 +3374,25 @@ BOOL WINAPI SetJobW(HANDLE printer, DWORD job_id, DWORD level,
 
     TRACE("(%p, %ld, %ld, %p, %ld)\n", printer, job_id, level, data, command);
 
-    /* the commands for CUPS's jobs come with task 6 */
+    /* CUPS's jobs: the number is CUPS's with a bit, and only level 0 commands are known */
     if ((job_id & CUPS_JOB_ID_BIT) && (queue = get_cups_queue( printer )))
     {
+        unsigned int op = 0;
+        DWORD err;
+
+        if (level == 0 && !data)
+        {
+            if (command == JOB_CONTROL_PAUSE) op = CUPS_OP_HOLD_JOB;
+            else if (command == JOB_CONTROL_RESUME) op = CUPS_OP_RELEASE_JOB;
+            else if (command == JOB_CONTROL_CANCEL || command == JOB_CONTROL_DELETE) op = CUPS_OP_CANCEL_JOB;
+        }
+        if (!op) err = ERROR_NOT_SUPPORTED;
+        else if ((job_id & ~CUPS_JOB_ID_BIT) < 1 || (job_id & ~CUPS_JOB_ID_BIT) >= CUPS_JOB_ID_BIT)
+            err = ERROR_INVALID_PARAMETER; /* job 0 would be CUPS's current job */
+        else err = cups_change( queue, op, job_id & ~CUPS_JOB_ID_BIT );
         free( queue );
-        SetLastError( ERROR_NOT_SUPPORTED );
-        return FALSE;
+        SetLastError( err );
+        return !err;
     }
 
     if (!handle)
@@ -7727,13 +7790,26 @@ static void check_printer_changes( void )
     LeaveCriticalSection( &change_cs );
 }
 
+/* set after a change that this process made in CUPS, so that the worker looks at once */
+static HANDLE change_wake;
+
+static void wake_change_worker( void )
+{
+    EnterCriticalSection( &change_cs );
+    if (change_wake && change_worker_stop) SetEvent( change_wake );
+    LeaveCriticalSection( &change_cs );
+}
+
 static DWORD WINAPI change_worker_proc( void *arg )
 {
     struct change_worker worker = *(struct change_worker *)arg;
+    HANDLE handles[2] = { worker.stop, change_wake };
+    DWORD ret;
 
     free( arg );
     do check_printer_changes();
-    while (WaitForSingleObject( worker.stop, CHANGE_POLL_MS ) == WAIT_TIMEOUT);
+    while ((ret = WaitForMultipleObjects( 2, handles, FALSE, CHANGE_POLL_MS )) == WAIT_TIMEOUT ||
+           ret == WAIT_OBJECT_0 + 1);
     CloseHandle( worker.stop );
     FreeLibraryAndExitThread( worker.module, 0 );
 }
@@ -7746,6 +7822,7 @@ static BOOL start_change_worker( void )
 
     if (!(worker = malloc( sizeof(*worker) ))) return FALSE;
     if (!(worker->stop = stop = CreateEventW( NULL, TRUE, FALSE, NULL ))) goto failed;
+    if (!change_wake && !(change_wake = CreateEventW( NULL, FALSE, FALSE, NULL ))) goto failed;
     /* the DLL stays while the thread runs */
     if (!GetModuleHandleExW( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (const WCHAR *)change_worker_proc,
                              &worker->module )) goto failed;

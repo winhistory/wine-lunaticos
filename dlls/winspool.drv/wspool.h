@@ -90,6 +90,26 @@ struct get_ppd_params
     const WCHAR *ppd;
 };
 
+/* The changes that XP may make in CUPS (cups_request) */
+enum cups_op
+{
+    CUPS_OP_PAUSE = 1,
+    CUPS_OP_RESUME,
+    CUPS_OP_PURGE,
+    CUPS_OP_SET_DEFAULT,
+    CUPS_OP_DELETE,
+    CUPS_OP_HOLD_JOB,
+    CUPS_OP_RELEASE_JOB,
+    CUPS_OP_CANCEL_JOB,
+};
+
+struct cups_request_params
+{
+    const WCHAR *queue;
+    unsigned int op;   /* enum cups_op */
+    unsigned int job;  /* CUPS's number, for the job operations */
+};
+
 #define UNIX_CALL( func, params ) WINE_UNIX_CALL( unix_ ## func, params )
 
 enum cups_funcs
@@ -99,5 +119,6 @@ enum cups_funcs
     unix_get_default_page_size,
     unix_get_ppd,
     unix_enum_jobs,
+    unix_cups_request,
     unix_funcs_count,
 };
