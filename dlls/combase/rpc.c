@@ -577,9 +577,9 @@ static HRESULT create_surrogate_server(REFCLSID rclsid, HANDLE *process)
     if (FAILED(hr) && (arch == 64 || (IsWow64Process(GetCurrentProcess(), &is_wow64) && is_wow64)))
     {
         hr = open_appidkey_from_clsid(rclsid, opposite | KEY_READ, &key);
-        if (FAILED(hr)) return hr;
         is_opposite = TRUE;
     }
+    if (FAILED(hr)) return hr;
 
     size = (MAX_PATH + 1) * sizeof(WCHAR);
     ret = RegQueryValueExW(key, L"DllSurrogate", NULL, NULL, (LPBYTE)command, &size);
