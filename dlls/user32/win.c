@@ -669,11 +669,36 @@ UINT WINAPI GetDpiForWindow( HWND hwnd )
  */
 void WINAPI SwitchToThisWindow( HWND hwnd, BOOL alt_tab )
 {
-    if (IsIconic( hwnd )) NtUserShowWindow( hwnd, SW_RESTORE );
-    else BringWindowToTop( hwnd );
-    /* Windows also makes it the foreground window; an external shell's
-     * taskbar (ReactOS's) switches tasks with this alone. */
-    if (win4wine_external_shell()) NtUserSetForegroundWindow( hwnd );
+    DWORD thread = GetWindowThreadProcessId( hwnd, NULL );
+    HWND helper = NULL;
+    DWORD_PTR result;
+
+    if (!win4wine_external_shell() || !thread || thread == GetCurrentThreadId())
+    {
+        if (IsIconic( hwnd )) NtUserShowWindow( hwnd, SW_RESTORE );
+        else BringWindowToTop( hwnd );
+        if (win4wine_external_shell())
+        {
+            if (alt_tab) NtUserSetForegroundWindowInternal( hwnd );
+            else NtUserSetForegroundWindow( hwnd );
+        }
+        return;
+    }
+
+    /* Windows restores, raises and activates the window without waiting for
+     * its thread. Here that thread does it, so XP's taskbar stopped with a
+     * program that did not answer. Only ask for it, and have the session's
+     * proxy raise the window of a thread that does not answer soon. */
+    if (!SendMessageTimeoutW( hwnd, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 200, &result ))
+        helper = FindWindowW( L"Win4WineHungWindows", NULL );
+    if (IsIconic( hwnd )) NtUserShowWindowAsync( hwnd, SW_RESTORE );
+    else NtUserSetWindowPos( hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_ASYNCWINDOWPOS );
+    /* Also makes it the foreground window; an external shell's taskbar
+     * (ReactOS's) switches tasks with this alone. Switching with Alt+Tab is the
+     * user's choice, which no other window's input holds back. */
+    if (alt_tab) NtUserSetForegroundWindowInternal( hwnd );
+    else NtUserSetForegroundWindow( hwnd );
+    if (helper) PostMessageW( helper, WM_APP + 1, (WPARAM)hwnd, 0 );
 }
 
 

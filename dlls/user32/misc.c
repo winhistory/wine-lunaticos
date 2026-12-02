@@ -32,6 +32,7 @@
 #include "user_private.h"
 
 #include "wine/debug.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(win);
 
@@ -584,6 +585,42 @@ BOOL WINAPI DestroyReasons( void *reasons )
 {
     TRACE( "(%p)\n", reasons );
     return TRUE;
+}
+
+/***********************************************************************
+ *           EndTask  (USER32.@)
+ *
+ * Close a window, as "End Task" in Task Manager does. Windows' CSRSS asks the
+ * user with the "End Program" dialog when the program does not answer; in an
+ * external shell's session the proxy does that.
+ */
+BOOL WINAPI EndTask( HWND hwnd, BOOL shutdown, BOOL force )
+{
+    DWORD_PTR result;
+    HANDLE process;
+    DWORD pid;
+    HWND helper;
+    BOOL ret = FALSE;
+
+    TRACE( "hwnd %p, shutdown %d, force %d\n", hwnd, shutdown, force );
+
+    if (!GetWindowThreadProcessId( hwnd, &pid ))
+    {
+        SetLastError( ERROR_INVALID_WINDOW_HANDLE );
+        return FALSE;
+    }
+    if (win4wine_external_shell() && (helper = FindWindowW( L"Win4WineHungWindows", NULL )))
+        return PostMessageW( helper, WM_APP, (WPARAM)hwnd, force );
+
+    if (SendMessageTimeoutW( hwnd, WM_CLOSE, 0, 0, SMTO_ABORTIFHUNG, 5000, &result ) && !IsWindow( hwnd ))
+        return TRUE;
+    if (!force) return !IsWindow( hwnd );
+    if ((process = OpenProcess( PROCESS_TERMINATE, FALSE, pid )))
+    {
+        ret = TerminateProcess( process, 0 );
+        CloseHandle( process );
+    }
+    return ret;
 }
 
 /* Windows 7's shell: no ghost windows replace hung ones here. */
