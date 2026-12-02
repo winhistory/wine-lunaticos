@@ -2927,6 +2927,11 @@ BOOL clip_fullscreen_window( HWND hwnd, BOOL reset )
 
     if (hwnd == NtUserGetDesktopWindow()) return FALSE;
     if (hwnd != NtUserGetForegroundWindow()) return FALSE;
+    /* win4wine: the shell's desktop covers the screen but is no full-screen program: a menu
+     * would take over its grab and leave the clipping window mapped, swallowing every click.
+     * All of that thread's windows: XP's Win+D raises the desktop in a WorkerW of its own */
+    if (win4wine_external_shell() &&
+        NtUserGetWindowThread( hwnd, NULL ) == NtUserGetWindowThread( get_shell_window(), NULL )) return FALSE;
 
     style = NtUserGetWindowLongW( hwnd, GWL_STYLE );
     if (!(style & WS_VISIBLE)) return FALSE;
