@@ -79,6 +79,7 @@
 #include <setupapi.h>
 #include <wininet.h>
 #include <newdev.h>
+#include "wine/win4wine.h"
 #include "resource.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(wineboot);
@@ -1756,6 +1757,96 @@ done:
     free( inf_path );
 }
 
+/* A 64-bit prefix has "C:\Program Files (x86)" beside "C:\Program Files".  XP's explorer,
+ * which runs the Run keys, takes the first part of an unquoted command up to a space that
+ * names a file or a folder: for a program below "Program Files (x86)" that is the folder
+ * "C:\Program Files", which it opens.  XP has no such pair of folders. */
+static BOOL win4wine_path_exists( const WCHAR *path, BOOL *is_dir )
+{
+    WCHAR exe[MAX_PATH];
+    DWORD attrs = GetFileAttributesW( path );
+
+    if (attrs == INVALID_FILE_ATTRIBUTES)
+    {
+        if (wcslen( path ) + 4 >= ARRAY_SIZE(exe)) return FALSE;
+        wcscpy( exe, path );
+        wcscat( exe, L".exe" );
+        attrs = GetFileAttributesW( exe );
+        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY)) return FALSE;
+    }
+    *is_dir = !!(attrs & FILE_ATTRIBUTE_DIRECTORY);
+    return TRUE;
+}
+
+/* The length of the program in CMDLINE if quoting it changes what explorer runs, or 0. */
+static DWORD win4wine_unquoted_program( const WCHAR *cmdline )
+{
+    WCHAR path[MAX_PATH];
+    BOOL is_dir, past_dir = FALSE;
+    DWORD i;
+
+    if (!cmdline[0] || cmdline[1] != ':' || cmdline[2] != '\\') return 0;
+    for (i = 3; i < ARRAY_SIZE(path); i++)
+    {
+        if (cmdline[i] && cmdline[i] != ' ') continue;
+        memcpy( path, cmdline, i * sizeof(WCHAR) );
+        path[i] = 0;
+        if (win4wine_path_exists( path, &is_dir ))
+        {
+            if (!is_dir) return past_dir ? i : 0;
+            past_dir = TRUE;
+        }
+        if (!cmdline[i]) break;
+    }
+    return 0;
+}
+
+static void win4wine_quote_run_key( HKEY root, const WCHAR *name, REGSAM view )
+{
+    DWORD i, count, max_value, max_data, len, size, type, program;
+    WCHAR *value = NULL, *data = NULL, *quoted = NULL;
+    HKEY key;
+
+    if (RegOpenKeyExW( root, name, 0, KEY_QUERY_VALUE | KEY_SET_VALUE | view, &key )) return;
+    if (!RegQueryInfoKeyW( key, NULL, NULL, NULL, NULL, NULL, NULL, &count, &max_value, &max_data, NULL, NULL ))
+    {
+        value = malloc( ++max_value * sizeof(WCHAR) );
+        data = malloc( max_data + sizeof(WCHAR) );
+        quoted = malloc( max_data + 3 * sizeof(WCHAR) );
+        for (i = 0; value && data && quoted && i < count; i++)
+        {
+            len = max_value;
+            size = max_data;
+            if (RegEnumValueW( key, i, value, &len, NULL, &type, (BYTE *)data, &size )) continue;
+            if (type != REG_SZ) continue;
+            data[size / sizeof(WCHAR)] = 0;
+            if (!(program = win4wine_unquoted_program( data ))) continue;
+            quoted[0] = '"';
+            memcpy( quoted + 1, data, program * sizeof(WCHAR) );
+            quoted[program + 1] = '"';
+            wcscpy( quoted + program + 2, data + program );
+            WINE_TRACE( "Quoting the program of %s: %s\n", wine_dbgstr_w(value), wine_dbgstr_w(quoted) );
+            RegSetValueExW( key, value, 0, REG_SZ, (BYTE *)quoted, (wcslen( quoted ) + 1) * sizeof(WCHAR) );
+        }
+    }
+    free( quoted );
+    free( data );
+    free( value );
+    RegCloseKey( key );
+}
+
+/* Quote the programs of the Run keys that explorer is going to read (it runs after this). */
+static void win4wine_quote_run_keys(void)
+{
+    static const WCHAR run[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+    static const WCHAR run_once[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce";
+
+    win4wine_quote_run_key( HKEY_LOCAL_MACHINE, run, KEY_WOW64_64KEY );
+    if (is_64bit) win4wine_quote_run_key( HKEY_LOCAL_MACHINE, run, KEY_WOW64_32KEY );
+    win4wine_quote_run_key( HKEY_CURRENT_USER, run, 0 );
+    win4wine_quote_run_key( HKEY_CURRENT_USER, run_once, 0 );
+}
+
 /* Process items in the StartUp group of the user's Programs under the Start Menu. Some installers put
  * shell links here to restart themselves after boot. */
 static BOOL ProcessStartupItems(void)
@@ -1979,6 +2070,7 @@ int __cdecl main( int argc, char *argv[] )
         ProcessRunKeys( HKEY_CURRENT_USER, L"Run", FALSE, FALSE );
         ProcessStartupItems();
     }
+    if (init && win4wine_external_shell()) win4wine_quote_run_keys();
 
     WINE_TRACE("Operation done\n");
 
