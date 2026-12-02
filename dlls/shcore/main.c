@@ -2425,16 +2425,19 @@ LONG WINAPI SHQueryInfoKeyW(HKEY hkey, DWORD *subkeys, DWORD *subkey_max, DWORD 
  */
 BOOL WINAPI IsOS(DWORD feature)
 {
-    DWORD platform, majorv, minorv;
-    OSVERSIONINFOA osvi;
+    DWORD platform, majorv, minorv, suite;
+    OSVERSIONINFOEXA osvi;
+    BOOL server;
 
-    osvi.dwOSVersionInfoSize = sizeof(OSVERSIONINFOA);
-    if (!GetVersionExA(&osvi))
+    osvi.dwOSVersionInfoSize = sizeof(osvi);
+    if (!GetVersionExA((OSVERSIONINFOA *)&osvi))
         return FALSE;
 
     majorv = osvi.dwMajorVersion;
     minorv = osvi.dwMinorVersion;
     platform = osvi.dwPlatformId;
+    suite = osvi.wSuiteMask;
+    server = platform == VER_PLATFORM_WIN32_NT && osvi.wProductType != VER_NT_WORKSTATION;
 
 #define ISOS_RETURN(x) \
     TRACE("(%#lx) ret %d\n",feature,(x)); \
@@ -2483,15 +2486,15 @@ BOOL WINAPI IsOS(DWORD feature)
     case OS_XPORGREATER:
         ISOS_RETURN(platform == VER_PLATFORM_WIN32_NT && majorv >= 5 && minorv >= 1);
     case OS_HOME:
-        ISOS_RETURN(platform == VER_PLATFORM_WIN32_NT && majorv >= 5 && minorv >= 1);
+        ISOS_RETURN(platform == VER_PLATFORM_WIN32_NT && !server && (suite & VER_SUITE_PERSONAL));
     case OS_PROFESSIONAL:
-        ISOS_RETURN(platform == VER_PLATFORM_WIN32_NT);
+        ISOS_RETURN(platform == VER_PLATFORM_WIN32_NT && !server && !(suite & VER_SUITE_PERSONAL));
     case OS_DATACENTER:
-        ISOS_RETURN(platform == VER_PLATFORM_WIN32_NT);
+        ISOS_RETURN(server && (suite & VER_SUITE_DATACENTER));
     case OS_ADVSERVER:
-        ISOS_RETURN(platform == VER_PLATFORM_WIN32_NT && majorv >= 5);
+        ISOS_RETURN(server && (suite & VER_SUITE_ENTERPRISE) && !(suite & VER_SUITE_DATACENTER));
     case OS_SERVER:
-        ISOS_RETURN(platform == VER_PLATFORM_WIN32_NT);
+        ISOS_RETURN(server && !(suite & (VER_SUITE_ENTERPRISE | VER_SUITE_DATACENTER)));
     case OS_TERMINALSERVER:
         ISOS_RETURN(platform == VER_PLATFORM_WIN32_NT);
     case OS_PERSONALTERMINALSERVER:
@@ -2506,7 +2509,7 @@ BOOL WINAPI IsOS(DWORD feature)
         FIXME("(OS_DOMAINMEMBER) What should we return here?\n");
         return TRUE;
     case OS_ANYSERVER:
-        ISOS_RETURN(platform == VER_PLATFORM_WIN32_NT);
+        ISOS_RETURN(server);
     case OS_WOW6432:
         {
             BOOL is_wow64;
@@ -2514,9 +2517,9 @@ BOOL WINAPI IsOS(DWORD feature)
             return is_wow64;
         }
     case OS_WEBSERVER:
-        ISOS_RETURN(platform == VER_PLATFORM_WIN32_NT);
+        ISOS_RETURN(server && (suite & VER_SUITE_BLADE));
     case OS_SMALLBUSINESSSERVER:
-        ISOS_RETURN(platform == VER_PLATFORM_WIN32_NT);
+        ISOS_RETURN(server && (suite & VER_SUITE_SMALLBUSINESS));
     case OS_TABLETPC:
         ISOS_RETURN(GetSystemMetrics(SM_TABLETPC));
     case OS_SERVERADMINUI:
