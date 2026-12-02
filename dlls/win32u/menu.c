@@ -4915,6 +4915,13 @@ static BOOL track_menu( HMENU hmenu, UINT flags, int x, int y, HWND hwnd, const 
     return executed_menu_id;
 }
 
+/* the object of EVENT_SYSTEM_MENUSTART and EVENT_SYSTEM_MENUEND */
+static LONG get_tracking_object( const struct menu *menu, BOOL is_popup )
+{
+    if (is_popup) return OBJID_WINDOW;
+    return menu && (menu->wFlags & MF_SYSMENU) ? OBJID_SYSMENU : OBJID_MENU;
+}
+
 static BOOL init_tracking( HWND hwnd, HMENU handle, BOOL is_popup, UINT flags )
 {
     struct menu *menu;
@@ -4938,6 +4945,8 @@ static BOOL init_tracking( HWND hwnd, HMENU handle, BOOL is_popup, UINT flags )
 
     exit_menu = FALSE;
 
+    NtUserNotifyWinEvent( EVENT_SYSTEM_MENUSTART, hwnd, get_tracking_object( menu, is_popup ), CHILDID_SELF );
+
     /* Send WM_ENTERMENULOOP and WM_INITMENU message only if TPM_NONOTIFY flag is not specified */
     if (!(flags & TPM_NONOTIFY))
        send_message( hwnd, WM_ENTERMENULOOP, is_popup, 0 );
@@ -4959,6 +4968,8 @@ static BOOL exit_tracking( HWND hwnd, BOOL is_popup )
     TRACE( "hwnd=%p\n", hwnd );
 
     send_message( hwnd, WM_EXITMENULOOP, is_popup, 0 );
+    NtUserNotifyWinEvent( EVENT_SYSTEM_MENUEND, hwnd, get_tracking_object( unsafe_menu_ptr( top_popup_hmenu ), is_popup ),
+                          CHILDID_SELF );
     NtUserShowCaret( 0 );
     top_popup = 0;
     top_popup_hmenu = NULL;
