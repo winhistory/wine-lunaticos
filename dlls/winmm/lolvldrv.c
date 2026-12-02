@@ -90,6 +90,7 @@ DWORD  MMDRV_Message(LPWINE_MLD mld, UINT wMsg, DWORD_PTR dwParam1,
     DWORD			ret;
     WINE_MM_DRIVER_PART*	part;
     WINE_LLTYPE*		llType = &llTypes[mld->type];
+    UINT			dev;
 
     TRACE("(%s %d %u 0x%08Ix 0x%08Ix 0x%08Ix)\n",
 	  llTypes[mld->type].typestr, mld->uDeviceID, wMsg,
@@ -113,9 +114,13 @@ DWORD  MMDRV_Message(LPWINE_MLD mld, UINT wMsg, DWORD_PTR dwParam1,
 
     assert(part->fnMessage32);
 
+    /* A driver numbers its own devices from 0, whatever drivers come before it. */
+    dev = mld->uDeviceID;
+    if ((UINT16)dev != (UINT16)-1) dev -= part->nIDMin;
+
     TRACE("Calling message(dev=%d msg=%u usr=0x%08Ix p1=0x%08Ix p2=0x%08Ix)\n",
-          mld->uDeviceID, wMsg, mld->dwDriverInstance, dwParam1, dwParam2);
-    ret = part->fnMessage32(mld->uDeviceID, wMsg, mld->dwDriverInstance, dwParam1, dwParam2);
+          dev, wMsg, mld->dwDriverInstance, dwParam1, dwParam2);
+    ret = part->fnMessage32(dev, wMsg, mld->dwDriverInstance, dwParam1, dwParam2);
     TRACE("=> %s\n", WINMM_ErrorToString(ret));
 
     return ret;
@@ -481,7 +486,33 @@ static	BOOL	MMDRV_Install(LPCSTR drvRegName, LPCSTR drvFileName, BOOL bIsMapper)
  */
 static void MMDRV_Init(void)
 {
+    HKEY hKey;
+
     MMDRV_Install("mmdevapi", "mmdevapi.dll", FALSE);
+
+    /* MIDI drivers installed like on Windows, as "midi" and "midi1" to "midi9"
+     * values of Drivers32 (software synthesizers and the like). Two places
+     * are kept for the mappers. */
+    if (!RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\Microsoft\\Windows NT\\CurrentVersion\\Drivers32",
+                       0, KEY_QUERY_VALUE, &hKey))
+    {
+        char name[8], file[MAX_PATH];
+        DWORD size, type;
+        int i;
+
+        for (i = 0; i < 10 && MMDrvsHi + 2 < ARRAY_SIZE(MMDrvs); i++)
+        {
+            if (i) sprintf(name, "midi%d", i);
+            else strcpy(name, "midi");
+            size = sizeof(file);
+            if (RegQueryValueExA(hKey, name, NULL, &type, (BYTE *)file, &size) || type != REG_SZ || !file[0])
+                continue;
+            file[sizeof(file) - 1] = 0;
+            MMDRV_Install(name, file, FALSE);
+        }
+        RegCloseKey(hKey);
+    }
+
     MMDRV_Install("wavemapper", "msacm32.drv", TRUE);
     MMDRV_Install("midimapper", "midimap.dll", TRUE);
 }
