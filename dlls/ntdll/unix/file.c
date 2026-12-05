@@ -3390,6 +3390,9 @@ static NTSTATUS lookup_unix_name( int root_fd, OBJECT_ATTRIBUTES *attr, UNICODE_
             if (!*ptr) return STATUS_OBJECT_NAME_INVALID;
             if (is_unix) continue;
             if (*ptr < 32 || wcschr( invalid_charsW, *ptr )) return STATUS_OBJECT_NAME_INVALID;
+            /* In the XP session a name with a stream ("Thumbs.db:encryptable") is refused, as on a file
+             * system without streams (FAT), instead of becoming a Linux file of that name. */
+            if (*ptr == ':' && win4wine_shell() == WIN4WINE_SHELL_XP) return STATUS_OBJECT_NAME_INVALID;
         }
     }
 
