@@ -25,6 +25,7 @@
 #include "wine/debug.h"
 #include "explorer_private.h"
 #include "resource.h"
+#include "wine/win4wine.h"
 
 #include <initguid.h>
 #include <windows.h>
@@ -911,6 +912,34 @@ static void parse_command_line(LPWSTR commandline,parameters_struct *parameters)
     }
 }
 
+/* With the external shell opt-in, WIN4WINE_FOLDER_SHELL names the external
+ * shell's own explorer: folder windows that programs open by running
+ * explorer.exe go to it, while this explorer stays the desktop manager. */
+static BOOL forward_to_folder_shell( const WCHAR *cmdline )
+{
+    STARTUPINFOW si = { .cb = sizeof(si) };
+    PROCESS_INFORMATION pi;
+    WCHAR shell[MAX_PATH], *line;
+    DWORD len, size;
+    BOOL ret;
+
+    if (!win4wine_external_shell()) return FALSE;
+    len = GetEnvironmentVariableW( L"WIN4WINE_FOLDER_SHELL", shell, ARRAY_SIZE(shell) );
+    if (!len || len >= ARRAY_SIZE(shell)) return FALSE;
+    size = len + wcslen( cmdline ) + 4;
+    if (!(line = malloc( size * sizeof(WCHAR) ))) return FALSE;
+    swprintf( line, size, L"\"%s\" %s", shell, cmdline );
+    ret = CreateProcessW( shell, line, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi );
+    if (ret)
+    {
+        CloseHandle( pi.hThread );
+        CloseHandle( pi.hProcess );
+    }
+    else WARN( "could not start %s: %lu\n", debugstr_w(shell), GetLastError() );
+    free( line );
+    return ret;
+}
+
 int WINAPI wWinMain(HINSTANCE hinstance,
                     HINSTANCE previnstance,
                     LPWSTR cmdline,
@@ -924,6 +953,7 @@ int WINAPI wWinMain(HINSTANCE hinstance,
     memset(&parameters,0,sizeof(parameters));
     explorer_hInstance = hinstance;
     parse_command_line(cmdline,&parameters);
+    if (forward_to_folder_shell( cmdline )) return 0;
     hres = OleInitialize(NULL);
     if(FAILED(hres))
     {
