@@ -42,6 +42,15 @@ BEGIN
     PUSHBUTTON "Cancel", IDCANCEL, 199, 27, 40, 14, WS_VISIBLE
 END
 
+DEVICE_SETTINGS_DIALOG DIALOG 0, 0, 252, 216
+STYLE WS_CHILD | WS_DISABLED | WS_CAPTION
+CAPTION "Device Settings"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT "This printer's settings are kept by CUPS. To change them, open Print Settings (Linux) from the Start menu.",
+          -1, 7, 7, 238, 24
+END
+
 LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
 
 /* @makedep: generic.ppd */

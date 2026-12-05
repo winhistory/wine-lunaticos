@@ -46,6 +46,8 @@
 #include "wine/rbtree.h"
 #include <wine/unixlib.h>
 
+#include "commctrl.h"
+#include "prsht.h"
 #include "ddk/compstui.h"
 #include "ddk/winsplp.h"
 #include "wspool.h"
@@ -1933,6 +1935,66 @@ LONG WINAPI DocumentPropertiesW(HWND hWnd, HANDLE hPrinter,
     }
 
     release_config_module(dp.config);
+    return ret;
+}
+
+static INT_PTR CALLBACK device_settings_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
+{
+    return FALSE;
+}
+
+/*****************************************************************************
+ *          DevicePropertySheets (WINSPOOL.@)
+ *
+ * Adds the pages for a printer's own settings to its properties.  The caller
+ * takes a function that adds none for a printer without a driver.  CUPS keeps
+ * these settings, so the one page only says where to change them.
+ */
+LONG WINAPI DevicePropertySheets( PROPSHEETUI_INFO *info, LPARAM lparam )
+{
+    PROPSHEETPAGEW page = { sizeof(page) };
+
+    TRACE( "(%p, %Ix)\n", info, lparam );
+
+    if (!info) return -1;
+    if (info->Reason != PROPSHEETUI_REASON_INIT) return 1;
+
+    page.hInstance = WINSPOOL_hInstance;
+    page.pszTemplate = MAKEINTRESOURCEW( DEVICE_SETTINGS_DIALOG );
+    page.pfnDlgProc = device_settings_proc;
+    if (info->pfnComPropSheet( info->hComPropSheet, CPSFUNC_ADD_PROPSHEETPAGEW, (LPARAM)&page, 0 ) <= 0)
+        return -1;
+    return 1;
+}
+
+/*****************************************************************************
+ *          DocumentPropertySheets (WINSPOOL.@)
+ *
+ * The pages for a document's settings are the driver's.
+ */
+LONG WINAPI DocumentPropertySheets( PROPSHEETUI_INFO *info, LPARAM lparam )
+{
+    DOCUMENTPROPERTYHEADERW *dph = (DOCUMENTPROPERTYHEADERW *)(info ? info->lParamInit : lparam);
+    config_module_t *config;
+    HMODULE pinned;
+    LONG ret;
+
+    TRACE( "(%p, %Ix)\n", info, lparam );
+
+    if (!dph || dph->cbSize < sizeof(*dph) || !dph->pszPrinterName) return -1;
+    if (!(config = get_config_module( dph->pszPrinterName, TRUE )))
+    {
+        WARN( "Could not load config module for %s\n", debugstr_w(dph->pszPrinterName) );
+        return -1;
+    }
+
+    /* The driver's pages stay open after this returns. */
+    if (info && info->Reason == PROPSHEETUI_REASON_INIT)
+        GetModuleHandleExW( GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                            (const WCHAR *)config->pDrvDocumentPropertySheets, &pinned );
+
+    ret = config->pDrvDocumentPropertySheets( info, lparam );
+    release_config_module( config );
     return ret;
 }
 

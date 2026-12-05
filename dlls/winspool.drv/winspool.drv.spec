@@ -95,9 +95,11 @@
 @ stdcall DeviceCapabilitiesA(str str long ptr ptr)
 @ stdcall DeviceCapabilitiesW(wstr wstr long ptr ptr)
 @ stub DeviceMode
+@ stdcall DevicePropertySheets(ptr long)
 @ stub DocumentEvent
 @ stdcall DocumentPropertiesA(long long str ptr ptr long)
 @ stdcall DocumentPropertiesW(long long wstr ptr ptr long)
+@ stdcall DocumentPropertySheets(ptr long)
 @ stub EXTDEVICEMODE
 @ stdcall EndDocPrinter(long)
 @ stdcall EndPagePrinter(long)

@@ -37,6 +37,8 @@ extern void WINSPOOL_LoadSystemPrinters(void);
 #define FILENAME_DIALOG  100
 #define EDITBOX 201
 
+#define DEVICE_SETTINGS_DIALOG 101
+
 struct printer_info
 {
     WCHAR *name;
