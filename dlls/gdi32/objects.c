@@ -612,6 +612,19 @@ HBITMAP WINAPI CreateBitmap( INT width, INT height, UINT planes,
     return NtGdiCreateBitmap( width, height, planes, bpp, bits );
 }
 
+/***********************************************************************
+ *           CreateBitmapFromDxSurface    (GDI32.@)
+ *
+ * A bitmap over a DirectX shared surface; Wine has none to give, so the
+ * caller (Windows 7's explorerframe) goes on without one.
+ */
+HBITMAP WINAPI CreateBitmapFromDxSurface( HDC hdc, UINT width, UINT height, DWORD format, HANDLE surface )
+{
+    FIXME( "%p %u %u %#lx %p: no DirectX surfaces\n", hdc, width, height, format, surface );
+    SetLastError( ERROR_NOT_SUPPORTED );
+    return 0;
+}
+
 /******************************************************************************
  *           CreateCompatibleBitmap    (GDI32.@)
  *

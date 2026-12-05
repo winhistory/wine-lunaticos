@@ -246,6 +246,28 @@ void WINAPI WinSqmIncrementDWORD(DWORD unk1, DWORD unk2, DWORD unk3)
     FIXME("(%ld, %ld, %ld): stub\n", unk1, unk2, unk3);
 }
 
+/* Windows 7's shell reports usage data; the data is dropped. */
+void WINAPI WinSqmAddToStream(HANDLE session, DWORD datapoint, DWORD count, void *values)
+{
+    TRACE("(%p, %lu, %lu, %p)\n", session, datapoint, count, values);
+}
+
+BOOL WINAPI WinSqmEventEnabled(DWORD event, void *unknown)
+{
+    TRACE("(%lu, %p)\n", event, unknown);
+    return FALSE;
+}
+
+void WINAPI WinSqmSetString(HANDLE session, DWORD datapoint, const WCHAR *value)
+{
+    TRACE("(%p, %lu, %s)\n", session, datapoint, debugstr_w(value));
+}
+
+void WINAPI ShipAssert(DWORD unk1, DWORD unk2)
+{
+    FIXME("(0x%lx, 0x%lx)\n", unk1, unk2);
+}
+
 /*********************************************************************
  *                  WinSqmIsOptedIn   (NTDLL.@)
  */

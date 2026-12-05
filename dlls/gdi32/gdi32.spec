@@ -51,7 +51,7 @@
 @ stdcall CopyMetaFileA(long str)
 @ stdcall CopyMetaFileW(long wstr)
 @ stdcall CreateBitmap(long long long long ptr)
-# @ stub CreateBitmapFromDxSurface
+@ stdcall CreateBitmapFromDxSurface(long long long long ptr)
 # @ stub CreateBitmapFromDxSurface2
 @ stdcall CreateBitmapIndirect(ptr)
 @ stdcall CreateBrushIndirect(ptr)

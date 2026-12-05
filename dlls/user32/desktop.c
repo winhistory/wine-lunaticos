@@ -127,17 +127,20 @@ LRESULT WINAPI DesktopWndProcW( HWND hwnd, UINT message, WPARAM wParam, LPARAM l
 }
 
 /***********************************************************************
- *           PaintDesktop   (USER32.@)
+ *           paint_desktop_area
  *
+ * Paint the desktop's pattern and wallpaper fitted to AREA (in HDC's
+ * coordinates): the desktop, or one monitor of it (PaintMonitor).
  */
-BOOL WINAPI PaintDesktop(HDC hdc)
+BOOL paint_desktop_area( HDC hdc, const RECT *area )
 {
     HWND hwnd = GetDesktopWindow();
 
     /* check for an owning thread; otherwise don't paint anything (non-desktop mode) */
     if (GetWindowThreadProcessId( hwnd, NULL ))
     {
-        RECT rect;
+        RECT rect = *area;
+        int width = rect.right - rect.left, height = rect.bottom - rect.top;
 
         /* The XP shell paints its desktop in its own process, where the
          * desktop thread's wallpaper bitmap is not loaded. */
@@ -149,13 +152,11 @@ BOOL WINAPI PaintDesktop(HDC hdc)
                 init_wallpaper( wallpaper );
         }
 
-        GetClientRect( hwnd, &rect );
-
         /* Paint desktop pattern (only if wall paper does not cover everything) */
 
         if (!hbitmapWallPaper || scaled_wallpaper == 6 ||
             (!fTileWallPaper && !scaled_wallpaper &&
-             ((bitmapSize.cx < rect.right) || (bitmapSize.cy < rect.bottom))))
+             ((bitmapSize.cx < width) || (bitmapSize.cy < height))))
         {
             HBRUSH brush = hbrushPattern;
             /* The desktop window's class brush is its own process's: the XP shell
@@ -180,55 +181,68 @@ BOOL WINAPI PaintDesktop(HDC hdc)
             if (scaled_wallpaper)
             {
                 int mode = SetStretchBltMode( hdc, HALFTONE );
-                int dst_x = 0, dst_y = 0, dst_cx = rect.right, dst_cy = rect.bottom;
+                int dst_x = 0, dst_y = 0, dst_cx = width, dst_cy = height;
                 int src_x = 0, src_y = 0, src_cx = bitmapSize.cx, src_cy = bitmapSize.cy;
                 POINT origin;
-                if (scaled_wallpaper != 2 && rect.right && rect.bottom)
+                if (scaled_wallpaper != 2 && width && height)
                 {
                     /* Scale by the width when the desktop is relatively wider,
                      * for fill, or narrower, for fit (as ReactOS does). */
-                    BOOL wider = (LONGLONG)rect.right * bitmapSize.cy > (LONGLONG)rect.bottom * bitmapSize.cx;
+                    BOOL wider = (LONGLONG)width * bitmapSize.cy > (LONGLONG)height * bitmapSize.cx;
                     BOOL by_width = (scaled_wallpaper == 10) == wider;
-                    int num = by_width ? rect.right : rect.bottom, den = by_width ? bitmapSize.cx : bitmapSize.cy;
-                    int width = MulDiv( bitmapSize.cx, num, den ), height = MulDiv( bitmapSize.cy, num, den );
+                    int num = by_width ? width : height, den = by_width ? bitmapSize.cx : bitmapSize.cy;
+                    int scaled_cx = MulDiv( bitmapSize.cx, num, den ), scaled_cy = MulDiv( bitmapSize.cy, num, den );
                     if (scaled_wallpaper == 6)
                     {
-                        dst_x = (rect.right - width) / 2;
-                        dst_y = (rect.bottom - height) / 2;
-                        dst_cx = width;
-                        dst_cy = height;
+                        dst_x = (width - scaled_cx) / 2;
+                        dst_y = (height - scaled_cy) / 2;
+                        dst_cx = scaled_cx;
+                        dst_cy = scaled_cy;
                     }
                     else
                     {
-                        src_x = (width - rect.right) * bitmapSize.cx / (2 * width);
-                        src_y = (height - rect.bottom) * bitmapSize.cy / (2 * height);
-                        src_cx = rect.right * bitmapSize.cx / width;
-                        src_cy = rect.bottom * bitmapSize.cy / height;
+                        src_x = (scaled_cx - width) * bitmapSize.cx / (2 * scaled_cx);
+                        src_y = (scaled_cy - height) * bitmapSize.cy / (2 * scaled_cy);
+                        src_cx = width * bitmapSize.cx / scaled_cx;
+                        src_cy = height * bitmapSize.cy / scaled_cy;
                     }
                 }
                 SetBrushOrgEx( hdc, 0, 0, &origin );
-                StretchBlt( hdc, dst_x, dst_y, dst_cx, dst_cy, hMemDC, src_x, src_y, src_cx, src_cy, SRCCOPY );
+                StretchBlt( hdc, rect.left + dst_x, rect.top + dst_y, dst_cx, dst_cy,
+                            hMemDC, src_x, src_y, src_cx, src_cy, SRCCOPY );
                 SetBrushOrgEx( hdc, origin.x, origin.y, NULL );
                 SetStretchBltMode( hdc, mode );
             }
             else if (fTileWallPaper)
             {
-                for (y = 0; y < rect.bottom; y += bitmapSize.cy)
-                    for (x = 0; x < rect.right; x += bitmapSize.cx)
-                        BitBlt( hdc, x, y, bitmapSize.cx, bitmapSize.cy, hMemDC, 0, 0, SRCCOPY );
+                for (y = 0; y < height; y += bitmapSize.cy)
+                    for (x = 0; x < width; x += bitmapSize.cx)
+                        BitBlt( hdc, rect.left + x, rect.top + y, bitmapSize.cx, bitmapSize.cy, hMemDC, 0, 0, SRCCOPY );
             }
             else
             {
-                x = (rect.left + rect.right - bitmapSize.cx) / 2;
-                y = (rect.top + rect.bottom - bitmapSize.cy) / 2;
+                x = (width - bitmapSize.cx) / 2;
+                y = (height - bitmapSize.cy) / 2;
                 if (x < 0) x = 0;
                 if (y < 0) y = 0;
-                BitBlt( hdc, x, y, bitmapSize.cx, bitmapSize.cy, hMemDC, 0, 0, SRCCOPY );
+                BitBlt( hdc, rect.left + x, rect.top + y, bitmapSize.cx, bitmapSize.cy, hMemDC, 0, 0, SRCCOPY );
             }
             DeleteDC( hMemDC );
         }
     }
     return TRUE;
+}
+
+/***********************************************************************
+ *           PaintDesktop   (USER32.@)
+ *
+ */
+BOOL WINAPI PaintDesktop(HDC hdc)
+{
+    RECT rect;
+
+    GetClientRect( GetDesktopWindow(), &rect );
+    return paint_desktop_area( hdc, &rect );
 }
 
 /***********************************************************************

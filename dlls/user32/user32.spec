@@ -244,7 +244,7 @@
 # @ stub BuildReasonArray
 @ stdcall CalcChildScroll(long long)
 @ stdcall CalcMenuBar(long long long long ptr) CalcMenuBar
-# @ stub CalculatePopupWindowPosition
+@ stdcall CalculatePopupWindowPosition(ptr ptr long ptr ptr)
 @ stdcall CallMsgFilter(ptr long) NtUserCallMsgFilter
 @ stdcall CallMsgFilterA(ptr long) NtUserCallMsgFilter
 @ stdcall CallMsgFilterW(ptr long) NtUserCallMsgFilter
@@ -726,12 +726,12 @@
 @ stdcall GetWindowTextW(long ptr long)
 @ stdcall GetWindowThreadProcessId(long ptr)
 @ stdcall GetWindowWord(long long)
-# @ stub GhostWindowFromHungWindow
+@ stdcall GhostWindowFromHungWindow(long)
 @ stdcall GrayStringA(long long ptr long long long long long long)
 @ stdcall GrayStringW(long long ptr long long long long long long)
 @ stdcall HideCaret(long) NtUserHideCaret
 @ stdcall HiliteMenuItem(long long long long) NtUserHiliteMenuItem
-# @ stub HungWindowFromGhostWindow
+@ stdcall HungWindowFromGhostWindow(long)
 # @ stub IMPGetIMEA
 # @ stub IMPGetIMEW
 # @ stub IMPQueryIMEA
@@ -793,7 +793,7 @@
 # @ stub IsOneCoreTransformMode
 @ stdcall IsProcessDPIAware()
 @ stdcall IsRectEmpty(ptr)
-# @ stub IsSETEnabled
+@ stdcall IsSETEnabled()
 # @ stub IsServerSideWindow
 # @ stub IsThreadDesktopComposited
 # @ stub IsThreadTSFEventAware
@@ -898,7 +898,8 @@
 @ stdcall PackTouchHitTestingProximityEvaluation(ptr ptr)
 @ stdcall PaintDesktop(long)
 # @ stub PaintMenuBar
-# @ stub PaintMonitor
+@ stdcall -arch=win64 PaintMonitor(ptr ptr ptr)
+@ stub -arch=win32 PaintMonitor
 @ stdcall PeekMessageA(ptr long long long long)
 @ stdcall PeekMessageW(ptr long long long long)
 @ stdcall PhysicalToLogicalPoint(long ptr)

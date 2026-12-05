@@ -89,3 +89,11 @@ BOOLEAN WINAPI WinStationEnumerateW( HANDLE server, PSESSIONIDW *sessionids, ULO
     SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
     return FALSE;
 }
+
+/* Windows 7's shell asks whether the session may be used remotely: it is local. */
+BOOLEAN WINAPI WinStationIsSessionRemoteable( HANDLE server, ULONG logon_id, BOOLEAN *remoteable )
+{
+    TRACE( "%p %lu %p\n", server, logon_id, remoteable );
+    if (remoteable) *remoteable = FALSE;
+    return TRUE;
+}

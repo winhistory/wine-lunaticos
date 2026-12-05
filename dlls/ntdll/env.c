@@ -730,3 +730,21 @@ void init_user_process_params(void)
     set_wow64_environment( &new_params->Environment );
     new_params->EnvironmentSize = RtlSizeHeap( GetProcessHeap(), 0, new_params->Environment );
 }
+
+/******************************************************************************
+ *              RtlSetEnvironmentVar  [NTDLL.@]
+ *
+ * Windows 7's form with counted strings (lengths in characters); a null value deletes.
+ */
+NTSTATUS WINAPI RtlSetEnvironmentVar( WCHAR **env, const WCHAR *name, SIZE_T name_len,
+                                      const WCHAR *value, SIZE_T value_len )
+{
+    UNICODE_STRING name_str, value_str;
+
+    name_str.Buffer = (WCHAR *)name;
+    name_str.Length = name_str.MaximumLength = name_len * sizeof(WCHAR);
+    if (!value) return RtlSetEnvironmentVariable( env, &name_str, NULL );
+    value_str.Buffer = (WCHAR *)value;
+    value_str.Length = value_str.MaximumLength = value_len * sizeof(WCHAR);
+    return RtlSetEnvironmentVariable( env, &name_str, &value_str );
+}

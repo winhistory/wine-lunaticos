@@ -4144,3 +4144,64 @@ BOOL WINAPI SHRegGetBoolUSValueW(const WCHAR *subkey, const WCHAR *value, BOOL i
 
     return ret;
 }
+
+/******************************************************************************
+ * LoadStringByReference (kernelbase.@)
+ *
+ * Load the string that "@[path\\]dll,-id" names; any other text is the string itself.
+ */
+BOOL WINAPI LoadStringByReference( DWORD flags, const WCHAR *language, const WCHAR *source, WCHAR *buffer,
+                                   ULONG size, const WCHAR *directory, ULONG *needed )
+{
+    WCHAR *expanded, *comma, path[MAX_PATH];
+    DWORD len;
+    LONG result;
+    INT req = 0;
+
+    TRACE( "%#lx %s %s %p %lu %s %p\n", flags, debugstr_w(language), debugstr_w(source), buffer, size,
+           debugstr_w(directory), needed );
+    if (!source || (!buffer && size))
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    if (*source != '@')
+    {
+        len = lstrlenW( source ) + 1;
+        if (needed) *needed = len;
+        if (!buffer || size < len)
+        {
+            SetLastError( ERROR_MORE_DATA );
+            return FALSE;
+        }
+        memcpy( buffer, source, len * sizeof(WCHAR) );
+        return TRUE;
+    }
+    len = ExpandEnvironmentStringsW( source + 1, NULL, 0 );
+    if (!(expanded = HeapAlloc( GetProcessHeap(), 0, len * sizeof(WCHAR) ))) return FALSE;
+    ExpandEnvironmentStringsW( source + 1, expanded, len );
+    if (!(comma = wcsrchr( expanded, ',' )) || comma[1] != '-')
+    {
+        HeapFree( GetProcessHeap(), 0, expanded );
+        SetLastError( ERROR_INVALID_DATA );
+        return FALSE;
+    }
+    *comma = 0;
+    if (wcschr( expanded, '\\' )) lstrcpynW( path, expanded, MAX_PATH );
+    else if (directory) swprintf( path, MAX_PATH, L"%s\\%s", directory, expanded );
+    else
+    {
+        GetSystemDirectoryW( path, MAX_PATH );
+        lstrcatW( path, L"\\" );
+        lstrcatW( path, expanded );
+    }
+    result = load_mui_string( path, wcstol( comma + 2, NULL, 10 ), buffer, size, &req, 0 );
+    HeapFree( GetProcessHeap(), 0, expanded );
+    if (needed) *needed = req;
+    if (result)
+    {
+        SetLastError( result );
+        return FALSE;
+    }
+    return TRUE;
+}

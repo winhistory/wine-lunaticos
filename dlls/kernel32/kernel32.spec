@@ -215,8 +215,8 @@
 @ stdcall CancelTimerQueueTimer(ptr ptr)
 @ stdcall -import CancelWaitableTimer(long)
 @ stdcall -import ChangeTimerQueueTimer(ptr ptr long long)
-# @ stub CheckElevation
-# @ stub CheckElevationEnabled
+@ stdcall CheckElevation(wstr ptr ptr ptr ptr)
+@ stdcall CheckElevationEnabled(ptr)
 # @ stub CheckForReadOnlyResource
 @ stdcall CheckNameLegalDOS8Dot3A(str ptr long ptr ptr)
 @ stdcall CheckNameLegalDOS8Dot3W(wstr ptr long ptr ptr)
@@ -668,7 +668,7 @@
 @ stdcall GetDllDirectoryW(long ptr)
 @ stdcall -import GetDriveTypeA(str)
 @ stdcall -import GetDriveTypeW(wstr)
-# @ stub GetDurationFormat
+@ stdcall GetDurationFormat(long long ptr int64 wstr ptr long)
 # @ stub GetDurationFormatEx
 @ stdcall -import GetDynamicTimeZoneInformation(ptr)
 @ stdcall -import GetDynamicTimeZoneInformationEffectiveYears(ptr ptr ptr)
@@ -1653,7 +1653,8 @@
 # @ stub WerpInitiateRemoteRecovery
 # @ stub WerpNotifyLoadStringResource
 # @ stub WerpNotifyLoadStringResourceEx
-# @ stub WerpNotifyUseStringResource
+@ stdcall -arch=win64 WerpNotifyUseStringResource()
+@ stub -arch=win32 WerpNotifyUseStringResource
 # @ stub WerpStringLookup
 @ stdcall -import WideCharToMultiByte(long long wstr long ptr long ptr ptr)
 @ stdcall WinExec(str long)
