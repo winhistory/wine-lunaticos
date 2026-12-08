@@ -1338,7 +1338,10 @@ static inline ULONG get_file_attributes( const struct stat *st )
  * or a system folder. */
 static BOOL keep_directory_readonly( const struct stat *st )
 {
-    return S_ISDIR( st->st_mode ) && win4wine_shell() == WIN4WINE_SHELL_WIN7;
+    /* XP's shell too: it makes a Briefcase's folder read-only, and reads the
+     * Briefcase's class from its desktop.ini only then. */
+    return S_ISDIR( st->st_mode ) &&
+           (win4wine_shell() == WIN4WINE_SHELL_WIN7 || win4wine_shell() == WIN4WINE_SHELL_XP);
 }
 
 
