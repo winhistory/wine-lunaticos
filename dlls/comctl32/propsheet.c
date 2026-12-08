@@ -1692,7 +1692,10 @@ static BOOL PROPSHEET_ShowPage(HWND hwndDlg, int index, PropSheetInfo * psInfo)
      PROPSHEET_CreatePage(hwndDlg, index, psInfo, psInfo->proppage[index].hpage);
   }
 
-  if (psInfo->ppshheader.dwFlags & INTRNL_ANY_WIZARD)
+  /* A wizard page without a title keeps the wizard's title (XP's Add
+   * Network Place Wizard titles only its first page). */
+  if ((psInfo->ppshheader.dwFlags & INTRNL_ANY_WIZARD) &&
+      psInfo->proppage[index].pszText && *psInfo->proppage[index].pszText)
   {
      PROPSHEET_SetTitleW(hwndDlg, psInfo->ppshheader.dwFlags,
                          psInfo->proppage[index].pszText);
@@ -2303,7 +2306,9 @@ static void PROPSHEET_SetTitleW(HWND hwndDlg, DWORD dwStyle, LPCWSTR lpszText)
       return;
     lpszText = szTitle;
   }
-  if (dwStyle & PSH_PROPTITLE)
+  /* A wizard's title is the page's or the caption itself: PSH_PROPTITLE
+   * would format it into the wizard template's caption ("Wizard"). */
+  if ((dwStyle & PSH_PROPTITLE) && !(dwStyle & INTRNL_ANY_WIZARD))
   {
     WCHAR* dest;
     int lentitle = lstrlenW(lpszText);
