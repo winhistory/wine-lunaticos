@@ -488,6 +488,43 @@ static HRESULT get_zone_from_domains(IUri *uri, DWORD *zone)
     return hres;
 }
 
+/* A file URL whose host has no dot is a network path on the local network
+ * (\\server\share). With ZoneMap's UNCAsIntranet (HKCU, then HKLM; on unless
+ * set to 0) it is in the Local intranet zone; names with dots and addresses
+ * stay with the protocol's default, as on Windows. */
+static BOOL is_intranet_unc(IUri *uri)
+{
+    static const HKEY roots[] = { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE };
+    DWORD value = 1, size, type;
+    BSTR host;
+    HKEY key;
+    BOOL unc;
+    int i;
+
+    if(FAILED(IUri_GetHost(uri, &host)))
+        return FALSE;
+    unc = *host && !wcschr(host, '.');
+    SysFreeString(host);
+    if(!unc)
+        return FALSE;
+
+    for(i = 0; i < ARRAY_SIZE(roots); i++) {
+        LONG res;
+
+        if(RegOpenKeyExW(roots[i], zone_map_keyW, 0, KEY_QUERY_VALUE, &key))
+            continue;
+        size = sizeof(value);
+        res = RegQueryValueExW(key, L"UNCAsIntranet", NULL, &type, (BYTE*)&value, &size);
+        RegCloseKey(key);
+        if(!res && type == REG_DWORD)
+            break;
+        value = 1;
+    }
+
+    TRACE("UNCAsIntranet %lu\n", value);
+    return value != 0;
+}
+
 static HRESULT map_security_uri_to_zone(IUri *uri, DWORD *zone)
 {
     HRESULT hres;
@@ -546,6 +583,10 @@ static HRESULT map_security_uri_to_zone(IUri *uri, DWORD *zone)
 
     if(*zone == URLZONE_INVALID) {
         hres = get_zone_from_domains(uri, zone);
+        if(hres == S_FALSE && !wcsicmp(scheme, L"file") && is_intranet_unc(uri)) {
+            *zone = URLZONE_INTRANET;
+            hres = S_OK;
+        }
         if(hres == S_FALSE)
             hres = get_zone_from_reg(scheme, zone);
     }
