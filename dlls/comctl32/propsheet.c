@@ -44,7 +44,6 @@
  *     o PSH_USEPAGELANG
  *     o PSH_USEPSTARTPAGE
  *   - Page styles:
- *     o PSP_USEFUSIONCONTEXT
  *     o PSP_USEREFPARENT
  */
 
@@ -496,9 +495,31 @@ static LRESULT HPSP_get_template(HPROPSHEETPAGE hpsp)
     return (LRESULT)hpsp->pspA.pszTemplate;
 }
 
+/* A page with PSP_USEFUSIONCONTEXT is created in its activation context, so that its controls come from the comctl32
+ * its manifest names (XP's shell DLLs pass their manifest's context; the pages they add later are created from their
+ * own code, outside it). */
+static HANDLE HPSP_get_actctx(HPROPSHEETPAGE hpsp)
+{
+    if (hpsp->unicode)
+    {
+        if (hpsp->pspW.dwSize >= PROPSHEETPAGEW_V3_SIZE && hpsp->pspW.dwFlags & PSP_USEFUSIONCONTEXT)
+            return hpsp->pspW.hActCtx;
+    }
+    else if (hpsp->pspA.dwSize >= PROPSHEETPAGEA_V3_SIZE && hpsp->pspA.dwFlags & PSP_USEFUSIONCONTEXT)
+        return hpsp->pspA.hActCtx;
+    return NULL;
+}
+
 static HWND HPSP_create_page(HPROPSHEETPAGE hpsp, DLGTEMPLATE *template, HWND parent)
 {
+    HANDLE actctx = HPSP_get_actctx(hpsp);
+    ULONG_PTR cookie;
+    BOOL activated = FALSE;
     HWND hwnd;
+
+    if (actctx && actctx != INVALID_HANDLE_VALUE)
+        activated = ActivateActCtx(actctx, &cookie);
+    TRACE("page %p, actctx %p, activated %d\n", hpsp, actctx, activated);
 
     if (hpsp->unicode)
     {
@@ -511,6 +532,8 @@ static HWND HPSP_create_page(HPROPSHEETPAGE hpsp, DLGTEMPLATE *template, HWND pa
                 parent, hpsp->pspA.pfnDlgProc, (LPARAM)&hpsp->pspA);
     }
 
+    if (activated)
+        DeactivateActCtx(0, cookie);
     return hwnd;
 }
 
