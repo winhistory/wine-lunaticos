@@ -2267,6 +2267,22 @@ static BOOL PROPSHEET_SetCurSel(HWND hwndDlg,
     InvalidateRect(hwndDlg, &r, TRUE);
   }
 
+  /* An exterior page's watermark is painted on the sheet around the page:
+   * repaint everything above the bottom line, or the next page keeps its
+   * edges beside and below it. */
+  if ( (psInfo->ppshheader.dwFlags & (PSH_WIZARD97_OLD | PSH_WIZARD97_NEW)) &&
+       (psInfo->ppshheader.dwFlags & PSH_WATERMARK) )
+  {
+    HWND hwndLine = GetDlgItem(hwndDlg, IDC_SUNKEN_LINE);
+    RECT r;
+
+    GetClientRect(hwndLine, &r);
+    MapWindowPoints(hwndLine, hwndDlg, (LPPOINT) &r, 2);
+    SetRect(&r, 0, 0, r.right, r.top);
+
+    InvalidateRect(hwndDlg, &r, TRUE);
+  }
+
   /*
    * Display the new page.
    */
