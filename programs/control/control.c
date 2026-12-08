@@ -31,8 +31,44 @@
 
 extern void WINAPI Control_RunDLLW(HWND hWnd, HINSTANCE hInst, LPCWSTR cmd, DWORD nCmdShow);
 
+/* In the XP shell's session an applet runs as the shell runs it from the
+ * desktop and Control Panel: "C:\windows\rundll32.exe
+ * C:\windows\system32\shell32.dll,Control_RunDLL APPLET", which is XP's
+ * 32-bit shell32 with XP's comctl32 beside it (0149), so that "control
+ * desk.cpl" opens XP's Display Properties and not Wine's 64-bit desk.cpl.
+ * XP's control.exe hands its applets to rundll32 too. FALSE when there is no
+ * such rundll32. */
+static BOOL launch_in_shell(LPCWSTR what)
+{
+    static const WCHAR rundll32[] = L"\\rundll32.exe";
+    WCHAR path[MAX_PATH], shell32[MAX_PATH], *cmdline;
+    STARTUPINFOW startup = { sizeof(startup) };
+    PROCESS_INFORMATION process;
+    UINT length;
+    BOOL ok;
+
+    if (win4wine_shell() != WIN4WINE_SHELL_XP) return FALSE;
+    length = GetWindowsDirectoryW(path, ARRAY_SIZE(path));
+    if (!length || length + ARRAY_SIZE(rundll32) > ARRAY_SIZE(path)) return FALSE;
+    lstrcatW(path, rundll32);
+    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) return FALSE;
+    length = GetSystemDirectoryW(shell32, ARRAY_SIZE(shell32));
+    if (!length || length + 12 > ARRAY_SIZE(shell32)) return FALSE;
+    lstrcatW(shell32, L"\\shell32.dll");
+    if (!(cmdline = HeapAlloc(GetProcessHeap(), 0, (lstrlenW(path) + lstrlenW(shell32) + lstrlenW(what) + 32) * sizeof(WCHAR))))
+        return FALSE;
+    wsprintfW(cmdline, L"\"%s\" %s,Control_RunDLL %s", path, shell32, what);
+    ok = CreateProcessW(path, cmdline, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process);
+    HeapFree(GetProcessHeap(), 0, cmdline);
+    if (!ok) return FALSE;
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    return TRUE;
+}
+
 static void launch(LPCWSTR what)
 {
+  if (*what && launch_in_shell(what)) ExitProcess(0);
   Control_RunDLLW(GetDesktopWindow(), 0, what, SW_SHOW);
   ExitProcess(0);
 }
@@ -58,12 +94,29 @@ static void launch_user_accounts(void)
     ExitProcess(0);
 }
 
+/* In the XP and ReactOS shells' sessions, "control" alone and "control
+ * printers" open Control Panel and its Printers folder (Printers and Faxes)
+ * in the shell, as on XP: explorer.exe hands folders to the shell's own
+ * explorer (WIN4WINE_FOLDER_SHELL). */
+static BOOL shell_folders(void)
+{
+    return win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_REACTOS;
+}
+
+static void launch_folder(const WCHAR *folder)
+{
+    ExitProcess((INT_PTR)ShellExecuteW(NULL, NULL, L"explorer.exe", folder, NULL, SW_SHOWNORMAL) > 32 ? 0 : 1);
+}
+
+#define CONTROL_PANEL L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\::{21EC2020-3AEA-1069-A2DD-08002B30309D}"
+
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpszCmdLine, INT nCmdShow)
 {
     InitCommonControls();
 
     /* no parameters - pop up whole "Control Panel" by default */
     if (!*lpszCmdLine) {
+        if (shell_folders()) launch_folder(CONTROL_PANEL);
         launch(lpszCmdLine);
     }
 
@@ -86,7 +139,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpszCmdLine, INT nC
     if (!lstrcmpiW(lpszCmdLine, L"PORTS"))
         launch(L"sysdm.cpl,,1");
     if (!lstrcmpiW(lpszCmdLine, L"PRINTERS"))
+    {
+        if (shell_folders()) launch_folder(CONTROL_PANEL L"\\::{2227A280-3AEA-1069-A2DE-08002B30309D}");
         launch(L"main.cpl @2");
+    }
 
     /* try to launch if a .cpl file is given directly */
     launch(lpszCmdLine);
