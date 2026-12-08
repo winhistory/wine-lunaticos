@@ -3261,6 +3261,12 @@ static LRESULT handle_EM_SETCHARFORMAT( ME_TextEditor *editor, WPARAM flags, con
 
     if (!cfany_to_cf2w( &fmt, fmt_in )) return 0;
 
+    /* An empty face name does not leave the text without a font: native
+     * RichEdit (msftedit and riched20 of XP) gives it Arial, whatever the
+     * charset or the face before. XP's WordPad sets its default this way. */
+    if ((fmt.dwMask & CFM_FACE) && !fmt.szFaceName[0])
+        lstrcpyW( fmt.szFaceName, L"Arial" );
+
     if (flags & SCF_ALL)
     {
         if (editor->mode & TM_PLAINTEXT)
