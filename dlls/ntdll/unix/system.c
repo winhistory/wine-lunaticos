@@ -4717,6 +4717,51 @@ NTSTATUS WINAPI NtPowerInformation( POWER_INFORMATION_LEVEL level, void *input, 
         PowerCaps->RtcWake = PowerSystemSleeping1;
         PowerCaps->MinDeviceWakeState = PowerSystemUnspecified;
         PowerCaps->DefaultLowLatencyWake = PowerSystemUnspecified;
+        /* win4wine: what Linux can do, so that Power Options offers it: standby
+         * (S3) where the kernel suspends to memory, hibernation (S4) where it
+         * writes to disk and there is a swap area, the lid and the batteries. */
+        if (getenv( "WIN4WINE_SETTINGS" ))
+        {
+            char states[128] = "";
+            FILE *file;
+
+            if ((file = fopen( "/sys/power/state", "r" )))
+            {
+                if (!fgets( states, sizeof(states), file )) states[0] = 0;
+                fclose( file );
+            }
+            PowerCaps->SystemS1 = FALSE;
+            PowerCaps->SystemS3 = strstr( states, "mem" ) != NULL;
+            PowerCaps->SystemS4 = PowerCaps->HiberFilePresent = FALSE;
+            if (strstr( states, "disk" ) && (file = fopen( "/proc/swaps", "r" )))
+            {
+                char line[256];
+                int count = 0;
+                while (fgets( line, sizeof(line), file )) count++;
+                fclose( file );
+                PowerCaps->SystemS4 = PowerCaps->HiberFilePresent = count > 1; /* a header line, then the areas */
+            }
+            PowerCaps->LidPresent = !access( "/proc/acpi/button/lid", F_OK );
+            PowerCaps->SystemBatteriesPresent = FALSE;
+            {
+                DIR *supplies = opendir( "/sys/class/power_supply" );
+                struct dirent *entry;
+
+                while (supplies && (entry = readdir( supplies )))
+                {
+                    char path[512], type[64] = "";
+                    if (entry->d_name[0] == '.') continue;
+                    snprintf( path, sizeof(path), "/sys/class/power_supply/%s/type", entry->d_name );
+                    if ((file = fopen( path, "r" )))
+                    {
+                        if (fgets( type, sizeof(type), file ) && !strncmp( type, "Battery", 7 ))
+                            PowerCaps->SystemBatteriesPresent = TRUE;
+                        fclose( file );
+                    }
+                }
+                if (supplies) closedir( supplies );
+            }
+        }
         return STATUS_SUCCESS;
     }
 

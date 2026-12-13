@@ -48,6 +48,127 @@ WINE_DEFAULT_DEBUG_CHANNEL(powrprof);
 static const WCHAR szPowerCfgSubKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Controls Folder\\PowerCfg";
 static HANDLE PPRegSemaphore = NULL;
 
+/* win4wine: Windows XP's power schemes, kept in the registry as XP keeps them:
+ * the user's part of each scheme (USER_POWER_POLICY, with its Name and
+ * Description) in HKCU\Control Panel\PowerCfg\PowerPolicies\N, the machine's
+ * (MACHINE_POWER_POLICY) in HKLM\...\Controls Folder\PowerCfg\PowerPolicies\N,
+ * the global policies likewise under GlobalPowerPolicy, the active scheme in
+ * HKCU's CurrentPowerPolicy and the last scheme number in HKLM's LastID. A
+ * prefix without them gets FALSE and ERROR_FILE_NOT_FOUND, as before. */
+static const WCHAR user_key[] = L"Control Panel\\PowerCfg";
+
+static HKEY open_key( HKEY root, const WCHAR *base, const WCHAR *sub, BOOL create )
+{
+    WCHAR path[MAX_PATH];
+    HKEY key;
+
+    swprintf( path, ARRAY_SIZE(path), sub ? L"%s\\%s" : L"%s", base, sub );
+    if (create ? RegCreateKeyExW( root, path, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, NULL )
+               : RegOpenKeyExW( root, path, 0, KEY_READ, &key ))
+        return NULL;
+    return key;
+}
+
+static BOOL read_binary( HKEY root, const WCHAR *base, const WCHAR *sub, void *data, DWORD size )
+{
+    HKEY key = open_key( root, base, sub, FALSE );
+    DWORD got = size, type;
+    LONG r;
+
+    if (!key) return FALSE;
+    r = RegQueryValueExW( key, L"Policies", NULL, &type, data, &got );
+    RegCloseKey( key );
+    return !r && type == REG_BINARY && got == size;
+}
+
+static BOOL write_binary( HKEY root, const WCHAR *base, const WCHAR *sub, const void *data, DWORD size )
+{
+    HKEY key = open_key( root, base, sub, TRUE );
+    LONG r;
+
+    if (!key) return FALSE;
+    r = RegSetValueExW( key, L"Policies", 0, REG_BINARY, data, size );
+    RegCloseKey( key );
+    return !r;
+}
+
+static BOOL read_scheme( UINT id, POWER_POLICY *policy )
+{
+    WCHAR sub[32];
+
+    swprintf( sub, ARRAY_SIZE(sub), L"PowerPolicies\\%u", id );
+    return read_binary( HKEY_CURRENT_USER, user_key, sub, &policy->user, sizeof(policy->user) ) &&
+           read_binary( HKEY_LOCAL_MACHINE, szPowerCfgSubKey, sub, &policy->mach, sizeof(policy->mach) );
+}
+
+static BOOL write_scheme( UINT id, const WCHAR *name, const WCHAR *description, const POWER_POLICY *policy )
+{
+    WCHAR sub[32];
+    HKEY key;
+
+    swprintf( sub, ARRAY_SIZE(sub), L"PowerPolicies\\%u", id );
+    if (!write_binary( HKEY_CURRENT_USER, user_key, sub, &policy->user, sizeof(policy->user) ) ||
+        !write_binary( HKEY_LOCAL_MACHINE, szPowerCfgSubKey, sub, &policy->mach, sizeof(policy->mach) ))
+        return FALSE;
+    if (!(key = open_key( HKEY_CURRENT_USER, user_key, sub, TRUE ))) return FALSE;
+    if (name) RegSetValueExW( key, L"Name", 0, REG_SZ, (const BYTE *)name, (wcslen( name ) + 1) * sizeof(WCHAR) );
+    if (description)
+        RegSetValueExW( key, L"Description", 0, REG_SZ, (const BYTE *)description,
+                        (wcslen( description ) + 1) * sizeof(WCHAR) );
+    RegCloseKey( key );
+    return TRUE;
+}
+
+/* A string value of the scheme's HKCU key; the size in bytes (with the null). */
+static DWORD scheme_string( HKEY key, const WCHAR *name, WCHAR *text, DWORD size )
+{
+    DWORD type;
+
+    text[0] = 0;
+    if (RegQueryValueExW( key, name, NULL, &type, (BYTE *)text, &size ) || (type != REG_SZ && type != REG_EXPAND_SZ))
+    {
+        text[0] = 0;
+        return sizeof(WCHAR);
+    }
+    text[size / sizeof(WCHAR)] = 0;  /* the caller left room for it */
+    return (wcslen( text ) + 1) * sizeof(WCHAR);
+}
+
+static BOOL read_number( HKEY root, const WCHAR *base, const WCHAR *name, UINT *value )
+{
+    HKEY key = open_key( root, base, NULL, FALSE );
+    WCHAR text[16];
+    DWORD size = sizeof(text) - sizeof(WCHAR), type;
+    LONG r;
+
+    if (!key) return FALSE;
+    r = RegQueryValueExW( key, name, NULL, &type, (BYTE *)text, &size );
+    RegCloseKey( key );
+    if (r || type != REG_SZ) return FALSE;
+    text[size / sizeof(WCHAR)] = 0;
+    *value = wcstoul( text, NULL, 10 );
+    return TRUE;
+}
+
+static BOOL write_number( HKEY root, const WCHAR *base, const WCHAR *name, UINT value )
+{
+    HKEY key = open_key( root, base, NULL, TRUE );
+    WCHAR text[16];
+    LONG r;
+
+    if (!key) return FALSE;
+    swprintf( text, ARRAY_SIZE(text), L"%u", value );
+    r = RegSetValueExW( key, name, 0, REG_SZ, (const BYTE *)text, (wcslen( text ) + 1) * sizeof(WCHAR) );
+    RegCloseKey( key );
+    return !r;
+}
+
+static BOOLEAN failed( DWORD error )
+{
+    SetLastError( error );
+    return FALSE;
+}
+
 NTSTATUS WINAPI CallNtPowerInformation(
 	POWER_INFORMATION_LEVEL InformationLevel,
 	PVOID lpInputBuffer, ULONG nInputBufferSize,
@@ -79,42 +200,72 @@ BOOLEAN WINAPI CanUserWritePwrScheme(VOID)
 
 BOOLEAN WINAPI DeletePwrScheme(UINT uiIndex)
 {
-   /* FIXME: See note #1 */
-   FIXME("(%d) stub!\n", uiIndex);
-   SetLastError(ERROR_FILE_NOT_FOUND);
-   return FALSE;
+   WCHAR sub[32], path[MAX_PATH];
+   UINT active;
+
+   TRACE("(%d)\n", uiIndex);
+   if (GetActivePwrScheme(&active) && active == uiIndex) return failed(ERROR_ACCESS_DENIED);
+   swprintf(sub, ARRAY_SIZE(sub), L"PowerPolicies\\%u", uiIndex);
+   swprintf(path, ARRAY_SIZE(path), L"%s\\%s", user_key, sub);
+   if (RegDeleteTreeW(HKEY_CURRENT_USER, path)) return failed(ERROR_FILE_NOT_FOUND);
+   RegDeleteKeyW(HKEY_CURRENT_USER, path);
+   swprintf(path, ARRAY_SIZE(path), L"%s\\%s", szPowerCfgSubKey, sub);
+   RegDeleteTreeW(HKEY_LOCAL_MACHINE, path);
+   RegDeleteKeyW(HKEY_LOCAL_MACHINE, path);
+   return TRUE;
 }
 
 BOOLEAN WINAPI EnumPwrSchemes(PWRSCHEMESENUMPROC lpfnPwrSchemesEnumProc,
 			LPARAM lParam)
 {
-   /* FIXME: See note #1 */
-   FIXME("(%p, %Id) stub!\n", lpfnPwrSchemesEnumProc, lParam);
-   SetLastError(ERROR_FILE_NOT_FOUND);
-   return FALSE;
+   HKEY schemes, scheme;
+   WCHAR sub[32], name[256], description[512];
+   DWORD index, size, name_size, description_size;
+   POWER_POLICY policy;
+   BOOL any = FALSE;
+
+   TRACE("(%p, %Id)\n", lpfnPwrSchemesEnumProc, lParam);
+   if (!lpfnPwrSchemesEnumProc) return failed(ERROR_INVALID_PARAMETER);
+   if (!(schemes = open_key(HKEY_CURRENT_USER, user_key, L"PowerPolicies", FALSE)))
+      return failed(ERROR_FILE_NOT_FOUND);
+   for (index = 0;; index++)
+   {
+      UINT id;
+      WCHAR *end;
+
+      size = ARRAY_SIZE(sub);
+      if (RegEnumKeyExW(schemes, index, sub, &size, NULL, NULL, NULL, NULL)) break;
+      id = wcstoul(sub, &end, 10);
+      if (*end || !read_scheme(id, &policy) || RegOpenKeyExW(schemes, sub, 0, KEY_READ, &scheme)) continue;
+      name_size = scheme_string(scheme, L"Name", name, sizeof(name) - sizeof(WCHAR));
+      description_size = scheme_string(scheme, L"Description", description, sizeof(description) - sizeof(WCHAR));
+      RegCloseKey(scheme);
+      any = TRUE;
+      if (!lpfnPwrSchemesEnumProc(id, name_size, name, description_size, description, &policy, lParam)) break;
+   }
+   RegCloseKey(schemes);
+   if (!any) return failed(ERROR_FILE_NOT_FOUND);
+   return TRUE;
 }
 
 BOOLEAN WINAPI GetActivePwrScheme(PUINT puiID)
 {
-   /* FIXME: See note #1 */
-   FIXME("(%p) stub!\n", puiID);
-   SetLastError(ERROR_FILE_NOT_FOUND);
-   return FALSE;
+   TRACE("(%p)\n", puiID);
+   if (!puiID) return failed(ERROR_INVALID_PARAMETER);
+   if (!read_number(HKEY_CURRENT_USER, user_key, L"CurrentPowerPolicy", puiID)) return failed(ERROR_FILE_NOT_FOUND);
+   return TRUE;
 }
 
 BOOLEAN WINAPI GetCurrentPowerPolicies(
 	PGLOBAL_POWER_POLICY pGlobalPowerPolicy,
 	PPOWER_POLICY pPowerPolicy)
 {
-   /* FIXME: See note #2 */
-   SYSTEM_POWER_POLICY ACPower, DCPower;
+   UINT active;
 
-   FIXME("(%p, %p) stub!\n", pGlobalPowerPolicy, pPowerPolicy);
-
-   NtPowerInformation(SystemPowerPolicyAc, 0, 0, &ACPower, sizeof(SYSTEM_POWER_POLICY));
-   NtPowerInformation(SystemPowerPolicyDc, 0, 0, &DCPower, sizeof(SYSTEM_POWER_POLICY));
-
-   return FALSE;
+   TRACE("(%p, %p)\n", pGlobalPowerPolicy, pPowerPolicy);
+   if (pGlobalPowerPolicy && !ReadGlobalPwrPolicy(pGlobalPowerPolicy)) return FALSE;
+   if (pPowerPolicy && !(GetActivePwrScheme(&active) && ReadPwrScheme(active, pPowerPolicy))) return FALSE;
+   return TRUE;
 }
 
 BOOLEAN WINAPI GetPwrCapabilities(
@@ -186,6 +337,20 @@ BOOLEAN WINAPI GetPwrDiskSpindownRange(PUINT RangeMax, PUINT RangeMin)
    return TRUE;
 }
 
+/* win4wine: what XP's Power Options asks before it writes a scheme; the values
+ * the user chose stay as they are. */
+BOOLEAN WINAPI ValidatePowerPolicies(PGLOBAL_POWER_POLICY pGlobalPowerPolicy, PPOWER_POLICY pPowerPolicy)
+{
+   GLOBAL_POWER_POLICY global;
+   POWER_POLICY policy;
+
+   TRACE("(%p, %p)\n", pGlobalPowerPolicy, pPowerPolicy);
+   if (!pGlobalPowerPolicy && !pPowerPolicy) return TRUE;
+   if (pGlobalPowerPolicy && pGlobalPowerPolicy->user.Revision == 0 && !ReadGlobalPwrPolicy(&global)) return FALSE;
+   if (pPowerPolicy && pPowerPolicy->user.Revision == 0 && !GetCurrentPowerPolicies(NULL, &policy)) return FALSE;
+   return TRUE;
+}
+
 BOOLEAN WINAPI IsAdminOverrideActive(PADMINISTRATOR_POWER_POLICY p)
 {
    FIXME("( %p) stub!\n", p);
@@ -210,15 +375,20 @@ BOOLEAN WINAPI IsPwrSuspendAllowed(VOID)
 {
    SYSTEM_POWER_CAPABILITIES PowerCaps;
    NtPowerInformation(SystemPowerCapabilities, NULL, 0, &PowerCaps, sizeof(PowerCaps));
-   return PowerCaps.SystemS1 && PowerCaps.SystemS2 && PowerCaps.SystemS3;
+   /* Any of the sleeping states (win4wine: Wine wanted all three). */
+   return PowerCaps.SystemS1 || PowerCaps.SystemS2 || PowerCaps.SystemS3;
 }
 
 BOOLEAN WINAPI ReadGlobalPwrPolicy(PGLOBAL_POWER_POLICY pGlobalPowerPolicy)
 {
-   /* FIXME: See note #1 */
-   FIXME("(%p) stub!\n", pGlobalPowerPolicy);
-   SetLastError(ERROR_FILE_NOT_FOUND);
-   return FALSE;
+   TRACE("(%p)\n", pGlobalPowerPolicy);
+   if (!pGlobalPowerPolicy) return failed(ERROR_INVALID_PARAMETER);
+   if (!read_binary(HKEY_CURRENT_USER, user_key, L"GlobalPowerPolicy", &pGlobalPowerPolicy->user,
+                    sizeof(pGlobalPowerPolicy->user)) ||
+       !read_binary(HKEY_LOCAL_MACHINE, szPowerCfgSubKey, L"GlobalPowerPolicy", &pGlobalPowerPolicy->mach,
+                    sizeof(pGlobalPowerPolicy->mach)))
+      return failed(ERROR_FILE_NOT_FOUND);
+   return TRUE;
 }
 
 BOOLEAN WINAPI ReadProcessorPwrScheme(UINT uiID,
@@ -233,25 +403,41 @@ BOOLEAN WINAPI ReadProcessorPwrScheme(UINT uiID,
 BOOLEAN WINAPI ReadPwrScheme(UINT uiID,
 	PPOWER_POLICY pPowerPolicy)
 {
-   /* FIXME: See note #1 */
-   FIXME("(%d, %p) stub!\n", uiID, pPowerPolicy);
-   SetLastError(ERROR_FILE_NOT_FOUND);
-   return FALSE;
+   TRACE("(%d, %p)\n", uiID, pPowerPolicy);
+   if (!pPowerPolicy) return failed(ERROR_INVALID_PARAMETER);
+   if (!read_scheme(uiID, pPowerPolicy)) return failed(ERROR_FILE_NOT_FOUND);
+   return TRUE;
 }
 
 BOOLEAN WINAPI SetActivePwrScheme(UINT uiID,
 	PGLOBAL_POWER_POLICY lpGlobalPowerPolicy,
 	PPOWER_POLICY lpPowerPolicy)
 {
-   /* FIXME: See note #1 */
-   FIXME("(%d, %p, %p) stub!\n", uiID, lpGlobalPowerPolicy, lpPowerPolicy);
-   SetLastError(ERROR_FILE_NOT_FOUND);
-   return FALSE;
+   POWER_POLICY policy;
+
+   TRACE("(%d, %p, %p)\n", uiID, lpGlobalPowerPolicy, lpPowerPolicy);
+   if (!read_scheme(uiID, &policy)) return failed(ERROR_FILE_NOT_FOUND);
+   if (lpGlobalPowerPolicy && !WriteGlobalPwrPolicy(lpGlobalPowerPolicy)) return FALSE;
+   if (lpPowerPolicy && !write_scheme(uiID, NULL, NULL, lpPowerPolicy)) return failed(ERROR_ACCESS_DENIED);
+   if (!write_number(HKEY_CURRENT_USER, user_key, L"CurrentPowerPolicy", uiID)) return failed(ERROR_ACCESS_DENIED);
+   return TRUE;
 }
 
 BOOLEAN WINAPI SetSuspendState(BOOLEAN Hibernate, BOOLEAN ForceCritical,
 	BOOLEAN DisableWakeEvent)
 {
+   char helper[1024], sleep[] = "sleep", suspend[] = "suspend", hibernate[] = "hibernate";
+   char *argv[] = { helper, sleep, Hibernate ? hibernate : suspend, NULL };
+
+   /* win4wine: the system goes to standby or hibernates (XP's Turn Off
+    * Computer, its shell asks here): session/settings.c asks logind, which
+    * locks the screen first. */
+   if (GetEnvironmentVariableA("WIN4WINE_SETTINGS", helper, sizeof(helper)) && helper[0])
+   {
+      TRACE("(%d, %d, %d)\n", Hibernate, ForceCritical, DisableWakeEvent);
+      if (__wine_unix_spawnvp(argv, TRUE)) return failed(ERROR_ACCESS_DENIED);
+      return TRUE;
+   }
    /* FIXME: I have NO idea how you're supposed to call NtInitiatePowerAction
     * here, because it's not a documented function that I can find */
    FIXME("(%d, %d, %d) stub!\n", Hibernate, ForceCritical, DisableWakeEvent);
@@ -260,10 +446,14 @@ BOOLEAN WINAPI SetSuspendState(BOOLEAN Hibernate, BOOLEAN ForceCritical,
 
 BOOLEAN WINAPI WriteGlobalPwrPolicy(PGLOBAL_POWER_POLICY pGlobalPowerPolicy)
 {
-   /* FIXME: See note #3 */
-   FIXME("(%p) stub!\n", pGlobalPowerPolicy);
-   SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-   return FALSE;
+   TRACE("(%p)\n", pGlobalPowerPolicy);
+   if (!pGlobalPowerPolicy) return failed(ERROR_INVALID_PARAMETER);
+   if (!write_binary(HKEY_CURRENT_USER, user_key, L"GlobalPowerPolicy", &pGlobalPowerPolicy->user,
+                     sizeof(pGlobalPowerPolicy->user)) ||
+       !write_binary(HKEY_LOCAL_MACHINE, szPowerCfgSubKey, L"GlobalPowerPolicy", &pGlobalPowerPolicy->mach,
+                     sizeof(pGlobalPowerPolicy->mach)))
+      return failed(ERROR_ACCESS_DENIED);
+   return TRUE;
 }
 
 BOOLEAN WINAPI WriteProcessorPwrScheme(UINT ID,
@@ -278,10 +468,20 @@ BOOLEAN WINAPI WriteProcessorPwrScheme(UINT ID,
 BOOLEAN WINAPI WritePwrScheme(PUINT puiID, LPWSTR lpszName, LPWSTR lpszDescription,
 	PPOWER_POLICY pPowerPolicy)
 {
-   /* FIXME: See note #3 */
-   FIXME("(%p, %s, %s, %p) stub!\n", puiID, debugstr_w(lpszName), debugstr_w(lpszDescription), pPowerPolicy);
-   SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-   return FALSE;
+   POWER_POLICY existing;
+   UINT last = 0;
+
+   TRACE("(%p, %s, %s, %p)\n", puiID, debugstr_w(lpszName), debugstr_w(lpszDescription), pPowerPolicy);
+   if (!puiID || !pPowerPolicy) return failed(ERROR_INVALID_PARAMETER);
+   /* An index that has no scheme yet: the next one after LastID. */
+   if (!read_scheme(*puiID, &existing))
+   {
+      read_number(HKEY_LOCAL_MACHINE, szPowerCfgSubKey, L"LastID", &last);
+      *puiID = last + 1;
+      write_number(HKEY_LOCAL_MACHINE, szPowerCfgSubKey, L"LastID", *puiID);
+   }
+   if (!write_scheme(*puiID, lpszName, lpszDescription, pPowerPolicy)) return failed(ERROR_ACCESS_DENIED);
+   return TRUE;
 }
 
 DWORD WINAPI PowerGetActiveScheme(HKEY UserRootPowerKey, GUID **polguid)
