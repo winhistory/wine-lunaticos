@@ -700,6 +700,9 @@ LRESULT dispatch_win_proc_params( struct win_proc_params *params )
     DPI_AWARENESS_CONTEXT context = SetThreadDpiAwarenessContext( ULongToHandle( params->dpi_context ) );
     LRESULT result = 0;
 
+    /* win4wine: a new pointer scheme, before the window sees it */
+    if (params->msg == WM_SETTINGCHANGE && params->wparam == SPI_SETCURSORS) reload_scheme_cursors();
+
     if (!params->ansi)
     {
         if (params->procW == WINPROC_PROC16)

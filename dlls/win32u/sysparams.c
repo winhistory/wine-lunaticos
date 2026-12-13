@@ -6876,7 +6876,24 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
         ret = set_entry( &entry_POWEROFFACTIVE, val, ptr, winini );
         break;
 
-    WINE_SPI_FIXME(SPI_SETCURSORS);
+    case SPI_SETCURSORS:
+        /* win4wine: Windows 7's session reloads the system cursors from the
+         * user's pointer scheme; each process does so for its own when the
+         * broadcast reaches it (user32). Windows changes them in all programs
+         * whatever the flags (the Mouse dialog passes only SPIF_SENDCHANGE).
+         * XP's, ReactOS's and Windows 2000's sessions too. */
+        if (win4wine_shell() != WIN4WINE_SHELL_NONE && win4wine_shell() != WIN4WINE_SHELL_OTHER)
+        {
+            static const WCHAR emptyW[1];
+            send_message_timeout( HWND_BROADCAST, WM_SETTINGCHANGE, SPI_SETCURSORS, (LPARAM)emptyW,
+                                  SMTO_ABORTIFHUNG, 2000, FALSE );
+            winini = 0;  /* sent */
+            ret = TRUE;
+            break;
+        }
+        FIXME( "Unimplemented action: %u (SPI_SETCURSORS)\n", action );
+        RtlSetLastWin32Error( ERROR_INVALID_SPI_VALUE );
+        break;
     WINE_SPI_FIXME(SPI_SETICONS);
 
     case SPI_GETDEFAULTINPUTLANG:
@@ -8034,6 +8051,9 @@ ULONG_PTR WINAPI NtUserCallTwoParam( ULONG_PTR arg1, ULONG_PTR arg2, ULONG code 
     case NtUserCallTwoParam_GetVirtualScreenRect:
         *(RECT *)arg1 = get_virtual_screen_rect( 0, arg2 );
         return 1;
+
+    case NtUserCallTwoParam_ReplaceCursor:
+        return replace_cursor( UlongToHandle(arg1), UlongToHandle(arg2) );
 
     /* temporary exports */
     case NtUserAllocWinProc:

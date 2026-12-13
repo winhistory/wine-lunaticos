@@ -1266,6 +1266,7 @@ enum
     NtUserCallTwoParam_SetIMECompositionRect,
     NtUserCallTwoParam_AdjustWindowRect,
     NtUserCallTwoParam_GetVirtualScreenRect,
+    NtUserCallTwoParam_ReplaceCursor,
     /* temporary exports */
     NtUserAllocWinProc,
 };

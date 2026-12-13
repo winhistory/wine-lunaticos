@@ -182,6 +182,7 @@ extern struct ratio get_win_monitor_scale( HWND hwnd );
 extern RECT get_primary_monitor_rect( UINT dpi );
 extern void reload_sys_colors(void);
 extern DWORD get_process_layout(void);
+extern BOOL replace_cursor( HCURSOR target, HCURSOR source );
 extern COLORREF get_sys_color( int index );
 extern HBRUSH get_sys_color_brush( unsigned int index );
 extern HPEN get_sys_color_pen( unsigned int index );

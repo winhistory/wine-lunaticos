@@ -642,6 +642,48 @@ BOOL WINAPI NtUserSetCursorIconData( HCURSOR cursor, UNICODE_STRING *module, UNI
     return TRUE;
 }
 
+/* win4wine: Windows 7's session gives a system cursor the picture of a new
+ * pointer scheme in place, as the handle stays in window classes; the old
+ * picture goes to the source, which user32 then destroys */
+BOOL replace_cursor( HCURSOR target, HCURSOR source )
+{
+    struct cursoricon_object *dst, *src, tmp;
+
+    if (win4wine_shell() == WIN4WINE_SHELL_NONE || win4wine_shell() == WIN4WINE_SHELL_OTHER ||
+        target == source) return FALSE;
+    if (!(dst = get_icon_ptr( target ))) return FALSE;
+    if (!(src = get_icon_ptr( source )))
+    {
+        release_user_handle_ptr( dst );
+        return FALSE;
+    }
+    if (dst->is_icon != src->is_icon)
+    {
+        release_user_handle_ptr( src );
+        release_user_handle_ptr( dst );
+        return FALSE;
+    }
+    tmp = *dst;
+    dst->is_ani = src->is_ani;
+    dst->delay = src->delay;
+    dst->module = src->module;
+    dst->resname = src->resname;
+    if (src->is_ani) dst->ani = src->ani;
+    else dst->frame = src->frame;
+    src->is_ani = tmp.is_ani;
+    src->delay = tmp.delay;
+    src->module = tmp.module;
+    src->resname = tmp.resname;
+    if (tmp.is_ani) src->ani = tmp.ani;
+    else src->frame = tmp.frame;
+    release_user_handle_ptr( src );
+    release_user_handle_ptr( dst );
+    /* the driver makes its cursors again from the new pictures */
+    user_driver->pDestroyCursorIcon( target );
+    user_driver->pDestroyCursorIcon( source );
+    return TRUE;
+}
+
 /***********************************************************************
  *	     NtUserFindExistingCursorIcon (win32u.@)
  */

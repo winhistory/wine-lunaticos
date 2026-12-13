@@ -1527,6 +1527,146 @@ static HICON shell_system_icon( LPCWSTR name, INT width, INT height, INT depth, 
     return icon;
 }
 
+/* The sessions whose system cursors follow the pointer scheme: XP's (whose
+ * default scheme, with empty values, is user32's cursors), Windows 7's and
+ * ReactOS's. */
+static BOOL scheme_shell(void)
+{
+    enum win4wine_shell shell = win4wine_shell();
+
+    return shell == WIN4WINE_SHELL_XP || shell == WIN4WINE_SHELL_WIN7 || shell == WIN4WINE_SHELL_REACTOS;
+}
+
+/* Windows 7's system cursors follow the user's pointer scheme, the files in
+ * HKCU\Control Panel\Cursors (the Mouse dialog writes them). Its own scheme,
+ * Windows Aero, stays with user32's cursors, which the session's X cursor
+ * theme shows from the same files; an empty value keeps user32's too.
+ * Each shared system cursor of a process is one handle, which the scheme's
+ * file or user32's cursor fills; a new scheme (SPI_SETCURSORS) refills it in
+ * place, as Windows changes the cursors of running programs at once. */
+#define LR_NOSCHEME 0x40000000  /* private: user32's own cursor */
+
+static const struct { WORD id; const WCHAR *value, *aero; } scheme_entries[] =
+{
+    { 32512, L"Arrow",       L"aero_arrow.cur" },
+    { 32513, L"IBeam",       NULL },
+    { 32514, L"Wait",        L"aero_busy.ani" },
+    { 32515, L"Crosshair",   NULL },
+    { 32516, L"UpArrow",     L"aero_up.cur" },
+    { 32631, L"NWPen",       L"aero_pen.cur" },
+    { 32642, L"SizeNWSE",    L"aero_nwse.cur" },
+    { 32643, L"SizeNESW",    L"aero_nesw.cur" },
+    { 32644, L"SizeWE",      L"aero_ew.cur" },
+    { 32645, L"SizeNS",      L"aero_ns.cur" },
+    { 32646, L"SizeAll",     L"aero_move.cur" },
+    { 32648, L"No",          L"aero_unavail.cur" },
+    { 32649, L"Hand",        L"aero_link.cur" },
+    { 32650, L"AppStarting", L"aero_working.ani" },
+    { 32651, L"Help",        L"aero_helpsel.cur" },
+};
+
+static struct
+{
+    unsigned int entry;
+    INT width, height, depth;
+    UINT loadflags;
+    HCURSOR cursor;
+    WCHAR value[MAX_PATH];  /* the scheme's value it was filled from */
+} scheme_cursors[64];
+static unsigned int scheme_cursor_count;
+
+static void get_scheme_value( unsigned int entry, WCHAR *value )
+{
+    DWORD size = MAX_PATH * sizeof(WCHAR);
+
+    if (RegGetValueW( HKEY_CURRENT_USER, L"Control Panel\\Cursors", scheme_entries[entry].value,
+                      RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, NULL, value, &size ))
+        value[0] = 0;
+}
+
+/* the cursor for a value of the scheme: its file, or 0 for user32's own */
+static HCURSOR load_scheme_file( unsigned int entry, const WCHAR *value, INT width, INT height, INT depth, UINT loadflags )
+{
+    WCHAR path[MAX_PATH];
+    const WCHAR *file;
+
+    if (!value[0] || !ExpandEnvironmentStringsW( value, path, ARRAY_SIZE(path) )) return 0;
+    file = wcsrchr( path, '\\' );
+    file = file ? file + 1 : path;
+    if (scheme_entries[entry].aero && !wcsicmp( file, scheme_entries[entry].aero )) return 0;
+    return CURSORICON_LoadFromFile( path, width, height, depth, TRUE, loadflags & ~(LR_SHARED | LR_NOSCHEME) );
+}
+
+static HCURSOR scheme_system_cursor( LPCWSTR name, INT width, INT height, INT depth, UINT loadflags )
+{
+    WCHAR value[MAX_PATH];
+    unsigned int i, entry;
+    HCURSOR cursor;
+
+    if (!scheme_shell() || !IS_INTRESOURCE( name ) || (loadflags & LR_NOSCHEME)) return 0;
+    for (entry = 0; entry < ARRAY_SIZE(scheme_entries); entry++)
+        if (scheme_entries[entry].id == LOWORD( name )) break;
+    if (entry == ARRAY_SIZE(scheme_entries)) return 0;
+    if (loadflags & LR_SHARED)
+        for (i = 0; i < scheme_cursor_count; i++)
+            if (scheme_cursors[i].entry == entry && scheme_cursors[i].width == width &&
+                scheme_cursors[i].height == height && scheme_cursors[i].depth == depth)
+                return scheme_cursors[i].cursor;
+    get_scheme_value( entry, value );
+    if (!(cursor = load_scheme_file( entry, value, width, height, depth, loadflags )))
+    {
+        /* user32's own; a shared one is kept too, to be refilled later */
+        if (!(loadflags & LR_SHARED)) return 0;
+        if (!(cursor = CURSORICON_Load( 0, name, width, height, depth, TRUE, loadflags | LR_NOSCHEME ))) return 0;
+    }
+    if ((loadflags & LR_SHARED) && scheme_cursor_count < ARRAY_SIZE(scheme_cursors))
+    {
+        scheme_cursors[scheme_cursor_count].entry = entry;
+        scheme_cursors[scheme_cursor_count].width = width;
+        scheme_cursors[scheme_cursor_count].height = height;
+        scheme_cursors[scheme_cursor_count].depth = depth;
+        scheme_cursors[scheme_cursor_count].loadflags = loadflags;
+        scheme_cursors[scheme_cursor_count].cursor = cursor;
+        lstrcpyW( scheme_cursors[scheme_cursor_count++].value, value );
+    }
+    return cursor;
+}
+
+/* SPI_SETCURSORS reached one of the process's windows */
+void reload_scheme_cursors(void)
+{
+    HCURSOR current = NtUserGetCursor(), cursor;
+    WCHAR value[MAX_PATH];
+    BOOL refresh = FALSE;
+    unsigned int i;
+
+    if (!scheme_shell()) return;
+    for (i = 0; i < scheme_cursor_count; i++)
+    {
+        unsigned int entry = scheme_cursors[i].entry;
+        UINT flags = scheme_cursors[i].loadflags & ~LR_SHARED;
+
+        get_scheme_value( entry, value );
+        if (!wcscmp( value, scheme_cursors[i].value )) continue;
+        if (!(cursor = load_scheme_file( entry, value, scheme_cursors[i].width, scheme_cursors[i].height,
+                                         scheme_cursors[i].depth, flags )) &&
+            !(cursor = CURSORICON_Load( 0, MAKEINTRESOURCEW( scheme_entries[entry].id ), scheme_cursors[i].width,
+                                        scheme_cursors[i].height, scheme_cursors[i].depth, TRUE, flags | LR_NOSCHEME )))
+            continue;
+        /* the old picture goes to the new handle, which is then destroyed */
+        if (NtUserCallTwoParam( HandleToUlong( scheme_cursors[i].cursor ), HandleToUlong( cursor ),
+                                NtUserCallTwoParam_ReplaceCursor ))
+            lstrcpyW( scheme_cursors[i].value, value );
+        DestroyCursor( cursor );
+        if (scheme_cursors[i].cursor == current) refresh = TRUE;
+    }
+    if (refresh)
+    {
+        NtUserSetCursor( 0 );
+        NtUserSetCursor( current );
+    }
+}
+
 /**********************************************************************
  *          CURSORICON_Load
  *
@@ -1554,6 +1694,9 @@ static HICON CURSORICON_Load(HINSTANCE hInstance, LPCWSTR name,
 
     if (!hInstance && !fCursor && (hIcon = shell_system_icon( name, width, height, depth, loadflags )))
         return hIcon;
+    if (!hInstance && fCursor && (hIcon = scheme_system_cursor( name, width, height, depth, loadflags )))
+        return hIcon;
+    loadflags &= ~LR_NOSCHEME;
     if (!hInstance) hInstance = user32_module;  /* Load OEM cursor/icon */
 
     /* don't cache 16-bit instances (FIXME: should never get 16-bit instances in the first place) */
