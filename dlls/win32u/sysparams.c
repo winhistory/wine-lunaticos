@@ -6948,7 +6948,9 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
         ret = get_entry( &entry_MOUSESPEED, val, ptr );
         break;
     case SPI_SETMOUSESPEED:
-        ret = set_entry( &entry_MOUSESPEED, val, ptr, winini );
+        /* Windows takes the speed from pvParam (Mouse Properties passes 0 in uiParam);
+         * win4wine: so does this, where uiParam has none. */
+        ret = set_entry( &entry_MOUSESPEED, val ? val : PtrToUlong( ptr ), ptr, winini );
         break;
     case SPI_GETSCREENSAVERRUNNING:
         ret = get_entry( &entry_SCREENSAVERRUNNING, val, ptr );

@@ -245,11 +245,52 @@ BOOL WINAPI SystemParametersInfoForDpi( UINT action, UINT val, PVOID ptr, UINT w
 /***********************************************************************
  *		SystemParametersInfoW (USER32.@)
  */
+/* win4wine: the mouse and keyboard settings that the Linux system applies too
+ * (Mouse and Keyboard Properties), passed to the session's settings helper
+ * (WIN4WINE_SETTINGS, session/settings.c), which sets the X server's or the
+ * compositor's input. It gets them all, whichever changed. */
+static void linux_input_settings( UINT action )
+{
+    char helper[1024], args[6][32], input[] = "input", *argv[9];
+    UINT speed = 10, delay = 1, rate = 31;
+    int mouse[3] = { 0, 0, 0 };
+    LARGE_INTEGER now;
+
+    switch (action)
+    {
+    case SPI_SETMOUSE: case SPI_SETMOUSESPEED: case SPI_SETMOUSEBUTTONSWAP:
+    case SPI_SETKEYBOARDDELAY: case SPI_SETKEYBOARDSPEED:
+        break;
+    default:
+        return;
+    }
+    if (!GetEnvironmentVariableA( "WIN4WINE_SETTINGS", helper, sizeof(helper) ) || !helper[0]) return;
+    NtUserSystemParametersInfo( SPI_GETMOUSESPEED, 0, &speed, 0 );
+    NtUserSystemParametersInfo( SPI_GETMOUSE, 0, mouse, 0 );
+    NtUserSystemParametersInfo( SPI_GETKEYBOARDDELAY, 0, &delay, 0 );
+    NtUserSystemParametersInfo( SPI_GETKEYBOARDSPEED, 0, &rate, 0 );
+    sprintf( args[0], "speed=%u", speed );
+    sprintf( args[1], "accel=%d", mouse[2] ? 1 : 0 );
+    sprintf( args[2], "swap=%d", GetSystemMetrics( SM_SWAPBUTTON ) ? 1 : 0 );
+    sprintf( args[3], "delay=%u", delay );
+    sprintf( args[4], "rate=%u", rate );
+    /* The helper runs in the background: it applies only what is newer than
+     * what it applied last (the Mouse page swaps the buttons and back when it opens). */
+    NtQueryPerformanceCounter( &now, NULL );
+    sprintf( args[5], "seq=%I64u", (ULONGLONG)now.QuadPart );
+    argv[0] = helper;
+    argv[1] = input;
+    for (int i = 0; i < 6; i++) argv[2 + i] = args[i];
+    argv[8] = NULL;
+    __wine_unix_spawnvp( argv, FALSE );
+}
+
 BOOL WINAPI SystemParametersInfoW( UINT action, UINT val, void *ptr, UINT winini )
 {
     BOOL ret = NtUserSystemParametersInfo( action, val, ptr, winini );
     if (ret && (action == SPI_SETDESKWALLPAPER || action == SPI_SETDESKPATTERN))
         ret = update_desktop_wallpaper();
+    if (ret) linux_input_settings( action );
     return ret;
 }
 

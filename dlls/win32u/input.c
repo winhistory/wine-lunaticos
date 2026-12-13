@@ -1848,7 +1848,9 @@ static WORD get_key_state(void)
 {
     WORD ret = 0;
 
-    if (get_system_metrics( SM_SWAPBUTTON ))
+    /* win4wine: with the session's settings helper the X server swaps the
+     * buttons itself (Mouse Properties), so the buttons already are the logical ones. */
+    if (get_system_metrics( SM_SWAPBUTTON ) && !getenv( "WIN4WINE_SETTINGS" ))
     {
         if (NtUserGetAsyncKeyState(VK_RBUTTON) & 0x80) ret |= MK_LBUTTON;
         if (NtUserGetAsyncKeyState(VK_LBUTTON) & 0x80) ret |= MK_RBUTTON;
