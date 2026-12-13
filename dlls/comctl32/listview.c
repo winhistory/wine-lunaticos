@@ -9182,6 +9182,15 @@ static BOOL LISTVIEW_SetItemPosition(LISTVIEW_INFO *infoPtr, INT nItem, const PO
     if (!pt || nItem < 0 || nItem >= infoPtr->nItemCount ||
 	!(infoPtr->uView == LV_VIEW_ICON || infoPtr->uView == LV_VIEW_SMALLICON)) return FALSE;
 
+    /* Lay the items out now, as the first paint would: a position given
+     * before it is kept, as on Windows, not arranged over. */
+    if (infoPtr->bNoItemMetrics)
+    {
+        infoPtr->bNoItemMetrics = FALSE;
+        LISTVIEW_UpdateItemSize(infoPtr);
+        LISTVIEW_Arrange(infoPtr, LVA_DEFAULT);
+    }
+
     Pt = *pt;
     LISTVIEW_GetOrigin(infoPtr, &Origin);
 
