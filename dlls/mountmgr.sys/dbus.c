@@ -545,7 +545,9 @@ void run_dbus_loop(void)
                                                    "interface='org.freedesktop.DBus.ObjectManager',"
                                                    "path='/org/freedesktop/UDisks2'";
     static const char udisks2_match_properties[] = "type='signal',"
-                                                   "interface='org.freedesktop.DBus.Properties'";
+                                                   "interface='org.freedesktop.DBus.Properties',"
+                                                   "sender='org.freedesktop.UDisks2',"
+                                                   "path_namespace='/org/freedesktop/UDisks2/block_devices'";
 
 
     DBusError error;
