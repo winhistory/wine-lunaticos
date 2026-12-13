@@ -2191,7 +2191,23 @@ static HRESULT SS_ItemOut( SCRIPT_STRING_ANALYSIS ssa,
         }
     }
     if (analysis->glyphs[iItem].fallbackFont)
+    {
+        /* win4wine: the fallback font's text stands on the string's baseline,
+         * as Windows draws it, also where the text is aligned by its top or
+         * its bottom (an edit control's FixedSys with Japanese, for one). */
+        TEXTMETRICW base, fallback;
+        UINT align = GetTextAlign(analysis->hdc) & (TA_TOP | TA_BOTTOM | TA_BASELINE);
+        BOOL metrics = align != TA_BASELINE && GetTextMetricsW(analysis->hdc, &base);
+
         oldFont = SelectObject(analysis->hdc, analysis->glyphs[iItem].fallbackFont);
+        if (metrics && GetTextMetricsW(analysis->hdc, &fallback))
+        {
+            if (align == TA_TOP)
+                iY += base.tmAscent - fallback.tmAscent;
+            else
+                iY -= base.tmDescent - fallback.tmDescent;
+        }
+    }
 
     if (cStart >= 0 && analysis->pItem[iItem+1].iCharPos > cStart && analysis->pItem[iItem].iCharPos <= cStart)
         runStart = cStart - analysis->pItem[iItem].iCharPos;
