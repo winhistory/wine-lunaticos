@@ -2760,6 +2760,25 @@ BOOL WINAPI NtUserSetCaretPos( INT x, INT y )
     return ret;
 }
 
+/* Whether the caret of the thread's input is known to be on another window than HWND, from the shared input
+ * state: set_caret_info then refuses with STATUS_ACCESS_DENIED, which needs no request. BeginPaint and EndPaint
+ * hide and show the caret of every window they paint, and most windows have none. */
+static BOOL caret_on_other_window( HWND hwnd )
+{
+    struct object_lock lock = OBJECT_LOCK_INIT;
+    const input_shm_t *input_shm;
+    user_handle_t caret = 0;
+    NTSTATUS status;
+
+    if (!hwnd) return FALSE;
+    while ((status = get_shared_input( GetCurrentThreadId(), &lock, &input_shm )) == STATUS_PENDING)
+        caret = input_shm->caret;
+    if (status) return FALSE;
+    if (wine_server_ptr_handle( caret ) == get_full_window_handle( hwnd )) return FALSE;
+    RtlSetLastWin32Error( ERROR_ACCESS_DENIED );
+    return TRUE;
+}
+
 /*****************************************************************
  *           NtUserShowCaret  (win32u.@)
  */
@@ -2768,6 +2787,8 @@ BOOL WINAPI NtUserShowCaret( HWND hwnd )
     int hidden = 0;
     BOOL ret;
     RECT r;
+
+    if (caret_on_other_window( hwnd )) return FALSE;
 
     SERVER_START_REQ( set_caret_info )
     {
@@ -2804,6 +2825,8 @@ BOOL WINAPI NtUserHideCaret( HWND hwnd )
     int hidden = 0;
     BOOL ret;
     RECT r;
+
+    if (caret_on_other_window( hwnd )) return FALSE;
 
     SERVER_START_REQ( set_caret_info )
     {
