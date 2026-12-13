@@ -1868,6 +1868,15 @@ static void CALLBACK async_run_cb(TP_CALLBACK_INSTANCE *instance, void *context,
         {
             hr = IBaseFilter_GetState(filter->filter, 0, &state);
 
+            /* As in MediaControl_Run(): a filter that cannot cue will not
+             * report a finished pause, so run without waiting for it. A
+             * source may say so only once its sink has finished pausing. */
+            if (hr == VFW_S_CANT_CUE)
+            {
+                hr = S_OK;
+                break;
+            }
+
             if (hr == VFW_S_STATE_INTERMEDIATE)
                 async_filter = filter->filter;
 
