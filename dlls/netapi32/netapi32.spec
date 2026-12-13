@@ -217,7 +217,7 @@
 @ stdcall NetUserModalsGet(wstr long ptr)
 @ stub NetUserModalsSet
 @ stub NetUserSetGroups
-@ stub NetUserSetInfo
+@ stdcall NetUserSetInfo(wstr wstr long ptr ptr)
 @ stdcall NetValidatePasswordPolicy(wstr ptr long ptr ptr)
 @ stdcall NetValidatePasswordPolicyFree(ptr)
 @ stdcall NetWkstaGetInfo(wstr long ptr)

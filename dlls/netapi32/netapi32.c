@@ -92,6 +92,26 @@ static void *get_share_provider_proc( const char *name )
     return (void *)GetProcAddress( provider, name );
 }
 
+/* A function of the provider of this computer's accounts, with which the XP
+ * shell's User Accounts works: in the XP shell's processes, the DLL that
+ * AccountProvider of HKLM\Software\win4wine names. */
+static void *get_account_provider_proc( const char *name )
+{
+    static HMODULE provider;
+    WCHAR path[MAX_PATH];
+    DWORD size = sizeof(path);
+    HMODULE module;
+
+    if (!win4wine_external_shell()) return NULL;
+    if (!provider)
+    {
+        if (RegGetValueW( HKEY_LOCAL_MACHINE, L"Software\\win4wine", L"AccountProvider", RRF_RT_REG_SZ, NULL,
+                          path, &size ) || !(module = LoadLibraryW( path ))) return NULL;
+        if (InterlockedCompareExchangePointer( (void **)&provider, module, NULL )) FreeLibrary( module );
+    }
+    return (void *)GetProcAddress( provider, name );
+}
+
 /************************************************************
  *                NETAPI_IsLocalComputer
  *
@@ -1274,6 +1294,13 @@ end:
 NET_API_STATUS WINAPI NetUserAdd(LPCWSTR servername,
                   DWORD level, LPBYTE bufptr, LPDWORD parm_err)
 {
+    NET_API_STATUS (WINAPI *add_user)( DWORD, LPBYTE, LPDWORD );
+
+    if (NETAPI_IsLocalComputer( servername ) && (add_user = get_account_provider_proc( "AccountProviderUserAdd" )))
+    {
+        TRACE("%s %ld %p %p\n", debugstr_w(servername), level, bufptr, parm_err);
+        return add_user( level, bufptr, parm_err );
+    }
     NET_API_STATUS status;
     struct sam_user * su = NULL;
 
@@ -1347,6 +1374,13 @@ NET_API_STATUS WINAPI NetUserAdd(LPCWSTR servername,
  */
 NET_API_STATUS WINAPI NetUserDel(LPCWSTR servername, LPCWSTR username)
 {
+    NET_API_STATUS (WINAPI *del_user)( const WCHAR * );
+
+    if (NETAPI_IsLocalComputer( servername ) && (del_user = get_account_provider_proc( "AccountProviderUserDel" )))
+    {
+        TRACE("%s %s\n", debugstr_w(servername), debugstr_w(username));
+        return del_user( username );
+    }
     NET_API_STATUS status;
     struct sam_user *user;
 
@@ -1375,6 +1409,13 @@ NET_API_STATUS WINAPI
 NetUserGetInfo(LPCWSTR servername, LPCWSTR username, DWORD level,
                LPBYTE* bufptr)
 {
+    NET_API_STATUS (WINAPI *user_info)( const WCHAR *, DWORD, LPBYTE * );
+
+    if (NETAPI_IsLocalComputer( servername ) && (user_info = get_account_provider_proc( "AccountProviderUserGetInfo" )))
+    {
+        TRACE("%s %s %ld %p\n", debugstr_w(servername), debugstr_w(username), level, bufptr);
+        return user_info( username, level, bufptr );
+    }
     NET_API_STATUS status;
     TRACE("(%s, %s, %ld, %p)\n", debugstr_w(servername), debugstr_w(username),
           level, bufptr);
@@ -1548,6 +1589,13 @@ NetUserGetLocalGroups(LPCWSTR servername, LPCWSTR username, DWORD level,
                       DWORD flags, LPBYTE* bufptr, DWORD prefmaxlen,
                       LPDWORD entriesread, LPDWORD totalentries)
 {
+    NET_API_STATUS (WINAPI *user_groups)( const WCHAR *, DWORD, DWORD, LPBYTE *, DWORD, LPDWORD, LPDWORD );
+
+    if (NETAPI_IsLocalComputer( servername ) && (user_groups = get_account_provider_proc( "AccountProviderUserGetLocalGroups" )))
+    {
+        TRACE("%s %s %ld %08lx %p %ld\n", debugstr_w(servername), debugstr_w(username), level, flags, bufptr, prefmaxlen);
+        return user_groups( username, level, flags, bufptr, prefmaxlen, entriesread, totalentries );
+    }
     static const WCHAR admins[] = L"Administrators";
     NET_API_STATUS status;
     LPWSTR currentuser;
@@ -1601,6 +1649,23 @@ NetUserGetLocalGroups(LPCWSTR servername, LPCWSTR username, DWORD level,
 }
 
 /************************************************************
+ *                NetUserSetInfo  (NETAPI32.@)
+ */
+NET_API_STATUS WINAPI NetUserSetInfo( LPCWSTR servername, LPCWSTR username, DWORD level, LPBYTE buf,
+                                      LPDWORD parm_err )
+{
+    NET_API_STATUS (WINAPI *set_info)( const WCHAR *, DWORD, LPBYTE, LPDWORD );
+
+    TRACE("%s %s %ld %p %p\n", debugstr_w(servername), debugstr_w(username), level, buf, parm_err);
+
+    if (NETAPI_IsLocalComputer( servername ) && (set_info = get_account_provider_proc( "AccountProviderUserSetInfo" )))
+        return set_info( username, level, buf, parm_err );
+
+    FIXME("%s %s %ld %p %p: stub\n", debugstr_w(servername), debugstr_w(username), level, buf, parm_err);
+    return ERROR_NOT_SUPPORTED;
+}
+
+/************************************************************
  *                NetUserEnum  (NETAPI32.@)
  */
 NET_API_STATUS WINAPI
@@ -1608,6 +1673,13 @@ NetUserEnum(LPCWSTR servername, DWORD level, DWORD filter, LPBYTE* bufptr,
             DWORD prefmaxlen, LPDWORD entriesread, LPDWORD totalentries,
             LPDWORD resume_handle)
 {
+    NET_API_STATUS (WINAPI *enum_users)( DWORD, DWORD, LPBYTE *, DWORD, LPDWORD, LPDWORD, LPDWORD );
+
+    if (NETAPI_IsLocalComputer( servername ) && (enum_users = get_account_provider_proc( "AccountProviderUserEnum" )))
+    {
+        TRACE("%s %lu 0x%lx %p %lu\n", debugstr_w(servername), level, filter, bufptr, prefmaxlen);
+        return enum_users( level, filter, bufptr, prefmaxlen, entriesread, totalentries, resume_handle );
+    }
     NET_API_STATUS status;
     WCHAR user[UNLEN + 1];
     DWORD size, len = ARRAY_SIZE(user);
@@ -2395,6 +2467,13 @@ NET_API_STATUS WINAPI NetLocalGroupAddMembers(
     LPBYTE buf,
     DWORD totalentries)
 {
+    NET_API_STATUS (WINAPI *del_members)( const WCHAR *, DWORD, LPBYTE, DWORD );
+
+    if (NETAPI_IsLocalComputer( servername ) && (del_members = get_account_provider_proc( "AccountProviderLocalGroupDelMembers" )))
+    {
+        TRACE("%s %s %ld %p %ld\n", debugstr_w(servername), debugstr_w(groupname), level, buf, totalentries);
+        return del_members( groupname, level, buf, totalentries );
+    }
     FIXME("(%s %s %ld %p %ld) stub!\n", debugstr_w(servername),
           debugstr_w(groupname), level, buf, totalentries);
     return NERR_Success;
@@ -2434,6 +2513,13 @@ NET_API_STATUS WINAPI NetLocalGroupDelMembers(
     LPBYTE buf,
     DWORD totalentries)
 {
+    NET_API_STATUS (WINAPI *add_members)( const WCHAR *, DWORD, LPBYTE, DWORD );
+
+    if (NETAPI_IsLocalComputer( servername ) && (add_members = get_account_provider_proc( "AccountProviderLocalGroupAddMembers" )))
+    {
+        TRACE("%s %s %ld %p %ld\n", debugstr_w(servername), debugstr_w(groupname), level, buf, totalentries);
+        return add_members( groupname, level, buf, totalentries );
+    }
     FIXME("(%s %s %ld %p %ld) stub!\n", debugstr_w(servername),
           debugstr_w(groupname), level, buf, totalentries);
     return NERR_Success;
@@ -2451,6 +2537,13 @@ NET_API_STATUS WINAPI NetLocalGroupEnum(
     LPDWORD totalentries,
     PDWORD_PTR resumehandle)
 {
+    NET_API_STATUS (WINAPI *enum_groups)( DWORD, LPBYTE *, DWORD, LPDWORD, LPDWORD, LPDWORD );
+
+    if (NETAPI_IsLocalComputer( servername ) && (enum_groups = get_account_provider_proc( "AccountProviderLocalGroupEnum" )))
+    {
+        TRACE("%s %ld %p %ld\n", debugstr_w(servername), level, bufptr, prefmaxlen);
+        return enum_groups( level, bufptr, prefmaxlen, entriesread, totalentries, (LPDWORD)resumehandle );
+    }
     FIXME("(%s %ld %p %ld %p %p %p) stub!\n", debugstr_w(servername),
           level, bufptr, prefmaxlen, entriesread, totalentries, resumehandle);
     *entriesread = 0;
@@ -2467,6 +2560,13 @@ NET_API_STATUS WINAPI NetLocalGroupGetInfo(
     DWORD level,
     LPBYTE* bufptr)
 {
+    NET_API_STATUS (WINAPI *group_info)( const WCHAR *, DWORD, LPBYTE * );
+
+    if (NETAPI_IsLocalComputer( servername ) && (group_info = get_account_provider_proc( "AccountProviderLocalGroupGetInfo" )))
+    {
+        TRACE("%s %s %ld %p\n", debugstr_w(servername), debugstr_w(groupname), level, bufptr);
+        return group_info( groupname, level, bufptr );
+    }
     static const WCHAR commentW[] = L"No comment";
     LOCALGROUP_INFO_1* info;
     DWORD size;
@@ -2501,6 +2601,13 @@ NET_API_STATUS WINAPI NetLocalGroupGetMembers(
     LPDWORD totalentries,
     PDWORD_PTR resumehandle)
 {
+    NET_API_STATUS (WINAPI *members)( const WCHAR *, DWORD, LPBYTE *, DWORD, LPDWORD, LPDWORD, LPDWORD );
+
+    if (NETAPI_IsLocalComputer( servername ) && (members = get_account_provider_proc( "AccountProviderLocalGroupGetMembers" )))
+    {
+        TRACE("%s %s %ld %p %ld\n", debugstr_w(servername), debugstr_w(localgroupname), level, bufptr, prefmaxlen);
+        return members( localgroupname, level, bufptr, prefmaxlen, entriesread, totalentries, (LPDWORD)resumehandle );
+    }
     FIXME("(%s %s %ld %p %ld, %p %p %p) stub!\n", debugstr_w(servername),
           debugstr_w(localgroupname), level, bufptr, prefmaxlen, entriesread,
           totalentries, resumehandle);
