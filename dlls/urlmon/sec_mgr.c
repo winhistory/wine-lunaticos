@@ -33,6 +33,7 @@
 #include "shlwapi.h"
 
 #include "wine/debug.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(urlmon);
 static const WCHAR wszZonesKey[] =
@@ -1411,6 +1412,13 @@ static ULONG WINAPI ZoneMgrImpl_Release(IInternetZoneManagerEx2* iface)
 /********************************************************************
  *      IInternetZoneManager_GetZoneAttributes
  */
+/* The XP shell's prefix has the media's names and descriptions of the
+ * standard zones in the registry. */
+static BOOL registry_zone_names(void)
+{
+    return win4wine_shell() == WIN4WINE_SHELL_XP;
+}
+
 static HRESULT WINAPI ZoneMgrImpl_GetZoneAttributes(IInternetZoneManagerEx2* iface,
                                                     DWORD dwZone,
                                                     ZONEATTRIBUTES* pZoneAttributes)
@@ -1433,7 +1441,14 @@ static HRESULT WINAPI ZoneMgrImpl_GetZoneAttributes(IInternetZoneManagerEx2* ifa
     if (FAILED(hr))
         TRACE("Zone %ld not in HKLM\n", dwZone);
 
-    if (dwZone < 5) {
+    if (dwZone < 5 && registry_zone_names()) {
+        /* as Windows: the names that the shell's own urlmon.dll registered,
+         * in the media's language */
+        get_string_from_reg(hcu, hklm, L"DisplayName",
+                            pZoneAttributes->szDisplayName, ARRAY_SIZE(pZoneAttributes->szDisplayName));
+        get_string_from_reg(hcu, hklm, L"Description",
+                            pZoneAttributes->szDescription, ARRAY_SIZE(pZoneAttributes->szDescription));
+    } else if (dwZone < 5) {
         /* For the standard zones (0-4), ignore the name and description in the registry and return
          * a name and description in the user's own language. */
         LoadStringW(urlmon_instance, IDS_SEC_ZONE0_NAME + dwZone,
