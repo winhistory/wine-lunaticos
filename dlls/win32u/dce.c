@@ -972,7 +972,7 @@ static void update_visible_region( struct dce *dce )
     HWND top_win = 0;
     DWORD flags = dce->flags;
     DWORD paint_flags = 0;
-    size_t size = 256;
+    size_t size = 4096;  /* 256 rectangles: a visible region cut by a shaped window fits, so one request */
     RECT win_rect, top_rect;
     WND *win;
 
