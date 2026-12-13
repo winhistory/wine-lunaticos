@@ -1824,6 +1824,12 @@ void set_fd_user( struct fd *fd, const struct fd_ops *user_ops, struct object *u
     fd->user   = user;
 }
 
+/* the path the fd was opened by, or NULL */
+const char *get_fd_unix_name( struct fd *fd )
+{
+    return fd->unix_name;
+}
+
 char *dup_fd_name( struct fd *root, const char *name )
 {
     char *ret;
@@ -2639,8 +2645,9 @@ int store_dacl( int unix_fd, const struct security_descriptor *sd )
     return store_dacl_control( unix_fd, sd, sd->control );
 }
 
-/* returns a copy of mode_sd with the stored DACL, or NULL if there is none or it is broken */
-struct security_descriptor *get_stored_dacl_sd( int unix_fd, const struct security_descriptor *mode_sd )
+/* returns a copy of mode_sd with the stored DACL, or NULL if there is none or it is broken; NEW_RULES tells whether
+ * it carries the mark */
+struct security_descriptor *get_stored_dacl_sd( int unix_fd, const struct security_descriptor *mode_sd, int *new_rules )
 {
     struct security_descriptor *sd = NULL;
     const struct acl *dacl;
@@ -2655,6 +2662,7 @@ struct security_descriptor *get_stored_dacl_sd( int unix_fd, const struct securi
     memcpy( &control, buffer, sizeof(control) );
     dacl = (const struct acl *)(buffer + sizeof(control));
     if (dacl->size != size - sizeof(control)) goto done;
+    *new_rules = !!(control & STORED_DACL_NEW_RULES);
 
     if (!(sd = mem_alloc( sizeof(*sd) + mode_sd->owner_len + mode_sd->group_len + dacl->size ))) goto done;
     sd->control = SE_DACL_PRESENT | (control & (SE_DACL_AUTO_INHERITED | SE_DACL_PROTECTED));

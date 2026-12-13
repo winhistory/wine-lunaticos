@@ -168,7 +168,9 @@ extern void file_set_error(void);
 extern struct security_descriptor *mode_to_sd( mode_t mode, const struct sid *user, const struct sid *group );
 extern mode_t sd_to_mode( const struct security_descriptor *sd, const struct sid *owner );
 extern int store_dacl( int unix_fd, const struct security_descriptor *sd );
-extern struct security_descriptor *get_stored_dacl_sd( int unix_fd, const struct security_descriptor *mode_sd );
+extern struct security_descriptor *get_stored_dacl_sd( int unix_fd, const struct security_descriptor *mode_sd,
+                                                      int *new_rules );
+extern const char *get_fd_unix_name( struct fd *fd );
 extern int is_file_executable( const char *name );
 
 struct stat;
@@ -190,8 +192,8 @@ extern int read_unix_acl( int fd, const struct stat *st, int is_default, struct 
 extern int write_unix_acl( int fd, const struct stat *st, int is_default, const struct unix_acl *acl );
 extern int sd_to_unix_acl( const struct security_descriptor *sd, const struct stat *st,
                            struct unix_acl *access, struct unix_acl *def );
-extern struct security_descriptor *unix_sd( int unix_fd, const struct stat *st );
-extern int set_unix_sd( int unix_fd, const struct stat *st, const struct security_descriptor *sd,
+extern struct security_descriptor *shown_sd( int unix_fd, const struct stat *st, const char *name );
+extern int set_unix_sd( int unix_fd, const struct stat *st, const char *name, const struct security_descriptor *sd,
                         unsigned int set_info );
 extern int store_dacl_control( int unix_fd, const struct security_descriptor *sd, unsigned int control );
 extern void remove_stored_dacl( int unix_fd );

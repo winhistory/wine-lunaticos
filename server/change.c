@@ -322,7 +322,7 @@ static struct security_descriptor *dir_get_sd( struct object *obj )
     struct dir *dir = (struct dir *)obj;
     int unix_fd;
     struct stat st;
-    struct security_descriptor *sd, *stored;
+    struct security_descriptor *sd;
     assert( obj->ops == &dir_ops );
 
     unix_fd = get_dir_unix_fd( dir );
@@ -337,13 +337,8 @@ static struct security_descriptor *dir_get_sd( struct object *obj )
         (st.st_uid == dir->uid))
         return obj->sd;
 
-    sd = unix_sd( unix_fd, &st );
+    sd = shown_sd( unix_fd, &st, NULL );
     if (!sd) return obj->sd;
-    if ((stored = get_stored_dacl_sd( unix_fd, sd )))
-    {
-        free( sd );
-        sd = stored;
-    }
 
     dir->mode = st.st_mode;
     dir->uid = st.st_uid;
@@ -387,7 +382,7 @@ static int dir_set_sd( struct object *obj, const struct security_descriptor *sd,
 
     if ((set_info & DACL_SECURITY_INFORMATION) && win4wine_shell() == WIN4WINE_SHELL_XP)
     {
-        if (!set_unix_sd( unix_fd, &st, sd, set_info )) return 0;
+        if (!set_unix_sd( unix_fd, &st, NULL, sd, set_info )) return 0;
         free( obj->sd );
         obj->sd = NULL;
     }
