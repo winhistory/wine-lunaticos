@@ -1306,17 +1306,20 @@ static void draw_caption_bar( HDC hdc, const RECT *rect, DWORD style, BOOL activ
         if ((style & WS_SYSMENU) && ((style & WS_MAXIMIZEBOX) || (style & WS_MINIMIZEBOX)))
             buttons_size += 2 * (get_system_metrics( SM_CXSIZE ) + 1);
 
-        /* area behind icon; solid filled with left color */
+        /* area behind icon; solid filled with left color. Measured on XP (a
+         * classic caption through SetWindowTheme) and by PR #14 on Windows 2000:
+         * it is as wide as the caption bar is high, and the gradient ends 2
+         * pixels short of the buttons' area */
         vertices[0].x = rect->left;
         vertices[0].y = rect->top;
         if (style & WS_SYSMENU)
-            vertices[1].x = min( rect->left + get_system_metrics( SM_CXSMICON ), rect->right );
+            vertices[1].x = min( rect->left + (rect->bottom - rect->top), rect->right );
         else
             vertices[1].x = vertices[0].x;
         vertices[1].y = rect->bottom;
 
         /* area behind text; gradient */
-        vertices[2].x = max( vertices[1].x, rect->right - buttons_size );
+        vertices[2].x = max( vertices[1].x, rect->right - buttons_size + 2 );
         vertices[2].y = rect->top;
 
         /* area behind buttons; solid filled with right color */
