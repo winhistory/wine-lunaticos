@@ -874,6 +874,67 @@ static void translate( POINT *pt, UINT count, const XFORM *xform )
 
 
 /***********************************************************************
+ *           copy_banded_rects
+ *
+ * Fill an empty region from rectangles that are already y-x banded: sorted by top, the rectangles of a band
+ * share top and bottom and are sorted by left without touching, and the bands do not overlap. The wineserver's
+ * visible and window regions and GetRegionData's output have this form. Touching bands with the same spans are
+ * merged, as REGION_Coalesce does, so the region is the one a union per rectangle gives, but in one pass instead
+ * of a quadratic one. Returns FALSE, with the region left empty, for any other list.
+ */
+static BOOL copy_banded_rects( WINEREGION *obj, const RECT *rects, DWORD count )
+{
+    const RECT *band = rects, *end = rects + count, *rect;
+    RECT *out = obj->rects, *prev = NULL;  /* the last band written */
+    INT prev_count = 0;
+
+    if (!count || count > obj->size) return FALSE;
+    while (band < end)
+    {
+        const RECT *band_end;
+
+        if (band->top >= band->bottom) return FALSE;
+        if (prev && band->top < prev->bottom) return FALSE;
+        for (rect = band; rect < end && rect->top == band->top; rect++)
+        {
+            if (rect->left >= rect->right || rect->bottom != band->bottom) return FALSE;
+            if (rect > band && rect->left <= rect[-1].right) return FALSE;
+        }
+        band_end = rect;
+
+        if (prev && band->top == prev->bottom && band_end - band == prev_count)
+        {
+            INT i;
+            for (i = 0; i < prev_count; i++)
+                if (prev[i].left != band[i].left || prev[i].right != band[i].right) break;
+            if (i == prev_count)
+            {
+                for (i = 0; i < prev_count; i++) prev[i].bottom = band->bottom;
+                band = band_end;
+                continue;
+            }
+        }
+        prev = out;
+        prev_count = band_end - band;
+        memcpy( out, band, prev_count * sizeof(*band) );
+        out += prev_count;
+        band = band_end;
+    }
+
+    obj->numRects = out - obj->rects;
+    obj->extents.top = obj->rects[0].top;
+    obj->extents.bottom = prev->bottom;
+    obj->extents.left = obj->rects[0].left;
+    obj->extents.right = obj->rects[0].right;
+    for (rect = obj->rects; rect < out; rect++)
+    {
+        obj->extents.left = min( obj->extents.left, rect->left );
+        obj->extents.right = max( obj->extents.right, rect->right );
+    }
+    return TRUE;
+}
+
+/***********************************************************************
  *           NtGdiExtCreateRegion   (win32u.@)
  *
  * Creates a region as specified by the transformation data and region data.
@@ -936,11 +997,14 @@ HRGN WINAPI NtGdiExtCreateRegion( const XFORM *xform, DWORD count, const RGNDATA
     if (!(obj = alloc_region( rgndata->rdh.nCount ))) return 0;
 
     pEndRect = (const RECT *)rgndata->Buffer + rgndata->rdh.nCount;
-    for(pCurRect = (const RECT *)rgndata->Buffer; pCurRect < pEndRect; pCurRect++)
+    if (!copy_banded_rects( obj, (const RECT *)rgndata->Buffer, rgndata->rdh.nCount ))
     {
-        if (pCurRect->left < pCurRect->right && pCurRect->top < pCurRect->bottom)
+        for(pCurRect = (const RECT *)rgndata->Buffer; pCurRect < pEndRect; pCurRect++)
         {
-            if (!REGION_UnionRectWithRegion( pCurRect, obj )) goto done;
+            if (pCurRect->left < pCurRect->right && pCurRect->top < pCurRect->bottom)
+            {
+                if (!REGION_UnionRectWithRegion( pCurRect, obj )) goto done;
+            }
         }
     }
     hrgn = alloc_gdi_handle( &obj->obj, NTGDI_OBJ_REGION, &region_funcs );
