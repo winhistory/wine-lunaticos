@@ -2116,6 +2116,14 @@ static HBITMAP BITMAP_Load( HINSTANCE instance, LPCWSTR name,
     memcpy(fix_info, info, size);
 
     pix = *((LPBYTE)info + size);
+    /* A run-length encoded bitmap's first pixel is its first run's colour,
+     * or the first pixel of an absolute run; its first byte is a count. */
+    if (compr_dummy == BI_RLE8 || compr_dummy == BI_RLE4)
+    {
+        const BYTE *rle = (const BYTE *)info + size;
+        if (rle[0]) pix = rle[1];
+        else if (rle[1] >= 3) pix = rle[2];
+    }
     DIB_FixColorsToLoadflags(fix_info, loadflags, pix);
 
     memcpy(scaled_info, fix_info, size);
