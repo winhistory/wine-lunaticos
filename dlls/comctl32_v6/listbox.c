@@ -2977,6 +2977,8 @@ static LRESULT CALLBACK LISTBOX_WindowProc( HWND hwnd, UINT msg, WPARAM wParam, 
         return (LRESULT)descr->font;
     case WM_SETFONT:
         LISTBOX_SetFont( descr, (HFONT)wParam );
+        /* Windows fits an integral height list box to its new item height */
+        if (!IS_OWNERDRAW(descr)) LISTBOX_UpdateSize( descr );
         if (lParam) InvalidateRect( descr->self, 0, TRUE );
         return 0;
     case WM_SETFOCUS:
