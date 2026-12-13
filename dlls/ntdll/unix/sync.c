@@ -2523,6 +2523,30 @@ NTSTATUS WINAPI NtQuerySystemTime( LARGE_INTEGER *time )
 }
 
 
+/* win4wine: the settings helper turned the Linux system's network time
+ * synchronization off to set the clock by hand (exit status 2): the time
+ * service's setting says so too, as Internet Time shows it (Wine's W32Time
+ * service sees the change and finds Linux as it says). */
+static void time_service_nosync(void)
+{
+    static const char path[] = "\\Registry\\Machine\\System\\CurrentControlSet\\Services\\W32Time\\Parameters";
+    WCHAR pathW[sizeof(path)], nameW[5], valueW[7];
+    OBJECT_ATTRIBUTES attr;
+    UNICODE_STRING name;
+    HANDLE key;
+
+    ascii_to_unicode( pathW, path, sizeof(path) );
+    init_unicode_string( &name, pathW );
+    InitializeObjectAttributes( &attr, &name, OBJ_CASE_INSENSITIVE, 0, NULL );
+    if (NtOpenKey( &key, KEY_SET_VALUE, &attr )) return;
+    ascii_to_unicode( nameW, "Type", sizeof(nameW) / sizeof(WCHAR) );
+    ascii_to_unicode( valueW, "NoSync", sizeof(valueW) / sizeof(WCHAR) );
+    init_unicode_string( &name, nameW );
+    NtSetValueKey( key, &name, 0, REG_SZ, valueW, sizeof(valueW) );
+    NtClose( key );
+}
+
+
 /***********************************************************************
  *              NtSetSystemTime (NTDLL.@)
  */
@@ -2548,7 +2572,12 @@ NTSTATUS WINAPI NtSetSystemTime( const LARGE_INTEGER *new, LARGE_INTEGER *old )
         if (ticks < 0) return STATUS_INVALID_PARAMETER;
         snprintf( seconds, sizeof(seconds), "%lld.%07lld", (long long)(ticks / TICKSPERSEC),
                   (long long)(ticks % TICKSPERSEC) );
-        return __wine_unix_spawnvp( argv, TRUE ) ? STATUS_PRIVILEGE_NOT_HELD : STATUS_SUCCESS;
+        switch (__wine_unix_spawnvp( argv, TRUE ))
+        {
+        case 0: return STATUS_SUCCESS;
+        case 2: time_service_nosync(); return STATUS_SUCCESS;
+        default: return STATUS_PRIVILEGE_NOT_HELD;
+        }
     }
     ERR( "not allowed: difference %d ms\n", (int)(diff / 10000) );
     return STATUS_PRIVILEGE_NOT_HELD;
