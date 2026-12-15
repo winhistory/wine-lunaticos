@@ -1211,7 +1211,18 @@ static void handle_wm_normal_hints_notify( HWND hwnd, XPropertyEvent *event )
     if (!(data = get_win_data( hwnd ))) return;
     if ((hints = XAllocSizeHints()))
     {
-        if (event->state == PropertyNewValue) XGetWMNormalHints( event->display, event->window, hints, &len );
+        /* Our own write, or an older one: the property holds what we wrote last, since requests on
+         * our connection are processed in order and only the client sets its WM_NORMAL_HINTS.
+         * Reading it back cost a round trip in every move, as the hints carry the position. */
+        if (event->state == PropertyNewValue && data->wm_normal_hints_serial &&
+            event->serial <= data->wm_normal_hints_serial)
+        {
+            TRACE( "window %p/%lx, WM_NORMAL_HINTS/%lu of our own write, not read back\n", hwnd,
+                   event->window, event->serial );
+            *hints = data->pending_state.wm_normal_hints;
+            len = sizeof(*hints);
+        }
+        else if (event->state == PropertyNewValue) XGetWMNormalHints( event->display, event->window, hints, &len );
         if (len < sizeof(*hints)) memset( (char *)hints + len, 0, sizeof(*hints) - len );
         window_wm_normal_hints_notify( data, event->serial, hints );
         XFree( hints );
