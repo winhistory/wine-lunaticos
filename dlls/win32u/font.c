@@ -6478,6 +6478,9 @@ static BOOL remove_system_font_resource( LPCWSTR file, DWORD flags )
     return ret;
 }
 
+/* changes whenever this process adds or removes fonts */
+LONG font_resource_serial;
+
 static int add_font_resource( LPCWSTR file, DWORD flags )
 {
     int ret = 0;
@@ -6494,6 +6497,7 @@ static int add_font_resource( LPCWSTR file, DWORD flags )
     else if (!wcschr( file, '\\' ))
         ret = add_system_font_resource( file, ADDFONT_ALLOW_BITMAP | ADDFONT_ADD_RESOURCE );
 
+    if (ret) InterlockedIncrement( &font_resource_serial );
     return ret;
 }
 
@@ -6511,6 +6515,7 @@ static BOOL remove_font_resource( LPCWSTR file, DWORD flags )
     else if (!wcschr( file, '\\' ))
         ret = remove_system_font_resource( file, ADDFONT_ALLOW_BITMAP | ADDFONT_ADD_RESOURCE );
 
+    if (ret) InterlockedIncrement( &font_resource_serial );
     return ret;
 }
 
@@ -6878,6 +6883,7 @@ HANDLE WINAPI NtGdiAddFontMemResourceEx( void *ptr, DWORD size, void *dv, ULONG 
         free( copy );
         return NULL;
     }
+    InterlockedIncrement( &font_resource_serial );
 
     /* FIXME: is the handle only for use in RemoveFontMemResourceEx or should it be a true handle?
      * For now return something unique but quite random

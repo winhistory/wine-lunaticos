@@ -5565,14 +5565,42 @@ LONG get_char_dimensions( HDC hdc, TEXTMETRICW *metric, int *height )
     return (sz.cx / 26 + 1) / 2;
 }
 
+/* Fonts measured by get_text_metr_size. SPI_GETNONCLIENTMETRICS measures three of them, and every
+ * window move or resize asks for it several times (get_min_max_info), so they are kept: the
+ * LOGFONTW (whose height already carries the DPI) and the fonts this process has decide the
+ * result. Only used with the display DC, so display_dc_lock guards it. */
+static struct
+{
+    LOGFONTW    lf;
+    LONG        serial;
+    TEXTMETRICW tm;
+    UINT        size;
+} text_metr_cache[6];
+static unsigned int text_metr_cache_count, text_metr_cache_next;
+
+static BOOL same_logfont( const LOGFONTW *a, const LOGFONTW *b )
+{
+    return !memcmp( a, b, offsetof( LOGFONTW, lfFaceName )) &&
+           !wcsncmp( a->lfFaceName, b->lfFaceName, LF_FACESIZE );
+}
+
 /* get text metrics and/or "average" char width of the specified logfont
  * for the specified dc */
 static void get_text_metr_size( HDC hdc, LOGFONTW *lf, TEXTMETRICW *metric, UINT *psz )
 {
     HFONT hfont, hfontsav;
     TEXTMETRICW tm;
-    UINT ret;
+    UINT ret, i;
+    LONG serial = ReadNoFence( &font_resource_serial );
+
     if (!metric) metric = &tm;
+    for (i = 0; i < text_metr_cache_count; i++)
+    {
+        if (text_metr_cache[i].serial != serial || !same_logfont( &text_metr_cache[i].lf, lf )) continue;
+        *metric = text_metr_cache[i].tm;
+        if (psz) *psz = text_metr_cache[i].size;
+        return;
+    }
     hfont = NtGdiHfontCreate( lf, sizeof(*lf), 0, 0, NULL );
     if (!hfont || !(hfontsav = NtGdiSelectFont( hdc, hfont )))
     {
@@ -5585,6 +5613,15 @@ static void get_text_metr_size( HDC hdc, LOGFONTW *lf, TEXTMETRICW *metric, UINT
     if (psz) *psz = ret ? ret : 10;
     NtGdiSelectFont( hdc, hfontsav );
     NtGdiDeleteObjectApp( hfont );
+    if (!ret) return;
+
+    i = text_metr_cache_next;
+    text_metr_cache_next = (i + 1) % ARRAY_SIZE(text_metr_cache);
+    if (text_metr_cache_count < ARRAY_SIZE(text_metr_cache)) text_metr_cache_count++;
+    text_metr_cache[i].lf = *lf;
+    text_metr_cache[i].serial = serial;
+    text_metr_cache[i].tm = *metric;
+    text_metr_cache[i].size = ret;
 }
 
 DWORD get_dialog_base_units(void)
