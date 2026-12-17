@@ -13,8 +13,8 @@
 15 stub -noname DumpLoadedThemeToTextFile
 16 stdcall -noname OpenThemeDataFromFile(ptr ptr wstr long)
 17 stub -noname OpenThemeFileFromData
-18 stdcall -noname GetThemeSysSize96(ptr long) GetThemeSysSize
-19 stdcall -noname GetThemeSysFont96(ptr long ptr) GetThemeSysFont
+18 stdcall -noname GetThemeSysSize96(ptr long)
+19 stdcall -noname GetThemeSysFont96(ptr long ptr)
 20 stub -noname SessionAllocate
 21 stub -noname SessionFree
 22 stub -noname ThemeHooksOn

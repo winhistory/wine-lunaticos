@@ -29,6 +29,7 @@
 #include "vssym32.h"
 
 #include "msstyles.h"
+#include "wine/win4wine.h"
 
 #include "wine/debug.h"
 
@@ -46,7 +47,7 @@ BOOL WINAPI GetThemeSysBool(HTHEME hTheme, int iBoolID)
     TRACE("(%p, %d)\n", hTheme, iBoolID);
     SetLastError(0);
     if(hTheme) {
-        if((tp = MSSTYLES_FindMetric(TMT_BOOL, iBoolID))) {
+        if((tp = MSSTYLES_FindThemeMetric(hTheme, TMT_BOOL, iBoolID))) {
             hr = MSSTYLES_GetPropertyBool(tp, &ret);
             if(SUCCEEDED(hr))
                 return ret;
@@ -77,7 +78,7 @@ COLORREF WINAPI GetThemeSysColor(HTHEME hTheme, int iColorID)
     SetLastError(0);
     if(hTheme) {
         if(iColorID >= 0 && iColorID <= TMT_LASTCOLOR - TMT_FIRSTCOLOR
-           && (tp = MSSTYLES_FindMetric(TMT_COLOR, TMT_FIRSTCOLOR + iColorID))) {
+           && (tp = MSSTYLES_FindThemeMetric(hTheme, TMT_COLOR, TMT_FIRSTCOLOR + iColorID))) {
             COLORREF color;
             hr = MSSTYLES_GetPropertyColor(tp, &color);
             if(SUCCEEDED(hr))
@@ -108,7 +109,7 @@ HRESULT WINAPI GetThemeSysFont(HTHEME hTheme, int iFontID, LOGFONTW *plf)
 
     TRACE("(%p, %d)\n", hTheme, iFontID);
     if(hTheme) {
-        if((tp = MSSTYLES_FindMetric(TMT_FONT, iFontID))) {
+        if((tp = MSSTYLES_FindThemeMetric(hTheme, TMT_FONT, iFontID))) {
             HDC hdc = GetDC(NULL);
             hr = MSSTYLES_GetPropertyFont(tp, hdc, plf);
             if (SUCCEEDED(hr)) UXTHEME_GetExternalFont(hTheme, hdc, iFontID, plf);
@@ -155,9 +156,40 @@ HRESULT WINAPI GetThemeSysInt(HTHEME hTheme, int iIntID, int *piValue)
         WARN("Unknown IntID: %d\n", iIntID);
         return STG_E_INVALIDPARAMETER;
     }
-    if((tp = MSSTYLES_FindMetric(TMT_INT, iIntID)))
+    if((tp = MSSTYLES_FindThemeMetric(hTheme, TMT_INT, iIntID)))
         return MSSTYLES_GetPropertyInt(tp, piValue);
     return E_PROP_ID_UNSUPPORTED;
+}
+
+static int screen_dpi(void)
+{
+    HDC hdc = GetDC(NULL);
+    int dpi = GetDeviceCaps(hdc, LOGPIXELSY);
+    ReleaseDC(NULL, hdc);
+    return dpi ? dpi : 96;
+}
+
+/***********************************************************************
+ *      GetThemeSysFont96                                   (UXTHEME.19)
+ *
+ * The font as GetThemeSysFont gives it, for 96 DPI. XP's Display
+ * Properties scale these to the DPI when they apply a visual style: at 120
+ * DPI the reference XP machine gives Luna's caption font as -13 here and
+ * -16 from GetThemeSysFont, and E_HANDLE without a theme. Given the
+ * latter's, its caption font grew twice (-21). Other shells keep
+ * GetThemeSysFont's.
+ */
+HRESULT WINAPI GetThemeSysFont96(HTHEME theme, int id, LOGFONTW *font)
+{
+    HRESULT hr;
+    int dpi;
+
+    TRACE("(%p, %d)\n", theme, id);
+    if (win4wine_shell() != WIN4WINE_SHELL_XP) return GetThemeSysFont(theme, id, font);
+    if (!theme) return E_HANDLE;
+    if (FAILED(hr = GetThemeSysFont(theme, id, font))) return hr;
+    if ((dpi = screen_dpi()) != 96 && font->lfHeight < 0) font->lfHeight = MulDiv(font->lfHeight, 96, dpi);
+    return S_OK;
 }
 
 /***********************************************************************
@@ -189,8 +221,12 @@ int WINAPI GetThemeSysSize(HTHEME hTheme, int iSizeID)
         }
         SetLastError(0);
         if(id != -1) {
-            if((tp = MSSTYLES_FindMetric(TMT_SIZE, id))) {
+            if((tp = MSSTYLES_FindThemeMetric(hTheme, TMT_SIZE, id))) {
                 if(SUCCEEDED(MSSTYLES_GetPropertyInt(tp, &i))) {
+                    /* XP gives a style's sizes for the DPI: Luna's scroll
+                     * bar width of 17 is 21 at 120 DPI on the reference XP
+                     * machine (GetThemeSysSize96 gives 17) */
+                    if (win4wine_shell() == WIN4WINE_SHELL_XP) i = MulDiv(i, screen_dpi(), 96);
                     return i;
                 }
             }
@@ -219,7 +255,7 @@ HRESULT WINAPI GetThemeSysString(HTHEME hTheme, int iStringID,
         WARN("Unknown StringID: %d\n", iStringID);
         return STG_E_INVALIDPARAMETER;
     }
-    if((tp = MSSTYLES_FindMetric(TMT_STRING, iStringID)))
+    if((tp = MSSTYLES_FindThemeMetric(hTheme, TMT_STRING, iStringID)))
         return MSSTYLES_GetPropertyString(tp, pszStringBuff, cchMaxStringChars);
     return E_PROP_ID_UNSUPPORTED;
 }
@@ -258,4 +294,23 @@ HRESULT WINAPI GetThemeTransitionDuration(HTHEME hTheme, int iPartId, int iState
 
     *pdwDuration = intlist.iValues[1 + intlist.iValues[0] * (iStateIdFrom - 1) + (iStateIdTo - 1)];
     return S_OK;
+}
+
+/***********************************************************************
+ *      GetThemeSysSize96                                   (UXTHEME.18)
+ *
+ * The size as GetThemeSysSize gives it, for 96 DPI: the style's own value
+ * (Luna's scroll bar width of 17 at 120 DPI on the reference XP machine),
+ * or 0 without a theme. Other shells keep GetThemeSysSize's.
+ */
+int WINAPI GetThemeSysSize96(HTHEME theme, int id)
+{
+    int size, dpi;
+
+    TRACE("(%p, %d)\n", theme, id);
+    if (win4wine_shell() != WIN4WINE_SHELL_XP) return GetThemeSysSize(theme, id);
+    if (!theme) return 0;
+    size = GetThemeSysSize(theme, id);
+    if ((dpi = screen_dpi()) != 96) size = MulDiv(size, 96, dpi);
+    return size;
 }

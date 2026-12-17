@@ -692,6 +692,36 @@ PTHEME_PROPERTY MSSTYLES_FindMetric(int iPropertyPrimitive, int iPropertyId)
 }
 
 /***********************************************************************
+ *      MSSTYLES_FindThemeMetric
+ *
+ * Find a metric property of the theme file a theme handle belongs to. On
+ * Windows the GetThemeSys* functions read the metrics of the handle's theme:
+ * XP's Display Properties opens a visual style that is not applied yet
+ * (OpenThemeDataFromFile) and reads its colours from it to apply them.
+ * Handles of the active theme read the active theme's metrics, as before.
+ */
+PTHEME_PROPERTY MSSTYLES_FindThemeMetric(HTHEME theme, int iPropertyPrimitive, int iPropertyId)
+{
+    PTHEME_CLASS tc = theme;
+    PTHEME_FILE tf = NULL;
+
+    __TRY
+    {
+        if (tc->signature == THEME_CLASS_SIGNATURE && tc->refcount > 0)
+            tf = tc->tf;
+    }
+    __EXCEPT_PAGE_FAULT
+    {
+        tf = NULL;
+    }
+    __ENDTRY
+
+    if (!tf || tf == tfActiveTheme)
+        return MSSTYLES_FindMetric(iPropertyPrimitive, iPropertyId);
+    return MSSTYLES_FFindMetric(tf, iPropertyPrimitive, iPropertyId);
+}
+
+/***********************************************************************
  *      MSSTYLES_AddProperty
  *
  * Add a property to a part/state
@@ -764,6 +794,24 @@ static PTHEME_PROPERTY MSSTYLES_AddMetric(PTHEME_FILE tf, int iPropertyPrimitive
     cur->next = tf->metrics;
     tf->metrics = cur;
     return cur;
+}
+
+/* XP's sizes for a style's [SysMetrics] that do not give them, whatever the
+ * system's are: Luna's sizing border, caption button width and menu bar
+ * buttons are 1, 18, 18 and 19 at 96 DPI (GetThemeSysSize96 on the reference
+ * XP machine, also with other NONCLIENTMETRICS set). Its Display Properties
+ * apply these; without them the menu bars lost a row. */
+static void add_xp_default_sizes(PTHEME_FILE tf)
+{
+    static const struct { int id; const WCHAR *value; } sizes[] =
+    {
+        {TMT_SIZINGBORDERWIDTH, L"1"}, {TMT_CAPTIONBARWIDTH, L"18"},
+        {TMT_MENUBARWIDTH, L"18"}, {TMT_MENUBARHEIGHT, L"19"},
+    };
+    unsigned int i;
+
+    for (i = 0; i < ARRAY_SIZE(sizes); i++)
+        MSSTYLES_AddMetric(tf, TMT_SIZE, sizes[i].id, sizes[i].value, lstrlenW(sizes[i].value));
 }
 
 /* Color-related state for theme ini parsing */
@@ -1195,6 +1243,7 @@ static void MSSTYLES_ParseThemeIni(PTHEME_FILE tf, BOOL setMetrics)
                     TRACE("Unknown system metric %s\n", debugstr_w(szPropertyName));
                 }
             }
+            if (win4wine_shell() == WIN4WINE_SHELL_XP) add_xp_default_sizes(tf);
             if (setMetrics) 
             {
                 parse_apply_color (&colorState);
@@ -1829,7 +1878,12 @@ HRESULT MSSTYLES_GetPropertyFont(PTHEME_PROPERTY tp, HDC hdc, LOGFONTW *pFont)
 
     ZeroMemory(pFont, sizeof(LOGFONTW));
     hr = MSSTYLES_GetFont (lpCur, lpEnd, &lpCur, pFont);
-    if (SUCCEEDED (hr))
+    /* XP takes a style's font in pixels at 96 DPI and scales those: Luna's
+     * 10 point caption font is -13, and -16 at 120 DPI (GetThemeSysFont
+     * on the reference XP machine), where 10 points are 16.7 pixels */
+    if (SUCCEEDED (hr) && win4wine_shell() == WIN4WINE_SHELL_XP)
+        pFont->lfHeight = -MulDiv(MulDiv(pFont->lfHeight, 96, 72), GetDeviceCaps(hdc, LOGPIXELSY), 96);
+    else if (SUCCEEDED (hr))
         pFont->lfHeight = -MulDiv(pFont->lfHeight, GetDeviceCaps(hdc, LOGPIXELSY), 72);
 
     return hr;
