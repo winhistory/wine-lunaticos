@@ -5568,6 +5568,27 @@ static void normalize_nonclientmetrics( NONCLIENTMETRICSW *pncm)
     release_display_dc( hdc );
 }
 
+/* win4wine: XP keeps the fonts of WindowMetrics in pixels of the DPI they
+ * were set at, and gives and takes them as they are. When the DPI changes,
+ * its themeui.dll scales them, at logon and in Display Properties (which
+ * write the fonts for the new DPI from the old one), and notes the DPI in
+ * AppliedDPI: on the reference XP machine a caption font of -13 at 96 DPI
+ * is -16 at 120, and -13 again back at 96. Wine keeps them for 96 DPI and
+ * scales them to the system DPI; with XP's themeui.dll in the XP shell
+ * session they were scaled twice (-20 at 120 DPI, -10 back at 96). Here
+ * they are kept for the system DPI; a DPI unaware thread still gives and
+ * takes them for 96 DPI. */
+static BOOL fonts_at_system_dpi(void)
+{
+    return win4wine_shell() == WIN4WINE_SHELL_XP;
+}
+
+/* a font height of a thread's system DPI (96 when DPI unaware) as stored */
+static int font_height_to_store( int height )
+{
+    return fonts_at_system_dpi() ? muldiv( height, system_dpi, get_system_dpi() ) : map_from_system_dpi( height );
+}
+
 /* load a font (binary) parameter from the registry */
 static BOOL get_font_entry( union sysparam_all_entry *entry, UINT int_param, void *ptr_param, UINT dpi )
 {
@@ -5582,14 +5603,15 @@ static BOOL get_font_entry( union sysparam_all_entry *entry, UINT int_param, voi
         case sizeof(font):
             font.lfCharSet = DEFAULT_CHARSET;
             if (font.lfHeight > 0) /* positive height value means points ( inch/72 ) */
-                font.lfHeight = -muldiv( font.lfHeight, USER_DEFAULT_SCREEN_DPI, 72 );
+                font.lfHeight = -muldiv( font.lfHeight, fonts_at_system_dpi() ? system_dpi : USER_DEFAULT_SCREEN_DPI, 72 );
             entry->font.val = font;
             break;
         case sizeof(LOGFONT16): /* win9x-winME format */
             logfont16to32( (LOGFONT16 *)&font, &entry->font.val );
             entry->font.val.lfCharSet = DEFAULT_CHARSET;
             if (entry->font.val.lfHeight > 0)
-                entry->font.val.lfHeight = -muldiv( entry->font.val.lfHeight, USER_DEFAULT_SCREEN_DPI, 72 );
+                entry->font.val.lfHeight = -muldiv( entry->font.val.lfHeight,
+                                                    fonts_at_system_dpi() ? system_dpi : USER_DEFAULT_SCREEN_DPI, 72 );
             break;
         default:
             WARN( "Unknown format in key %s value %s\n",
@@ -5599,7 +5621,7 @@ static BOOL get_font_entry( union sysparam_all_entry *entry, UINT int_param, voi
         case 0: /* use the default GUI font */
             NtGdiExtGetObjectW( GetStockObject( DEFAULT_GUI_FONT ), sizeof(font), &font );
             font.lfCharSet = DEFAULT_CHARSET;
-            font.lfHeight = map_from_system_dpi( font.lfHeight );
+            font.lfHeight = font_height_to_store( font.lfHeight );
             font.lfWeight = entry->font.weight;
             entry->font.val = font;
             break;
@@ -5608,7 +5630,8 @@ static BOOL get_font_entry( union sysparam_all_entry *entry, UINT int_param, voi
         entry->hdr.loaded = TRUE;
     }
     font = entry->font.val;
-    font.lfHeight = map_to_dpi( font.lfHeight, dpi );
+    if (!fonts_at_system_dpi()) font.lfHeight = map_to_dpi( font.lfHeight, dpi );
+    else if (dpi && dpi != system_dpi) font.lfHeight = muldiv( font.lfHeight, dpi, system_dpi );
     lstrcpyW( font.lfFaceName, entry->font.fullname );
     *(LOGFONTW *)ptr_param = font;
     return TRUE;
@@ -5625,7 +5648,7 @@ static BOOL set_font_entry( union sysparam_all_entry *entry, UINT int_param, voi
     for (ptr = font.lfFaceName; ptr < font.lfFaceName + LF_FACESIZE && *ptr; ptr++);
     if (ptr < font.lfFaceName + LF_FACESIZE)
         memset( ptr, 0, (font.lfFaceName + LF_FACESIZE - ptr) * sizeof(WCHAR) );
-    if (font.lfHeight < 0) font.lfHeight = map_from_system_dpi( font.lfHeight );
+    if (font.lfHeight < 0) font.lfHeight = font_height_to_store( font.lfHeight );
 
     if (!save_entry( &entry->hdr, &font, sizeof(font), REG_BINARY, flags )) return FALSE;
     entry->font.val = font;
@@ -5639,7 +5662,7 @@ static BOOL init_font_entry( union sysparam_all_entry *entry )
 {
     NtGdiExtGetObjectW( GetStockObject( DEFAULT_GUI_FONT ), sizeof(entry->font.val), &entry->font.val );
     entry->font.val.lfCharSet = DEFAULT_CHARSET;
-    entry->font.val.lfHeight = map_from_system_dpi( entry->font.val.lfHeight );
+    entry->font.val.lfHeight = font_height_to_store( entry->font.val.lfHeight );
     entry->font.val.lfWeight = entry->font.weight;
     get_real_fontname( &entry->font.val, entry->font.fullname );
     return init_entry( &entry->hdr, &entry->font.val, sizeof(entry->font.val), REG_BINARY );
@@ -6133,6 +6156,10 @@ void sysparams_init(void)
         if (strstr( app_compat_flags, "DPIUNAWARE" )) NtUserSetProcessDpiAwarenessContext( NTUSER_DPI_UNAWARE, 0 );
     }
     free( app_compat_flags );
+
+    /* XP has no DPI virtualization: every program draws at the system DPI
+     * itself. Keep an explicit AppCompatFlags layer, ignore manifests. */
+    if (win4wine_external_shell()) NtUserSetProcessDpiAwarenessContext( NTUSER_DPI_SYSTEM_AWARE, 0 );
 }
 
 static BOOL update_desktop_wallpaper(void)
@@ -7083,6 +7110,35 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
 #undef WINE_SPI_WARN
 }
 
+/* Icon and cursor sizes of XP for the external shell, measured on XP with
+ * GetSystemMetrics at 96, 108, 120, 132, 144, 168, 192 and 216 DPI: XP keeps
+ * 32x32 icons at every DPI, its small icons are the menu button's width less
+ * two, rounded down to even, and its cursors double above 144 DPI. */
+static BOOL xp_dpi_metric( int index, UINT dpi, int *ret )
+{
+    if (!win4wine_external_shell()) return FALSE;
+    switch (index)
+    {
+    case SM_CXICON:
+    case SM_CYICON:
+        *ret = 32;
+        return TRUE;
+    case SM_CXSMICON:
+    case SM_CYSMICON:
+    {
+        UINT width;
+        get_entry_dpi( &entry_MENUWIDTH, 0, &width, dpi );
+        *ret = max( (int)width - 2, 2 ) & ~1;
+        return TRUE;
+    }
+    case SM_CXCURSOR:
+    case SM_CYCURSOR:
+        *ret = dpi > 144 ? 64 : 32;
+        return TRUE;
+    }
+    return FALSE;
+}
+
 int get_system_metrics( int index )
 {
     NONCLIENTMETRICSW ncm;
@@ -7091,6 +7147,9 @@ int get_system_metrics( int index )
     RECT rect;
     UINT ret;
     HDC hdc;
+    int xp;
+
+    if (xp_dpi_metric( index, get_system_dpi(), &xp )) return xp;
 
     /* some metrics are dynamic */
     switch (index)
@@ -7335,6 +7394,9 @@ static int get_system_metrics_for_dpi( int index, unsigned int dpi )
     ICONMETRICSW im;
     UINT ret;
     HDC hdc;
+    int xp;
+
+    if (xp_dpi_metric( index, dpi, &xp )) return xp;
 
     /* some metrics are dynamic */
     switch (index)
