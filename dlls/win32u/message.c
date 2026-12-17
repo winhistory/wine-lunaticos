@@ -2508,6 +2508,26 @@ static DWORD win_key_time;
  * key messages may reach other threads of the process later than the
  * Windows key's release (XP's Run dialog opening for Win+R). */
 static BYTE win_key_toggles[256];
+/* The desktop's count of key and button events when this process last saw
+ * the Windows key go down. The release may go to another process (the
+ * window that a hotkey such as Win+D activated); the press seen here then
+ * stays, and a later release here, after the other keys' toggles flipped
+ * back, looked like a Windows key pressed alone. */
+static UINT64 win_key_serial;
+
+/* The desktop's count of key and button events, which the server counts as
+ * it gets them, in whatever process they end. */
+static UINT64 desktop_key_serial(void)
+{
+    struct object_lock lock = OBJECT_LOCK_INIT;
+    const desktop_shm_t *desktop_shm;
+    UINT64 serial = 0;
+    NTSTATUS status;
+
+    while ((status = get_shared_desktop( &lock, &desktop_shm )) == STATUS_PENDING)
+        serial = desktop_shm->keystate_serial;
+    return status ? 0 : serial;
+}
 
 /* The windows with the shell hook property under PARENT, at most COUNT. */
 static unsigned int find_shell_hooks( HWND parent, HWND *found, unsigned int count )
@@ -2578,16 +2598,20 @@ static BOOL task_list_key( const MSG *msg )
     case WM_SYSKEYDOWN:
         if (win)
         {
+            UINT64 serial = desktop_key_serial();
+
             /* Not KF_REPEAT: a press that a window manager replays after its
              * grab arrives with the key already down in Wine's state. A press
              * long after the last one is new too: the release may have gone to
-             * another process, while auto-repeat comes at least every second. */
-            if (!win_key_down || msg->time - win_key_time > 1000)
+             * another process, while auto-repeat comes at least every second;
+             * and so is a press after other key events on the desktop. */
+            if (!win_key_down || msg->time - win_key_time > 1000 || serial - win_key_serial > 1)
             {
                 win_key_down = win_key_alone = TRUE;
                 save_key_toggles();
             }
             win_key_time = msg->time;
+            win_key_serial = serial;
             return FALSE;
         }
         win_key_alone = FALSE;
@@ -2601,7 +2625,11 @@ static BOOL task_list_key( const MSG *msg )
     case WM_KEYUP:
     case WM_SYSKEYUP:
         if (win) TRACE_(key)( "windows key up, alone %u\n", win_key_alone );
-        if (win && win_key_alone && !other_key_used()) post_task_list();
+        /* Alone: no key or button event on the desktop between the press
+         * that this process saw and this release (the press may have been
+         * handled after the release was queued). */
+        if (win && win_key_alone && desktop_key_serial() - win_key_serial <= 1 && !other_key_used())
+            post_task_list();
         if (win) win_key_down = FALSE;
         win_key_alone = FALSE;
         return FALSE;
