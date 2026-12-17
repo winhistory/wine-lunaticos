@@ -2643,7 +2643,9 @@ TREEVIEW_DrawItem(const TREEVIEW_INFO *infoPtr, HDC hdc, TREEVIEW_ITEM *item)
 	}
     }
 
-    if (cditem & CDRF_NEWFONT)
+    /* The handler may have asked for the item's text again (callback
+     * text), which forgets its width. */
+    if ((cditem & CDRF_NEWFONT) || !item->textWidth)
 	TREEVIEW_ComputeTextWidth(infoPtr, item, hdc);
 
     if (TREEVIEW_IsFullRowSelect(infoPtr))
