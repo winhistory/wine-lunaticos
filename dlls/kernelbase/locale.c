@@ -4807,6 +4807,9 @@ BOOL WINAPI DECLSPEC_HOTPATCH Internal_EnumUILanguages( UILANGUAGE_ENUMPROCW pro
 }
 
 
+/* CompareString flag: each string ends at its first null within its length */
+#define NORM_STOP_ON_NULL 0x10000000
+
 /******************************************************************************
  *	CompareStringEx   (kernelbase.@)
  */
@@ -4819,8 +4822,7 @@ INT WINAPI CompareStringEx( const WCHAR *locale, DWORD flags, const WCHAR *str1,
                                   SORT_STRINGSORT | NORM_IGNOREKANATYPE | NORM_IGNOREWIDTH |
                                   NORM_LINGUISTIC_CASING | LINGUISTIC_IGNORECASE |
                                   LINGUISTIC_IGNOREDIACRITIC | SORT_DIGITSASNUMBERS |
-                                  0x10000000 | LOCALE_USE_CP_ACP;
-    /* 0x10000000 is related to diacritics in Arabic, Japanese, and Hebrew */
+                                  NORM_STOP_ON_NULL | LOCALE_USE_CP_ACP;
     int ret;
 
     if (version) FIXME( "unexpected version parameter\n" );
@@ -4843,6 +4845,12 @@ INT WINAPI CompareStringEx( const WCHAR *locale, DWORD flags, const WCHAR *str1,
 
     if (len1 < 0) len1 = lstrlenW(str1);
     if (len2 < 0) len2 = lstrlenW(str2);
+    if (flags & NORM_STOP_ON_NULL)
+    {
+        len1 = wcsnlen( str1, len1 );
+        len2 = wcsnlen( str2, len2 );
+        flags &= ~NORM_STOP_ON_NULL;
+    }
 
     ret = compare_string( sortid, flags, str1, len1, str2, len2 );
     if (ret < 0) return CSTR_LESS_THAN;
