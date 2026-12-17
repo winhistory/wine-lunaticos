@@ -2408,6 +2408,10 @@ void set_net_active_window( HWND hwnd, HWND previous )
 
     if (!is_net_supported( x11drv_atom(_NET_ACTIVE_WINDOW) )) return;
     if (!(window = X11DRV_get_whole_window( hwnd ))) return;
+    /* win4wine: a window minimized in Win32 stays minimized when it is
+     * activated (SW_SHOWMINNOACTIVE leaves the active window active); asking
+     * the WM to activate its X window would restore it (EWMH). */
+    if (win4wine_external_shell() && (NtUserGetWindowLongW( hwnd, GWL_STYLE ) & WS_MINIMIZE)) return;
     if (data->pending_state.net_active_window == window) return;
     if (window_set_pending_activate( hwnd, &withdrawn )) return;
 
