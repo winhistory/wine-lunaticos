@@ -2446,6 +2446,9 @@ BOOL set_foreground_window( HWND hwnd, BOOL mouse, BOOL internal )
     BOOL ret, send_msg_old = FALSE, send_msg_new = FALSE;
     DWORD new_thread_id;
     HWND previous = 0;
+    /* win4wine: when the foreground window changed; the old window's
+     * deactivation (below) may take a while */
+    DWORD changed = NtGetTickCount() | 1;
 
     if (mouse) hwnd = get_full_window_handle( hwnd );
     new_thread_id = get_window_thread( hwnd, NULL );
@@ -2476,12 +2479,12 @@ BOOL set_foreground_window( HWND hwnd, BOOL mouse, BOOL internal )
         /* win4wine: the message carries when it was sent (see WM_WINE_SETACTIVEWINDOW) */
         if (send_msg_new)  /* new window belongs to other thread */
             NtUserMessageCall( hwnd, WM_WINE_SETACTIVEWINDOW, (WPARAM)hwnd,
-                               win4wine_external_shell() ? NtGetTickCount() | 1 : 0,
+                               win4wine_external_shell() ? changed : 0,
                                0, NtUserSendNotifyMessage, FALSE );
         else  /* new window belongs to us */
         {
             ret = set_active_window( hwnd, NULL, mouse, TRUE, 0 );
-            get_user_thread_info()->foreground_time = NtGetTickCount() | 1;
+            get_user_thread_info()->foreground_time = changed;
         }
     }
     return ret;
