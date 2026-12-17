@@ -1796,6 +1796,21 @@ found:
     msg->data      = NULL;
     msg->data_size = 0;
 
+    /* win4wine: as on Windows, the thread that gets a hotkey gets the user's
+     * input and may take the foreground: ReactOS's Show Desktop (Win+D)
+     * gives it to the desktop, and the Win key went to the foreground
+     * thread, as did a click on another program's taskbar button */
+    if (win4wine_external_shell() && hotkey->queue->input)
+    {
+        struct thread *thread = get_window_thread( hotkey->win );
+        hotkey->queue->input->user_time = monotonic_time;
+        if (thread)
+        {
+            note_press( thread->process, WM_KEYDOWN );
+            release_object( thread );
+        }
+    }
+
     list_add_tail( &hotkey->queue->msg_list[POST_MESSAGE], &msg->entry );
     set_queue_bits( hotkey->queue, QS_POSTMESSAGE|QS_ALLPOSTMESSAGE|QS_HOTKEY );
     hotkey->queue->hotkey_count++;
