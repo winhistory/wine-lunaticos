@@ -353,7 +353,11 @@ static void themed_caption_geometry(HWND hwnd, HTHEME theme, RECT *caption, RECT
     *caption = window;
     caption->bottom = GetSystemMetrics(style & WS_THICKFRAME ? SM_CYFRAME : SM_CYDLGFRAME)
         + GetSystemMetrics(SM_CYCAPTION) - 1;
-    if (SUCCEEDED(GetThemePartSize(theme, NULL, WP_CAPTION, CS_ACTIVE, NULL, TS_TRUE, &image)))
+    /* XP's caption is SM_CYCAPTION high also when the style's image is lower,
+     * and its buttons are two pixels below the frame: Luna's 29 rows with
+     * Large Fonts (SM_CYCAPTION 30) on the reference XP machine. */
+    if (win4wine_shell() != WIN4WINE_SHELL_XP
+        && SUCCEEDED(GetThemePartSize(theme, NULL, WP_CAPTION, CS_ACTIVE, NULL, TS_TRUE, &image)))
         caption->bottom = min(caption->bottom, MulDiv(image.cy, dpi, 96));
     /* The buttons are square, 4px less than SM_CYSIZE: the assets' 21x21 at
      * 96 DPI, 27x27 at 120 DPI (measured on XP). Windows 7's are 4px less
@@ -461,7 +465,7 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
     HTHEME theme;
     HDC dc;
     DWORD style = GetWindowLongW(hwnd, GWL_STYLE), exstyle = GetWindowLongW(hwnd, GWL_EXSTYLE);
-    RECT window, client, caption, part, text, buttons[3];
+    RECT window, client, caption, background, part, text, buttons[3];
     POINT origin;
     BOOL active, maximized, caption_visible;
     int saved, border_x, border_y, caption_height, state;
@@ -534,12 +538,22 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
      * stretches the caption image over the whole SM_CYCAPTION, including the
      * row that would otherwise stay in the window colour above the client. */
     caption.bottom = max(caption.bottom, min(border_y + GetSystemMetrics(SM_CYCAPTION), client.top));
-    if (!target) caption_region_update(hwnd, theme, &caption, maximized);
+    /* XP draws a maximized window's caption inside its frame, which is off
+     * the screen, so the image's edges are the screen's (Luna's Blue and
+     * Silver on the reference XP machine). */
+    background = caption;
+    if (maximized && win4wine_shell() == WIN4WINE_SHELL_XP)
+    {
+        background.top = border_y;
+        background.left = border_x;
+        background.right = window.right - border_x;
+    }
+    if (!target) caption_region_update(hwnd, theme, &background, maximized);
     if (!paint) goto done;
     /* A target clipped to the borders skips the caption, the costly part. */
     caption_visible = RectVisible(dc, &caption);
     if (caption_visible)
-        DrawThemeBackground(theme, dc, maximized ? WP_MAXCAPTION : WP_CAPTION, state, &caption, NULL);
+        DrawThemeBackground(theme, dc, maximized ? WP_MAXCAPTION : WP_CAPTION, state, &background, NULL);
     part = window; part.top = caption.bottom; part.right = border_x;
     DrawThemeBackground(theme, dc, WP_FRAMELEFT, active ? FS_ACTIVE : FS_INACTIVE, &part, NULL);
     part = window; part.top = caption.bottom; part.left = window.right - border_x;
@@ -570,6 +584,20 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
         DrawIconEx(dc, text.left, text.top + (caption_height - height) / 2,
                    icon, width, height, 0, NULL, DI_NORMAL);
         text.left += width + 4;
+    }
+    /* XP starts the title two pixels further in without an icon (a message
+     * box's, compared with the reference XP machine) */
+    else if (win4wine_shell() == WIN4WINE_SHELL_XP)
+        text.left += 2;
+    /* A maximized window's title moves by the difference between the two
+     * parts' caption margins (Luna Silver's 10 and 4: six pixels further in
+     * on the reference XP machine) */
+    if (maximized && win4wine_shell() == WIN4WINE_SHELL_XP)
+    {
+        MARGINS max_margins, margins;
+        if (SUCCEEDED(GetThemeMargins(theme, dc, WP_MAXCAPTION, state, TMT_CAPTIONMARGINS, NULL, &max_margins))
+            && SUCCEEDED(GetThemeMargins(theme, dc, WP_CAPTION, state, TMT_CAPTIONMARGINS, NULL, &margins)))
+            text.left += max_margins.cxLeftWidth - margins.cxLeftWidth;
     }
     if (style & WS_SYSMENU)
     {

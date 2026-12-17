@@ -946,8 +946,9 @@ static HRESULT get_image_part_size(HTHEME hTheme, int iPartId, int iStateId, REC
         }
         case TS_MIN:
             /* Windows 7 (a version 4 style): the content margins, at least 1
-             * (Explorer sizes its address and search bands from it) */
-            if (MSSTYLES_ActiveThemeFormat4())
+             * (Explorer sizes its address and search bands from it); XP SP3
+             * too, in the XP shell (Luna's header item: 3x1 with hh.exe) */
+            if (MSSTYLES_ActiveThemeFormat4() || win4wine_shell() == WIN4WINE_SHELL_XP)
             {
                 MARGINS margins = {0};
                 GetThemeMargins(hTheme, NULL, iPartId, iStateId, TMT_CONTENTMARGINS, NULL, &margins);
