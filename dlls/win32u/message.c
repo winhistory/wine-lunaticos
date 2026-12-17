@@ -2547,7 +2547,7 @@ static unsigned int find_shell_hooks( HWND parent, HWND *found, unsigned int cou
     return n;
 }
 
-static void post_task_list(void)
+static void post_task_list( BOOL foreground )
 {
     static const WCHAR shellhookW[] = {'S','H','E','L','L','H','O','O','K',0};
     UNICODE_STRING name = RTL_CONSTANT_STRING( shellhookW );
@@ -2559,7 +2559,7 @@ static void post_task_list(void)
     /* Windows lets the shell take the foreground for these keys. This process
      * has the input, so it may hand the foreground over; the shell's own
      * SetForegroundWindow for its Start menu would be refused otherwise. */
-    i = NtUserSetForegroundWindow( NtUserGetAncestor( hooks[0], GA_ROOT ));
+    i = foreground && NtUserSetForegroundWindow( NtUserGetAncestor( hooks[0], GA_ROOT ));
     TRACE_(key)( "task list for %u shell hook windows, foreground %u\n", count, i );
     for (i = 0; i < count; i++) NtUserPostMessage( hooks[i], message, HSHELL_TASKMAN, 0 );
 }
@@ -2584,6 +2584,22 @@ static BOOL other_key_used(void)
         if (key != VK_LWIN && key != VK_RWIN &&
             ((state[key] & 0x80) || (state[key] & 0x01) != win_key_toggles[key])) return TRUE;
     return FALSE;
+}
+
+/* Whether HWND is in XP's Start menu. The shell has the foreground then,
+ * and its taskbar closes the menu for the task list; taking the foreground
+ * for the taskbar first would close the menu before that, and the taskbar
+ * would open it again (a second Windows key left the menu open). */
+static BOOL in_start_menu( HWND hwnd )
+{
+    static const WCHAR start_menuW[] = {'D','V','2','C','o','n','t','r','o','l','H','o','s','t',0};
+    WCHAR buffer[32];
+    UNICODE_STRING name = { 0, sizeof(buffer), buffer };
+    INT len;
+
+    if (win4wine_shell() != WIN4WINE_SHELL_XP || !hwnd) return FALSE;
+    len = NtUserGetClassName( NtUserGetAncestor( hwnd, GA_ROOT ), FALSE, &name );
+    return len == ARRAY_SIZE(start_menuW) - 1 && !memcmp( buffer, start_menuW, sizeof(start_menuW) - sizeof(WCHAR) );
 }
 
 /* Whether the key message is the shell's, and not to be delivered. */
@@ -2620,7 +2636,7 @@ static BOOL task_list_key( const MSG *msg )
         if (msg->wParam != VK_ESCAPE || !(NtUserGetKeyState( VK_CONTROL ) & 0x8000) ||
             (NtUserGetKeyState( VK_SHIFT ) & 0x8000) || (NtUserGetKeyState( VK_MENU ) & 0x8000))
             return FALSE;
-        post_task_list();
+        post_task_list( TRUE );
         return TRUE;
     case WM_KEYUP:
     case WM_SYSKEYUP:
@@ -2629,7 +2645,7 @@ static BOOL task_list_key( const MSG *msg )
          * that this process saw and this release (the press may have been
          * handled after the release was queued). */
         if (win && win_key_alone && desktop_key_serial() - win_key_serial <= 1 && !other_key_used())
-            post_task_list();
+            post_task_list( !in_start_menu( msg->hwnd ));
         if (win) win_key_down = FALSE;
         win_key_alone = FALSE;
         return FALSE;
