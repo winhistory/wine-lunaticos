@@ -992,6 +992,50 @@ static BOOL UITOOLS95_DrawFrameCaption(HDC dc, LPRECT r, UINT uFlags)
  *
  * Draw a scroll-bar control coming from DrawFrameControl()
  */
+/* win4wine: Windows' size grip (Windows 2000, XP and 7 alike: grip.exe on
+ * the reference machines, 4 to 48 pixels): diagonal bands of the shadow and
+ * then the highlight colour, counted from the bottom right pixel (x + y
+ * from there): the blank ones first, then three bands each of so many
+ * shadow and highlight diagonals with blanks between them, in a square of
+ * the rectangle's smaller side at its bottom right. */
+static BOOL UITOOLS_DrawWindowsSizeGrip( HDC dc, const RECT *r )
+{
+    static const struct { BYTE lead, gap, shadow, light, count; } grips[] =
+    {
+        {0,0,2,1,1}, {0,0,3,1,1}, {0,0,1,1,3}, {0,0,1,1,3}, {0,0,1,1,3}, {0,0,1,1,3}, /* 4 to 9 */
+        {1,1,1,1,3}, {1,1,1,1,3}, {0,0,2,1,3}, {0,0,2,1,3}, {1,1,2,1,3}, {1,1,2,1,3}, /* 10 to 15 */
+        {1,1,2,1,3}, {1,1,2,1,3}, {1,2,2,1,3}, {2,2,2,1,3}, {1,1,3,1,3}, {1,1,3,1,3}, /* 16 to 21 */
+        {1,2,3,1,3}, {2,2,3,1,3}, {2,1,3,2,3}, {2,1,3,2,3}, {2,2,3,2,3}, {2,2,3,2,3}, /* 22 to 27 */
+        {2,1,4,2,3}, {2,1,4,2,3}, {2,2,4,2,3}, {2,2,4,2,3}, {3,2,4,2,3}, {3,2,4,2,3}, /* 28 to 33 */
+        {3,3,4,2,3}, {3,3,4,2,3}, {2,2,5,2,3}, {3,2,5,2,3}, {3,3,5,2,3}, {3,3,5,2,3}, /* 34 to 39 */
+        {3,2,5,3,3}, {3,2,5,3,3}, {4,3,5,3,3}, {4,3,5,3,3}, {3,2,6,3,3}, {3,2,6,3,3}, /* 40 to 45 */
+        {4,3,6,3,3}, {4,3,6,3,3}, {4,3,6,3,3},                                        /* 46 to 48 */
+    };
+    enum win4wine_shell shell = win4wine_shell();
+    int size = min( r->right - r->left, r->bottom - r->top ), d, band, i;
+    HPEN old;
+
+    if (shell != WIN4WINE_SHELL_XP && shell != WIN4WINE_SHELL_WIN7)
+        return FALSE;
+    if (size < 4 || size >= 4 + (int)ARRAY_SIZE(grips)) return FALSE;
+    UITOOLS95_DrawRectEdge( dc, (RECT *)r, EDGE_BUMP, BF_MIDDLE, 1 );
+    old = SelectObject( dc, SYSCOLOR_GetPen( COLOR_BTNSHADOW ));
+    d = grips[size - 4].lead;
+    for (band = 0; band < grips[size - 4].count; band++)
+    {
+        for (i = 0; i < grips[size - 4].shadow + grips[size - 4].light; i++, d++)
+        {
+            SelectObject( dc, SYSCOLOR_GetPen( i < grips[size - 4].shadow ? COLOR_BTNSHADOW : COLOR_BTNHIGHLIGHT ));
+            /* the pixels whose distance from the bottom right one is d */
+            MoveToEx( dc, r->right - 1 - d, r->bottom - 1, NULL );
+            LineTo( dc, r->right, r->bottom - 2 - d );
+        }
+        d += grips[size - 4].gap;
+    }
+    SelectObject( dc, old );
+    return TRUE;
+}
+
 static BOOL UITOOLS95_DrawFrameScroll(HDC dc, LPRECT r, UINT uFlags)
 {
     POINT Line[4];
@@ -1046,6 +1090,7 @@ static BOOL UITOOLS95_DrawFrameScroll(HDC dc, LPRECT r, UINT uFlags)
         break;
 
     case DFCS_SCROLLSIZEGRIP:
+        if (!(uFlags & (DFCS_MONO|DFCS_FLAT)) && UITOOLS_DrawWindowsSizeGrip( dc, r )) return TRUE;
         /* This one breaks the flow... */
         UITOOLS95_DrawRectEdge(dc, r, EDGE_BUMP, BF_MIDDLE | ((uFlags&(DFCS_MONO|DFCS_FLAT)) ? BF_MONO : 0), 1);
         hpsave = SelectObject(dc, GetStockObject(NULL_PEN));

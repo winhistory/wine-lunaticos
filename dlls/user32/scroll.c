@@ -171,6 +171,36 @@ void WINAPI USER_ScrollBarDraw( HWND hwnd, HDC hdc, INT nBar, enum SCROLL_HITTES
                                 BOOL interior, RECT *rect, UINT enable_flags, INT arrowSize,
                                 INT thumbPos, INT thumbSize, BOOL vertical )
 {
+    /* win4wine: the corner between the scroll bars, with a size grip when
+     * arrows is set, mirrored when vertical is (see win32u's nc_paint) */
+    if (nBar == SB_BOTH)
+    {
+        int width = rect->right - rect->left, height = rect->bottom - rect->top;
+        HDC mem;
+        HBITMAP bitmap, old;
+        RECT box = { 0, 0, width, height };
+
+        FillRect( hdc, rect, GetSysColorBrush( COLOR_BTNFACE ) );
+        if (!arrows) return;
+        if (!vertical)
+        {
+            DrawFrameControl( hdc, rect, DFC_SCROLL, DFCS_SCROLLSIZEGRIP );
+            return;
+        }
+        if (!(mem = CreateCompatibleDC( hdc ))) return;
+        if ((bitmap = CreateCompatibleBitmap( hdc, width, height )))
+        {
+            old = SelectObject( mem, bitmap );
+            FillRect( mem, &box, GetSysColorBrush( COLOR_BTNFACE ) );
+            DrawFrameControl( mem, &box, DFC_SCROLL, DFCS_SCROLLSIZEGRIP );
+            StretchBlt( hdc, rect->right - 1, rect->top, -width, height, mem, 0, 0, width, height, SRCCOPY );
+            SelectObject( mem, old );
+            DeleteObject( bitmap );
+        }
+        DeleteDC( mem );
+        return;
+    }
+
     if (nBar == SB_CTL)
     {
         DWORD style = GetWindowLongW( hwnd, GWL_STYLE );

@@ -29,6 +29,7 @@
 #include "uxthemedll.h"
 #include "vssym32.h"
 #include "wine/debug.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(theme_scroll);
 
@@ -50,6 +51,19 @@ void WINAPI UXTHEME_ScrollBarDraw(HWND hwnd, HDC dc, INT bar, enum SCROLL_HITTES
     {
         user_api.pScrollBarDraw(hwnd, dc, bar, hit_test, tracking_info, draw_arrows, draw_interior,
                                 rect, enable_flags, arrowsize, thumbpos, thumbsize, vertical);
+        return;
+    }
+
+    /* win4wine: the corner between the scroll bars, with a size grip when
+     * draw_arrows is set, on the left when vertical is (see win32u's
+     * nc_paint); XP's visual styles draw none on the left (the reference XP
+     * machine leaves that corner unpainted) */
+    if (bar == SB_BOTH)
+    {
+        FillRect(dc, rect, GetSysColorBrush(COLOR_BTNFACE));
+        if (draw_arrows && !(vertical && win4wine_shell() == WIN4WINE_SHELL_XP))
+            DrawThemeBackground(theme, dc, SBP_SIZEBOX, vertical ? SZB_LEFTALIGN : SZB_RIGHTALIGN, rect, NULL);
+        CloseThemeData(theme);
         return;
     }
 

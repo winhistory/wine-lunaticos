@@ -368,6 +368,26 @@ static void draw_scroll_bar( HWND hwnd, HDC hdc, int bar, enum SCROLL_HITTEST hi
     }
 }
 
+/* win4wine: the corner between the scroll bars (see nc_paint), drawn by
+ * user32 or the theme as a scroll bar of its own: SB_BOTH, arrows set for a
+ * size grip and vertical for the corner on the left. */
+void draw_scroll_corner( HWND hwnd, HDC hdc, const RECT *rect, BOOL grip, BOOL left )
+{
+    struct draw_scroll_bar_params params = {0};
+    void *ret_ptr;
+    ULONG ret_len;
+
+    params.hwnd = hwnd;
+    params.hdc = hdc;
+    params.bar = SB_BOTH;
+    params.hit_test = SCROLL_NOWHERE;
+    params.tracking_info = g_tracking_info;
+    params.arrows = grip;
+    params.rect = *rect;
+    params.vertical = left;
+    KeUserModeCallback( NtUserDrawScrollBar, &params, sizeof(params), &ret_ptr, &ret_len );
+}
+
 void draw_nc_scrollbar( HWND hwnd, HDC hdc, BOOL draw_horizontal, BOOL draw_vertical )
 {
     if (draw_horizontal)

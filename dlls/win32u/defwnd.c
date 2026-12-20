@@ -1858,6 +1858,49 @@ BOOL WINAPI NtUserDrawCaptionTemp( HWND hwnd, HDC hdc, const RECT *rect, HFONT f
 }
 
 /* Paint the non-client area for windows */
+/* win4wine: Windows fills the whole corner between the scroll bars (Wine
+ * left a pixel above it and on its left) and draws a size grip in it when it
+ * is the bottom corner of a sizable window that is not maximized; a child's
+ * when it reaches its parent's client corner, the parent's then counting.
+ * The grip's hit test is HTBOTTOMRIGHT, and a child's sizes the top level
+ * window (Windows 2000, XP and 7 reference machines: a child one pixel short
+ * of the corner, or in a fixed size parent, has none, and its hit test stays
+ * HTSIZE). With WS_EX_LEFTSCROLLBAR the grip is drawn mirrored on the
+ * left; its hit test is HTBOTTOMLEFT on Windows 7, HTHSCROLL on Windows
+ * 2000 and XP (whose visual styles draw no grip there). */
+static BOOL scroll_corner_shell(void)
+{
+    enum win4wine_shell shell = win4wine_shell();
+    return shell == WIN4WINE_SHELL_XP || shell == WIN4WINE_SHELL_WIN7;
+}
+
+static BOOL size_grip_visible( HWND hwnd )
+{
+    static const WCHAR maximizedW[] = {'W','i','n','4','W','i','n','e','M','a','x','i','m','i','z','e','d',0};
+    struct window_rects rects;
+    RECT client;
+    HWND parent;
+    DWORD style, ex_style;
+    UINT dpi = get_thread_dpi();
+
+    for (;;)
+    {
+        style = get_window_long( hwnd, GWL_STYLE );
+        ex_style = get_window_long( hwnd, GWL_EXSTYLE );
+        if (!(style & WS_CHILD))
+            return (style & WS_THICKFRAME) && !(style & WS_MAXIMIZE) &&
+                   !NtUserGetProp( hwnd, maximizedW );
+        if (!(parent = get_parent( hwnd )) || parent == get_desktop_window()) return FALSE;
+        if (!get_window_rects( hwnd, COORDS_SCREEN, &rects, dpi )) return FALSE;
+        if (!get_client_rect_rel( parent, COORDS_SCREEN, &client, dpi )) return FALSE;
+        if (rects.window.bottom != client.bottom) return FALSE;
+        if ((ex_style & WS_EX_LEFTSCROLLBAR) ? rects.window.left != client.left
+                                             : rects.window.right != client.right)
+            return FALSE;
+        hwnd = parent;
+    }
+}
+
 static void nc_paint( HWND hwnd, HRGN clip, HDC target )
 {
     HDC hdc;
@@ -1965,12 +2008,23 @@ static void nc_paint( HWND hwnd, HRGN clip, HDC target )
     if ((style & WS_VSCROLL) && (style & WS_HSCROLL))
     {
         RECT r = rect;
+        if (scroll_corner_shell())
+        {
+            BOOL left = (ex_style & WS_EX_LEFTSCROLLBAR) != 0;
+            if (left) r.right = r.left + get_system_metrics( SM_CXVSCROLL );
+            else r.left = r.right - get_system_metrics( SM_CXVSCROLL );
+            r.top = r.bottom - get_system_metrics( SM_CYHSCROLL );
+            draw_scroll_corner( hwnd, hdc, &r, size_grip_visible( hwnd ), left );
+        }
+        else
+        {
         if ((ex_style & WS_EX_LEFTSCROLLBAR) != 0)
             r.right = r.left + get_system_metrics( SM_CXVSCROLL ) + 1;
         else
             r.left = r.right - get_system_metrics( SM_CXVSCROLL ) + 1;
         r.top  = r.bottom - get_system_metrics( SM_CYHSCROLL ) + 1;
         fill_rect( hdc, &r, get_sys_color_brush( COLOR_BTNFACE ) );
+        }
     }
 
     if (target) NtGdiRestoreDC( hdc, saved );
@@ -2235,7 +2289,15 @@ LRESULT handle_nc_hit_test( HWND hwnd, POINT pt )
                 ((ex_style & WS_EX_LEFTSCROLLBAR)
                  ? (pt.x <= rects.client.left + get_system_metrics( SM_CXVSCROLL ))
                  : (pt.x >= rects.client.right - get_system_metrics( SM_CXVSCROLL ))))
-                return HTSIZE;
+            {
+                /* Windows 2000 and XP have no size box on the left: the
+                 * corner is part of the horizontal scroll bar there;
+                 * Windows 7's is HTBOTTOMLEFT with its grip */
+                if (!scroll_corner_shell()) return HTSIZE;
+                if (!(ex_style & WS_EX_LEFTSCROLLBAR)) return size_grip_visible( hwnd ) ? HTBOTTOMRIGHT : HTSIZE;
+                if (win4wine_shell() != WIN4WINE_SHELL_WIN7) return HTHSCROLL;
+                return size_grip_visible( hwnd ) ? HTBOTTOMLEFT : HTSIZE;
+            }
             return HTHSCROLL;
         }
     }
@@ -2407,6 +2469,18 @@ static LRESULT handle_nc_lbutton_down( HWND hwnd, WPARAM wparam, LPARAM lparam )
     case HTBOTTOM:
     case HTBOTTOMLEFT:
     case HTBOTTOMRIGHT:
+        /* a child's size grip sizes its top level window (see size_grip_visible) */
+        if ((wparam == HTBOTTOMRIGHT || wparam == HTBOTTOMLEFT) && scroll_corner_shell() &&
+            (get_window_long( hwnd, GWL_STYLE ) & WS_CHILD) && size_grip_visible( hwnd ))
+        {
+            struct window_rects rects;
+            POINT pt = { (short)LOWORD( lparam ), (short)HIWORD( lparam ) };
+            BOOL left = (get_window_long( hwnd, GWL_EXSTYLE ) & WS_EX_LEFTSCROLLBAR) != 0;
+            if (wparam == (left ? HTBOTTOMLEFT : HTBOTTOMRIGHT) &&
+                get_window_rects( hwnd, COORDS_SCREEN, &rects, get_thread_dpi() ) &&
+                (left ? pt.x < rects.client.left : pt.x >= rects.client.right) && pt.y >= rects.client.bottom)
+                hwnd = NtUserGetAncestor( hwnd, GA_ROOT );
+        }
         send_message( hwnd, WM_SYSCOMMAND, SC_SIZE + wparam - (HTLEFT - WMSZ_LEFT), lparam );
         break;
 
