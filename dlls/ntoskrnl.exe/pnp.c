@@ -1773,7 +1773,12 @@ static DWORD CALLBACK device_enum_thread_proc(void *arg)
         while (!invalidated_devices_count)
             SleepConditionVariableCS( &invalidated_devices_cv, &invalidated_devices_cs, INFINITE );
 
-        device = invalidated_devices[--invalidated_devices_count];
+        /* In the order they were invalidated: a driver that invalidates a child and then
+         * its parent (to remove the child's children first, then the child) must not have
+         * the parent's removal delete the child before the child's own entry is handled. */
+        device = invalidated_devices[0];
+        memmove( invalidated_devices, invalidated_devices + 1,
+                 --invalidated_devices_count * sizeof(*invalidated_devices) );
 
         /* Don't hold the CS while enumerating the device. Tests show that
          * calling IoInvalidateDeviceRelations() from another thread shouldn't
