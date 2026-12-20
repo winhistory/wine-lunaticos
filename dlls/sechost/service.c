@@ -2033,6 +2033,51 @@ static BOOL notification_filter_matches( DEV_BROADCAST_HDR *filter, const WCHAR 
     return TRUE;
 }
 
+#ifndef _WIN64
+/* DEV_BROADCAST_HANDLE as the 64-bit drivers and plugplay send it: its handles
+ * are 64-bit, so the GUID and the data come later than in the 32-bit layout. */
+struct dev_broadcast_handle64
+{
+    DWORD     dbch_size;
+    DWORD     dbch_devicetype;
+    DWORD     dbch_reserved;
+    DWORD     padding;
+    ULONGLONG dbch_handle;
+    ULONGLONG dbch_hdevnotify;
+    GUID      dbch_eventguid;
+    LONG      dbch_nameoffset;
+    BYTE      dbch_data[1];
+};
+
+C_ASSERT( offsetof(struct dev_broadcast_handle64, dbch_eventguid) == 32 );
+C_ASSERT( offsetof(struct dev_broadcast_handle64, dbch_data) == 52 );
+
+/* A WoW64 process gets the events of the 64-bit plugplay service as they were
+ * sent: a handle event is put into this process's layout, in place. */
+static void handle_event_from_64( BYTE *buf, unsigned int *size )
+{
+    const struct dev_broadcast_handle64 *event64 = (const struct dev_broadcast_handle64 *)buf;
+    DEV_BROADCAST_HANDLE *event = (DEV_BROADCAST_HANDLE *)buf;
+    GUID guid;
+    LONG name_offset;
+    DWORD data_size;
+    BOOL is_wow64;
+
+    if (!IsWow64Process( GetCurrentProcess(), &is_wow64 ) || !is_wow64) return;
+    if (*size < offsetof(struct dev_broadcast_handle64, dbch_data) || event64->dbch_size > *size) return;
+    data_size = event64->dbch_size - offsetof(struct dev_broadcast_handle64, dbch_data);
+    guid = event64->dbch_eventguid;
+    name_offset = event64->dbch_nameoffset;
+    memmove( event->dbch_data, event64->dbch_data, data_size );
+    event->dbch_size = offsetof(DEV_BROADCAST_HANDLE, dbch_data[data_size]);
+    event->dbch_handle = NULL;
+    event->dbch_hdevnotify = NULL;
+    event->dbch_eventguid = guid;
+    event->dbch_nameoffset = name_offset;
+    *size = event->dbch_size;
+}
+#endif
+
 static DWORD WINAPI device_notify_proc( void *arg )
 {
     WCHAR endpoint[] = L"\\pipe\\wine_plugplay";
@@ -2098,6 +2143,10 @@ static DWORD WINAPI device_notify_proc( void *arg )
             ERR("failed to get event, error %lu\n", err);
             break;
         }
+#ifndef _WIN64
+        if (buf && size >= sizeof(DEV_BROADCAST_HDR) && ((DEV_BROADCAST_HDR *)buf)->dbch_devicetype == DBT_DEVTYP_HANDLE)
+            handle_event_from_64( buf, &size );
+#endif
 
         /* Make a copy to avoid a hang if a callback tries to register or unregister for notifications. */
         EnterCriticalSection( &service_cs );
