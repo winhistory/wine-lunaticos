@@ -293,6 +293,12 @@ static void remove_hook( struct hook *hook )
     int global = hook->table == desktop->global_hooks;
     struct thread *thread;
 
+    /* win4wine: removed already, while its chain ran (see below); the hooks of
+     * an ending thread are removed again, and counted off twice a thread's
+     * count went below zero: wineserver aborted on the assert, at the end of
+     * a session, and lost the registry changes it had not saved yet. */
+    if (!hook->proc) return;
+
     if (!global)
         add_queue_hook_count( hook->thread, hook->index, -1 );
     else LIST_FOR_EACH_ENTRY( thread, &desktop->threads, struct thread, desktop_entry )
@@ -320,6 +326,9 @@ void add_desktop_hook_count( struct desktop *desktop, struct thread *thread, int
     {
         LIST_FOR_EACH_ENTRY( hook, &table->hooks[index], struct hook, chain )
         {
+            /* win4wine: a hook removed while its chain runs stays listed
+             * (proc 0) until the chain is released, off the counts */
+            if (!hook->proc) continue;
             if (!run_hook_in_thread( hook, thread )) continue;
             add_queue_hook_count( thread, hook->index, count );
         }
