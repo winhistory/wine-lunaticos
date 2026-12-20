@@ -28,6 +28,7 @@
 #include "dibdrv.h"
 
 #include "wine/debug.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(dib);
 
@@ -1109,6 +1110,84 @@ update_format:
  * and add the additional dy - dx error term by passing this as the bias.
  *
  */
+/* win4wine: Windows picks the source pixel under the centre of each
+ * destination pixel: destination pixel x of d takes source pixel
+ * ((2x + 1) s) / 2d of s, when stretching and when shrinking with
+ * COLORONCOLOR (StretchBlt, AlphaBlend and DrawIconEx on the reference XP,
+ * Windows 7 and Windows 2000 machines, 16 to 12, 20, 22, 24 and 28, 32 to
+ * 20, 24 and 40 pixels). Wine's line drawing start differs when stretching
+ * (16 to 20 gave 0 1 1 2 where Windows gives 0 1 2 2) and when shrinking
+ * other than by 3/4. The same steps are used, with Windows' first error
+ * term; a clipped start is found by stepping from the unclipped one. */
+static BOOL stretch_at_centres(void)
+{
+    enum win4wine_shell shell = win4wine_shell();
+    return shell == WIN4WINE_SHELL_XP || shell == WIN4WINE_SHELL_WIN7;
+}
+
+static BOOL calc_1d_stretch_params_xp( INT dst_start, INT dst_length, INT dst_vis_start, INT dst_vis_end,
+                                       INT src_start, INT src_length, INT src_vis_start, INT src_vis_end,
+                                       LONG *dst_clipped_start, LONG *src_clipped_start,
+                                       LONG *dst_clipped_end, LONG *src_clipped_end,
+                                       struct stretch_params *params, BOOL *stretch, DWORD *ret )
+{
+    int s = src_length, d = dst_length, src = src_start, dst = dst_start, err, step, steps;
+    BOOL visible = FALSE;
+
+    if (!stretch_at_centres() || s <= 0 || d <= 0) return FALSE;
+
+    params->src_inc = params->dst_inc = 1;
+    *stretch = d >= s;
+    if (*stretch)
+    {
+        err = 3 * s - 2 * d + 1;
+        params->err_add_1 = 2 * s - 2 * d;
+        params->err_add_2 = 2 * s;
+        steps = d;
+    }
+    else
+    {
+        err = 2 * d - s;
+        params->err_add_1 = 2 * d - 2 * s;
+        params->err_add_2 = 2 * d;
+        steps = s;
+    }
+    params->length = 0;
+    for (step = 0; step < steps; step++)
+    {
+        BOOL inside = dst >= dst_vis_start && dst < dst_vis_end && src >= src_vis_start && src < src_vis_end;
+
+        if (inside && !visible)
+        {
+            visible = TRUE;
+            *dst_clipped_start = dst;
+            *src_clipped_start = src;
+            params->err_start = err;
+        }
+        else if (!inside && visible) break;
+        if (visible)
+        {
+            params->length++;
+            *dst_clipped_end = dst + 1;
+            *src_clipped_end = src + 1;
+        }
+        if (*stretch)
+        {
+            dst++;
+            if (err > 0) { src++; err += params->err_add_1; }
+            else err += params->err_add_2;
+        }
+        else
+        {
+            src++;
+            if (err > 0) { dst++; err += params->err_add_1; }
+            else err += params->err_add_2;
+        }
+    }
+    *ret = visible ? ERROR_SUCCESS : ERROR_NO_DATA;
+    return TRUE;
+}
+
 static DWORD calc_1d_stretch_params( INT dst_start, INT dst_length, INT dst_vis_start, INT dst_vis_end,
                                      INT src_start, INT src_length, INT src_vis_start, INT src_vis_end,
                                      LONG *dst_clipped_start, LONG *src_clipped_start,
@@ -1119,6 +1198,13 @@ static DWORD calc_1d_stretch_params( INT dst_start, INT dst_length, INT dst_vis_
     POINT start, end, clipped_start, clipped_end;
     RECT clip;
     int clip_status, m, n;
+    DWORD ret;
+
+    if (calc_1d_stretch_params_xp( dst_start, dst_length, dst_vis_start, dst_vis_end,
+                                   src_start, src_length, src_vis_start, src_vis_end,
+                                   dst_clipped_start, src_clipped_start, dst_clipped_end, src_clipped_end,
+                                   stretch_params, stretch, &ret ))
+        return ret;
 
     stretch_params->src_inc = stretch_params->dst_inc = 1;
 
@@ -1292,10 +1378,19 @@ DWORD stretch_bitmapinfo( const BITMAPINFO *src_info, void *src_bits, struct bit
     else
     {
         int merged_rows = 0;
+        /* Windows keeps the last of the rows merged into one, as in a row
+         * (see calc_1d_stretch_params_xp) */
+        BOOL last_row = mode == STRETCH_DELETESCANS && stretch_at_centres()
+                        && src->height > 0 && dst->height > 0;
 
         while (v_params.length--)
         {
-            if (mode != STRETCH_DELETESCANS || !merged_rows)
+            if (last_row)
+            {
+                if (err > 0 || !v_params.length)
+                    row_fn( &dst_dib, &dst_start, &src_dib, &src_start, &h_params, mode, FALSE );
+            }
+            else if (mode != STRETCH_DELETESCANS || !merged_rows)
                 row_fn( &dst_dib, &dst_start, &src_dib, &src_start, &h_params, mode, merged_rows != 0 );
             merged_rows++;
 
