@@ -1169,6 +1169,7 @@ DWORD WINAPI BluetoothRemoveDevice( BLUETOOTH_ADDRESS *addr )
     HBLUETOOTH_RADIO_FIND radio_find;
     const static BYTE addr_zero[6];
     BOOL success = FALSE;
+    BTH_ADDR device_addr;
     HANDLE radio;
     DWORD ret;
 
@@ -1185,9 +1186,12 @@ DWORD WINAPI BluetoothRemoveDevice( BLUETOOTH_ADDRESS *addr )
         return ret == ERROR_NO_MORE_ITEMS ? ERROR_NOT_FOUND : ret;
     }
 
+    /* winebth.sys takes the address in BlueZ's byte order, as for IOCTL_WINEBTH_RADIO_START_AUTH. */
+    device_addr = RtlUlonglongByteSwap( addr->ullLong ) >> 16;
     do {
         DWORD bytes;
-        success |= DeviceIoControl( radio, IOCTL_WINEBTH_RADIO_REMOVE_DEVICE, addr, sizeof( *addr ), NULL, 0, &bytes, NULL );
+        success |= DeviceIoControl( radio, IOCTL_WINEBTH_RADIO_REMOVE_DEVICE, &device_addr, sizeof( device_addr ),
+                                    NULL, 0, &bytes, NULL );
         CloseHandle( radio );
     } while (BluetoothFindNextRadio( radio_find, &radio ));
 
