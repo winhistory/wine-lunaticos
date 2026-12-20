@@ -51,6 +51,33 @@ static BOOL has_thick_frame( UINT style, UINT ex_style )
     return (style & WS_THICKFRAME) && (style & (WS_DLGFRAME|WS_BORDER)) != WS_DLGFRAME;
 }
 
+/* win4wine: whether a visual style is active (uxtheme's ThemeActive), read
+ * again at most twice a second */
+static BOOL visual_style_active(void)
+{
+    static const WCHAR theme_activeW[] = {'T','h','e','m','e','A','c','t','i','v','e',0};
+    static DWORD last;
+    static BOOL active;
+    DWORD now = NtGetTickCount();
+
+    if (!last || now - last > 500)
+    {
+        char buffer[FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data[4 * sizeof(WCHAR)])];
+        KEY_VALUE_PARTIAL_INFORMATION *value = (void *)buffer;
+        HKEY key;
+
+        active = FALSE;
+        if ((key = reg_open_hkcu_key( "Software\\Microsoft\\Windows\\CurrentVersion\\ThemeManager" )))
+        {
+            if (query_reg_value( key, theme_activeW, value, sizeof(buffer) ) && value->Type == REG_SZ)
+                active = ((WCHAR *)value->Data)[0] != '0';
+            NtClose( key );
+        }
+        last = now ? now : 1;
+    }
+    return active;
+}
+
 static BOOL has_thin_frame( UINT style )
 {
     return (style & WS_BORDER) || !(style & (WS_CHILD | WS_POPUP));
@@ -2148,7 +2175,17 @@ LRESULT handle_nc_hit_test( HWND hwnd, POINT pt )
     /* Check borders */
     if (has_thick_frame( style, ex_style ))
     {
-        InflateRect( &rects.window, -get_system_metrics( SM_CXFRAME ), -get_system_metrics( SM_CYFRAME ));
+        int frame_x = get_system_metrics( SM_CXFRAME ), frame_y = get_system_metrics( SM_CYFRAME );
+        /* XP and Windows 7 count the corners from the frame as drawn, a
+         * pixel thinner without the other border (a popup's corners are 21
+         * pixels wide on the reference XP machine, 28 on Windows 7) */
+        if ((win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_WIN7)
+            && !(style & (WS_BORDER | WS_DLGFRAME)) && !(ex_style & WS_EX_DLGMODALFRAME))
+        {
+            frame_x -= get_system_metrics( SM_CXBORDER );
+            frame_y -= get_system_metrics( SM_CYBORDER );
+        }
+        InflateRect( &rects.window, -frame_x, -frame_y );
         if (!PtInRect( &rects.window, pt ))
         {
             /* Check top sizing border */
@@ -3442,7 +3479,16 @@ BOOL WINAPI NtUserGetTitleBarInfo( HWND hwnd, TITLEBARINFO *info )
     else
     {
         info->rcTitleBar.bottom += get_system_metrics( SM_CYCAPTION );
-        info->rcTitleBar.left += get_system_metrics( SM_CXSIZE );
+        /* With a visual style XP leaves the system menu's place out only when
+         * the caption shows its icon (not without WS_SYSMENU or with
+         * WS_EX_DLGMODALFRAME), the caption's height less a pixel (25 for
+         * Luna's 26 on the reference XP machine) */
+        if (win4wine_shell() == WIN4WINE_SHELL_XP && visual_style_active())
+        {
+            if ((style & WS_SYSMENU) && !(ex_style & WS_EX_DLGMODALFRAME))
+                info->rcTitleBar.left += get_system_metrics( SM_CYCAPTION ) - 1;
+        }
+        else info->rcTitleBar.left += get_system_metrics( SM_CXSIZE );
     }
 
     memset( info->rgstate, 0, sizeof(info->rgstate) );

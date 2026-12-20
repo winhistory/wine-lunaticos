@@ -354,6 +354,18 @@ static BOOL themed_tool_window(DWORD exstyle)
         && (MSSTYLES_ActiveThemeFormat4() || win4wine_shell() == WIN4WINE_SHELL_XP);
 }
 
+/* The frame beside the caption: a sizable window's, or the dialog frame
+ * (Windows 7's programs for 6.0 and later have the sizable one too) */
+static int frame_width(DWORD style, BOOL vertical)
+{
+    static int wide = -1;
+
+    if (wide < 0) wide = win4wine_shell() == WIN4WINE_SHELL_WIN7 && HIWORD(GetProcessVersion(0)) >= 6;
+    if ((style & WS_THICKFRAME) || wide)
+        return GetSystemMetrics(vertical ? SM_CYFRAME : SM_CXFRAME);
+    return GetSystemMetrics(vertical ? SM_CYDLGFRAME : SM_CXDLGFRAME);
+}
+
 /* Caption button assets are independent of the classic SM_CXSIZE values.
  * Share their true geometry between painting and hit testing. */
 static void themed_caption_geometry(HWND hwnd, HTHEME theme, RECT *caption, RECT buttons[3])
@@ -409,28 +421,50 @@ static void themed_caption_geometry(HWND hwnd, HTHEME theme, RECT *caption, RECT
     }
 }
 
-LRESULT WINAPI Win4WineNcHitTest(HWND hwnd, LPARAM coordinates, LRESULT original)
+/* Whether the sizing template PART, drawn over RECT, covers POINT (-1 when
+ * the style has none): XP's styles mark the caption's sizing border with it
+ * (Luna's follows the caption's rounded corners). */
+static int sizing_template_hit(HTHEME theme, int part, const RECT *rect, POINT point)
+{
+    BITMAPINFO info = {{sizeof(BITMAPINFOHEADER), 1, -1, 1, 32, BI_RGB}};
+    HBITMAP bitmap;
+    HGDIOBJ old;
+    DWORD *bits;
+    int hit = -1;
+    HDC dc;
+
+    if (!(dc = CreateCompatibleDC(NULL))) return -1;
+    if ((bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, (void **)&bits, NULL, 0)))
+    {
+        old = SelectObject(dc, bitmap);
+        *bits = 0;
+        SetViewportOrgEx(dc, -point.x, -point.y, NULL);
+        if (SUCCEEDED(DrawThemeBackground(theme, dc, part, CS_ACTIVE, rect, NULL)))
+        {
+            GdiFlush();
+            hit = (*bits & 0xffffff) != 0;
+        }
+        SelectObject(dc, old);
+        DeleteObject(bitmap);
+    }
+    DeleteDC(dc);
+    return hit;
+}
+
+/* The caption's buttons and system menu icon at POINT (window coordinates),
+ * or HTNOWHERE. */
+static LRESULT caption_button_hit(HWND hwnd, HTHEME theme, POINT point, LRESULT original, BOOL tool)
 {
     DWORD style = GetWindowLongW(hwnd, GWL_STYLE), exstyle = GetWindowLongW(hwnd, GWL_EXSTYLE);
     RECT window, caption, buttons[3];
-    POINT point = {(short)LOWORD(coordinates), (short)HIWORD(coordinates)};
-    HTHEME theme;
-    int border_x, border_y, left, margin;
-    BOOL tool;
-    if (!win4wine_external_shell() || !IsThemeActive()
-        || (style & WS_CAPTION) != WS_CAPTION || !(style & WS_SYSMENU)
-        || (style & WS_CHILD) || ((exstyle & WS_EX_TOOLWINDOW) && !themed_tool_window(exstyle))) return original;
-    tool = themed_tool_window(exstyle);
-    theme = OpenThemeDataForDpi(NULL, L"Window", GetDpiForWindow(hwnd));
-    if (!theme) return original;
+    int border_x = frame_width(style, FALSE), border_y = frame_width(style, TRUE), margin;
+
+    if (!(style & WS_SYSMENU)) return HTNOWHERE;
+    if (original == HTSYSMENU)
+        return point.x >= border_x + GetSystemMetrics(SM_CXSMICON) + MulDiv(3, GetDpiForWindow(hwnd), 96)
+            ? HTNOWHERE : HTSYSMENU;
     themed_caption_geometry(hwnd, theme, &caption, buttons);
-    CloseThemeData(theme);
     GetWindowRect(hwnd, &window);
-    point.x -= window.left; point.y -= window.top;
-    border_x = GetSystemMetrics(style & WS_THICKFRAME ? SM_CXFRAME : SM_CXDLGFRAME);
-    border_y = GetSystemMetrics(style & WS_THICKFRAME ? SM_CYFRAME : SM_CYDLGFRAME);
-    if (original == HTSYSMENU && point.x >= border_x + GetSystemMetrics(SM_CXSMICON)
-        + MulDiv(3, GetDpiForWindow(hwnd), 96)) return HTCAPTION;
     /* XP's public NC hit regions include caption padding around the images.
      * The close/max slots touch; the min/max slots retain their two-pixel gap. */
     margin = MulDiv(1, GetDpiForWindow(hwnd), 96);
@@ -440,23 +474,122 @@ LRESULT WINAPI Win4WineNcHitTest(HWND hwnd, LPARAM coordinates, LRESULT original
     buttons[2].left -= margin;
     buttons[0].top = buttons[1].top = buttons[2].top = border_y;
     buttons[0].bottom = buttons[1].bottom = buttons[2].bottom = caption.bottom;
+    if (point.y >= border_y + GetSystemMetrics(tool ? SM_CYSMCAPTION : SM_CYCAPTION)) return HTNOWHERE;
     /* A tool window has only the close button (XP's hit regions are the
-     * same around Luna's small one), and the rest of its caption is the
-     * caption, also where the classic close button would be. */
-    left = tool ? border_x : style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX) ? buttons[2].left
-        : exstyle & WS_EX_CONTEXTHELP ? buttons[1].left : buttons[0].left;
-    if (point.x < left || point.x >= window.right - window.left - border_x || point.y < border_y
-        || point.y >= border_y + GetSystemMetrics(tool ? SM_CYSMCAPTION : SM_CYCAPTION)) return original;
+     * same around Luna's small one). */
     if (PtInRect(&buttons[0], point)) return HTCLOSE;
-    if (tool) return HTCAPTION;
+    if (tool) return HTNOWHERE;
     if (!(style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) && (exstyle & WS_EX_CONTEXTHELP))
-        return PtInRect(&buttons[1], point) ? HTHELP : HTCAPTION;
+        return PtInRect(&buttons[1], point) ? HTHELP : HTNOWHERE;
     if (style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX))
     {
         if ((style & WS_MAXIMIZEBOX) && PtInRect(&buttons[1], point)) return HTMAXBUTTON;
         if ((style & WS_MINIMIZEBOX) && PtInRect(&buttons[2], point)) return HTMINBUTTON;
     }
-    return HTCAPTION;
+    return HTNOWHERE;
+}
+
+/* The frame of a window with a visual style in the XP and Windows 7 shells,
+ * as the reference machines hit test it at 96 DPI (any size or place).
+ * In the caption, frame included, a sizable window sizes where XP's sizing
+ * template covers the point (Windows 7: a tool window's; a captioned
+ * window's everywhere outside the template's content margins), from the
+ * corner within its left and right content margins and from the top within
+ * the top margin, the edges counted in; everything else there is the
+ * caption, also a fixed frame's. Below the caption, a sizable window's sides
+ * have no corners, and the bottom's corners are 18 and 17 pixels wide. A
+ * fixed frame's border there is its left three pixels and its right and
+ * bottom two, XP's bottom corners also the row above, six and five pixels
+ * wide; the rest is the client (Windows 7 keeps the frame as drawn above
+ * the 92nd row, but in tool windows). */
+static LRESULT themed_frame_hit(HWND hwnd, HTHEME theme, POINT point, LRESULT original, BOOL tool)
+{
+    DWORD style = GetWindowLongW(hwnd, GWL_STYLE);
+    UINT dpi = GetDpiForWindow(hwnd);
+    int shell = win4wine_shell(), width, height, border_x, border_y, band, dialog;
+    RECT window;
+
+    GetWindowRect(hwnd, &window);
+    width = window.right - window.left;
+    height = window.bottom - window.top;
+    border_x = frame_width(style, FALSE);
+    border_y = frame_width(style, TRUE);
+    band = border_y + GetSystemMetrics(tool ? SM_CYSMCAPTION : SM_CYCAPTION);
+    if (point.y < band)
+    {
+        int part = tool ? WP_SMALLCAPTIONSIZINGTEMPLATE : WP_CAPTIONSIZINGTEMPLATE;
+        RECT rect = {0, 0, width, band};
+        MARGINS margins;
+        BOOL left, right;
+        int sizing;
+
+        if (!(style & WS_THICKFRAME)) return HTCAPTION;
+        if (FAILED(GetThemeMargins(theme, NULL, part, CS_ACTIVE, TMT_CONTENTMARGINS, NULL, &margins)))
+            return original;
+        left = point.x <= margins.cxLeftWidth;
+        right = point.x >= width - margins.cxRightWidth;
+        if (shell == WIN4WINE_SHELL_WIN7 && !tool)
+            sizing = left || right || point.y <= margins.cyTopHeight;
+        else
+            sizing = sizing_template_hit(theme, part, &rect, point);
+        if (sizing < 0) return original;
+        if (!sizing) return HTCAPTION;
+        if (point.y <= margins.cyTopHeight) return left ? HTTOPLEFT : right ? HTTOPRIGHT : HTTOP;
+        return left ? HTLEFT : right ? HTRIGHT : HTCAPTION;
+    }
+    if (style & WS_THICKFRAME)
+    {
+        if (point.y >= height - border_y)
+            return point.x < MulDiv(18, dpi, 96) ? HTBOTTOMLEFT
+                : point.x >= width - MulDiv(17, dpi, 96) ? HTBOTTOMRIGHT : HTBOTTOM;
+        if (point.x < border_x) return HTLEFT;
+        if (point.x >= width - border_x) return HTRIGHT;
+        return original;
+    }
+    if (original != HTBORDER) return original;
+    if (shell == WIN4WINE_SHELL_WIN7 && !tool && point.y < MulDiv(92, dpi, 96)) return HTBORDER;
+    dialog = GetSystemMetrics(SM_CXDLGFRAME);
+    if (point.x < dialog || point.x >= width - (dialog - 1) || point.y >= height - (dialog - 1)) return HTBORDER;
+    if (shell == WIN4WINE_SHELL_XP && point.y >= height - dialog
+        && (point.x < MulDiv(6, dpi, 96) || point.x >= width - MulDiv(5, dpi, 96))) return HTBORDER;
+    return HTCLIENT;
+}
+
+LRESULT WINAPI Win4WineNcHitTest(HWND hwnd, LPARAM coordinates, LRESULT original)
+{
+    DWORD style = GetWindowLongW(hwnd, GWL_STYLE), exstyle = GetWindowLongW(hwnd, GWL_EXSTYLE);
+    POINT point = {(short)LOWORD(coordinates), (short)HIWORD(coordinates)};
+    RECT window;
+    HTHEME theme;
+    LRESULT hit;
+    BOOL tool, frames;
+    int border_x, border_y;
+
+    if (!win4wine_external_shell() || !IsThemeActive()
+        || (style & WS_CAPTION) != WS_CAPTION
+        || (style & WS_CHILD) || ((exstyle & WS_EX_TOOLWINDOW) && !themed_tool_window(exstyle))) return original;
+    /* XP's and Windows 7's frames; a maximized window's is off the screen */
+    frames = (win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_WIN7)
+        && !IsZoomed(hwnd) && !IsIconic(hwnd) && !GetPropW(hwnd, L"Win4WineMaximized");
+    if (!frames && !(style & WS_SYSMENU)) return original;
+    tool = themed_tool_window(exstyle);
+    GetWindowRect(hwnd, &window);
+    point.x -= window.left; point.y -= window.top;
+    if (point.x < 0 || point.y < 0 || point.x >= window.right - window.left || point.y >= window.bottom - window.top)
+        return original;
+    theme = OpenThemeDataForDpi(NULL, L"Window", GetDpiForWindow(hwnd));
+    if (!theme) return original;
+    hit = caption_button_hit(hwnd, theme, point, original, tool);
+    if (hit == HTNOWHERE && frames) hit = themed_frame_hit(hwnd, theme, point, original, tool);
+    CloseThemeData(theme);
+    if (hit != HTNOWHERE) return hit;
+    /* Elsewhere the caption beside the buttons, and the classic frame */
+    border_x = frame_width(style, FALSE);
+    border_y = frame_width(style, TRUE);
+    if (original != HTSYSMENU && point.x >= border_x && point.x < window.right - window.left - border_x
+        && point.y >= border_y && point.y < border_y + GetSystemMetrics(tool ? SM_CYSMCAPTION : SM_CYCAPTION))
+        return HTCAPTION;
+    return original;
 }
 
 /* Render the user's active Window theme while retaining user32's non-client
