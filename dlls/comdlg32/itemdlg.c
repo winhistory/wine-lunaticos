@@ -3002,13 +3002,25 @@ static HRESULT WINAPI IFileDialog2_fnGetFileName(IFileDialog2 *iface, LPWSTR *ps
     return *pszName ? S_OK : E_FAIL;
 }
 
+/* The title of a dialog whose program gives none, or NULL for the template's ("Open"). */
+static WCHAR *default_title( const FileDialogImpl *This )
+{
+    WCHAR buf[64];
+    UINT id;
+
+    if (This->options & FOS_PICKFOLDERS) id = IDS_SELECT_FOLDER;
+    else if (This->dlg_type == ITEMDLG_TYPE_SAVE) id = IDS_SAVE_AS;
+    else return NULL;
+    return LoadStringW(COMDLG32_hInstance, id, buf, ARRAY_SIZE(buf)) ? StrDupW(buf) : NULL;
+}
+
 static HRESULT WINAPI IFileDialog2_fnSetTitle(IFileDialog2 *iface, LPCWSTR pszTitle)
 {
     FileDialogImpl *This = impl_from_IFileDialog2(iface);
     TRACE("%p (%s)\n", This, debugstr_w(pszTitle));
 
     LocalFree(This->custom_title);
-    This->custom_title = StrDupW(pszTitle);
+    This->custom_title = pszTitle && *pszTitle ? StrDupW(pszTitle) : default_title(This);
     update_control_text(This);
 
     return S_OK;
@@ -5055,7 +5067,7 @@ static HRESULT FileDialog_constructor(IUnknown *pUnkOuter, REFIID riid, void **p
         fdimpl->options = FOS_OVERWRITEPROMPT | FOS_NOREADONLYRETURN | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR;
 
         LoadStringW(COMDLG32_hInstance, IDS_SAVE, buf, ARRAY_SIZE(buf));
-        fdimpl->custom_title = StrDupW(buf);
+        fdimpl->custom_title = default_title(fdimpl);
         fdimpl->custom_okbutton = StrDupW(buf);
     }
 
