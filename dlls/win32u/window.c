@@ -5481,6 +5481,9 @@ static UINT window_min_maximize( HWND hwnd, UINT cmd, RECT *rect )
         /* Restore to normal position */
 
         *rect = wpl.rcNormalPosition;
+        /* win4wine: as on Windows, not where no monitor is any more */
+        if (win4wine_external_shell() && NtUserGetAncestor( hwnd, GA_PARENT ) == get_desktop_window())
+            make_rect_onscreen( rect );
         break;
     }
 
