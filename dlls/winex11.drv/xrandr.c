@@ -624,6 +624,22 @@ static RRCrtc get_output_free_crtc( XRRScreenResources *resources, XRROutputInfo
     return 0;
 }
 
+/* A monitor that was unplugged keeps its CRTC until somebody turns it off. */
+static BOOL is_crtc_connected( XRRScreenResources *resources, const XRRCrtcInfo *crtc_info )
+{
+    XRROutputInfo *output_info;
+    BOOL connected = FALSE;
+    INT i;
+
+    for (i = 0; i < crtc_info->noutput && !connected; ++i)
+    {
+        if (!(output_info = pXRRGetOutputInfo( gdi_display, resources, crtc_info->outputs[i] ))) continue;
+        connected = output_info->connection == RR_Connected;
+        pXRRFreeOutputInfo( output_info );
+    }
+    return connected;
+}
+
 static RECT get_primary_rect( XRRScreenResources *resources )
 {
     XRROutputInfo *output_info = NULL;
@@ -666,7 +682,7 @@ fallback:
         if (!crtc_info)
             continue;
 
-        if (!crtc_info->mode)
+        if (!crtc_info->mode || !is_crtc_connected( resources, crtc_info ))
         {
             pXRRFreeCrtcInfo( crtc_info );
             continue;
