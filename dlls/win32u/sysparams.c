@@ -7998,7 +7998,10 @@ ULONG_PTR WINAPI NtUserCallNoParam( ULONG code )
         return HandleToUlong( get_taskman_window() );
 
     case NtUserCallNoParam_DisplayModeChanged:
-        display_mode_changed( FALSE );
+        /* win4wine: in the shells, a change made outside Wine (xrandr, the
+         * Linux display settings, a monitor plugged in) reaches every window,
+         * as on Windows: the shell's taskbar and desktop refit on it. */
+        display_mode_changed( win4wine_external_shell() );
         return TRUE;
 
     case NtUserCallNoParam_GetDeskWallpaperSerial:
