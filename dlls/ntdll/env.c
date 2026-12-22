@@ -27,6 +27,7 @@
 #include "windef.h"
 #include "winternl.h"
 #include "wine/debug.h"
+#include "wine/win4wine.h"
 #include "ntdll_misc.h"
 #include "winnt.h"
 
@@ -261,6 +262,61 @@ NTSTATUS WINAPI RtlQueryEnvironmentVariable( WCHAR *env, const WCHAR *name, SIZE
     return nts;
 }
 
+/* win4wine: whether NAME (LEN characters) is a variable of the session, not of
+ * the registry: Wine's own (WINE*), ours, or one that the session's supervisor
+ * lists in WIN4WINE_SESSION_VARIABLES (NAME;NAME;...). The folders that Windows
+ * XP's and 2000's shells do not know (newer Windows' and 64-bit Windows') too. */
+static BOOL is_session_variable( const WCHAR *name, size_t len, const WCHAR *list )
+{
+    static const WCHAR *const folders[] =
+    {
+        L"ProgramData", L"PUBLIC", L"ProgramFiles(x86)", L"ProgramW6432", L"CommonProgramFiles(x86)",
+        L"CommonProgramW6432",
+    };
+    unsigned int i;
+
+    for (i = 0; i < ARRAY_SIZE(folders); i++)
+        if (len == wcslen( folders[i] ) && !wcsnicmp( name, folders[i], len )) return TRUE;
+    if (len > 4 && !wcsnicmp( name, L"WINE", 4 )) return TRUE;
+    if (len > 9 && !wcsnicmp( name, L"WIN4WINE_", 9 )) return TRUE;
+    while (*list)
+    {
+        size_t n = wcscspn( list, L";" );
+        if (n == len && !wcsnicmp( name, list, n )) return TRUE;
+        list += n;
+        if (*list) list++;
+    }
+    return FALSE;
+}
+
+/* win4wine: Windows' shell replaces its environment with one it makes from the
+ * registry when a program announces changed variables (WM_SETTINGCHANGE
+ * "Environment"). On Windows the registry has all of it; here the session's
+ * variables (the prefix, the display, the opt-in of our changes) come from
+ * Linux only. Copy those that ENV does not have from the current environment. */
+static void keep_session_variables( WCHAR **env )
+{
+    static const WCHAR listW[] = L"WIN4WINE_SESSION_VARIABLES=";
+    const WCHAR *current = NtCurrentTeb()->Peb->ProcessParameters->Environment, *list = L"", *p;
+    UNICODE_STRING name, value;
+
+    if (!current || !*env || !win4wine_external_shell()) return;
+    for (p = current; *p; p += wcslen( p ) + 1)
+        if (!wcsnicmp( p, listW, ARRAY_SIZE(listW) - 1 )) list = p + ARRAY_SIZE(listW) - 1;
+    for (p = current; *p; p += wcslen( p ) + 1)
+    {
+        const WCHAR *end = wcschr( p + 1, '=' );
+
+        if (*p == '=' || !end || !is_session_variable( p, end - p, list )) continue;
+        name.Buffer = (WCHAR *)p;
+        name.Length = name.MaximumLength = (end - p) * sizeof(WCHAR);
+        memset( &value, 0, sizeof(value) );
+        if (RtlQueryEnvironmentVariable_U( *env, &name, &value ) != STATUS_VARIABLE_NOT_FOUND) continue;
+        RtlInitUnicodeString( &value, end + 1 );
+        RtlSetEnvironmentVariable( env, &name, &value );
+    }
+}
+
 /******************************************************************
  *		RtlSetCurrentEnvironment        [NTDLL.@]
  *
@@ -273,6 +329,7 @@ void WINAPI RtlSetCurrentEnvironment(PWSTR new_env, PWSTR* old_env)
 
     RtlAcquirePebLock();
 
+    keep_session_variables( &new_env );
     prev = NtCurrentTeb()->Peb->ProcessParameters->Environment;
     NtCurrentTeb()->Peb->ProcessParameters->Environment = new_env;
     NtCurrentTeb()->Peb->ProcessParameters->EnvironmentSize = RtlSizeHeap( GetProcessHeap(), 0, new_env );
