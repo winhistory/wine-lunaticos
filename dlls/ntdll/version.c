@@ -544,6 +544,7 @@ static BOOL apply_layers( HANDLE user )
     static const WCHAR layersW[] = L"Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers";
     static const WCHAR machineW[] = L"\\Registry\\Machine\\Software\\Microsoft\\Windows NT\\CurrentVersion\\"
                                     L"AppCompatFlags\\Layers";
+    static const WCHAR win4wineW[] = L"Software\\win4wine\\Compatibility";  /* win4wine's own settings */
     static const WCHAR variable[] = L"__COMPAT_LAYER";
     UNICODE_STRING name = NtCurrentTeb()->Peb->ProcessParameters->ImagePathName;
     UNICODE_STRING variableW, value;
@@ -551,6 +552,7 @@ static BOOL apply_layers( HANDLE user )
     SIZE_T len, i;
 
     layers[0] = 0;
+    add_layers( user, win4wineW, &name, layers, ARRAY_SIZE(layers) );
     add_layers( user, layersW, &name, layers, ARRAY_SIZE(layers) );
     add_layers( 0, machineW, &name, layers, ARRAY_SIZE(layers) );
     if (layers[0])
