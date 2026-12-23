@@ -466,6 +466,122 @@ static BOOL parse_win_version( HANDLE hkey )
 }
 
 
+/* The Windows versions among the compatibility layers. Windows has no layer for
+ * 10 and 11; their names here follow the others. */
+static const struct { WCHAR name[12]; WINDOWS_VERSION ver; } version_layers[] =
+{
+    { L"WIN95",      WIN95 },
+    { L"WIN98",      WIN98 },
+    { L"NT4SP5",     NT40 },
+    { L"WIN2000",    NT2K },
+    { L"WIN2000SP2", NT2K },
+    { L"WIN2000SP3", NT2K },
+    { L"WINXPSP1",   WINXP },
+    { L"WINXPSP2",   WINXP },
+    { L"WINXPSP3",   WINXP },
+    { L"VISTARTM",   WINVISTA },
+    { L"VISTASP1",   WINVISTA },
+    { L"VISTASP2",   WINVISTA },
+    { L"WIN7RTM",    WIN7 },
+    { L"WIN8RTM",    WIN8 },
+    { L"WIN10RTM",   WIN10 },
+    { L"WIN11RTM",   WIN11 },
+};
+
+/* Append the value NAME of a key under ROOT to the layers in BUFFER (SIZE characters).
+ * A program in syswow64 also has those of its path in system32, the name under which
+ * 32-bit programs, such as the one that set them, know it. */
+static void add_layers( HANDLE root, const WCHAR *path, UNICODE_STRING *name, WCHAR *buffer, SIZE_T size )
+{
+    char tmp[FIELD_OFFSET( KEY_VALUE_PARTIAL_INFORMATION, Data[256 * sizeof(WCHAR)] )];
+    KEY_VALUE_PARTIAL_INFORMATION *info = (KEY_VALUE_PARTIAL_INFORMATION *)tmp;
+    OBJECT_ATTRIBUTES attr;
+    UNICODE_STRING pathW;
+    SIZE_T len = wcslen( buffer ), count, root_len = wcslen( user_shared_data->NtSystemRoot );
+    WCHAR system32[MAX_PATH];
+    HANDLE key;
+    NTSTATUS status;
+    DWORD ret;
+
+    RtlInitUnicodeString( &pathW, path );
+    InitializeObjectAttributes( &attr, &pathW, OBJ_CASE_INSENSITIVE, root, NULL );
+    if (NtOpenKey( &key, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &attr )) return;
+    status = NtQueryValueKey( key, name, KeyValuePartialInformation, tmp, sizeof(tmp), &ret );
+    if (status == STATUS_OBJECT_NAME_NOT_FOUND && name->Length < sizeof(system32))
+    {
+        memcpy( system32, name->Buffer, name->Length );
+        system32[name->Length / sizeof(WCHAR)] = 0;
+        if (!wcsnicmp( system32, user_shared_data->NtSystemRoot, root_len ) &&
+            !wcsnicmp( system32 + root_len, L"\\syswow64\\", 10 ))
+        {
+            memcpy( system32 + root_len, L"\\system32\\", 10 * sizeof(WCHAR) );
+            RtlInitUnicodeString( &pathW, system32 );
+            status = NtQueryValueKey( key, &pathW, KeyValuePartialInformation, tmp, sizeof(tmp), &ret );
+        }
+    }
+    if (!status && info->Type == REG_SZ)
+    {
+        count = wcsnlen( (WCHAR *)info->Data, info->DataLength / sizeof(WCHAR) );
+        if (count && len + count + 2 <= size)
+        {
+            if (len) buffer[len++] = ' ';
+            memcpy( buffer + len, info->Data, count * sizeof(WCHAR) );
+            buffer[len + count] = 0;
+        }
+    }
+    NtClose( key );
+}
+
+/**********************************************************************
+ *         apply_layers
+ *
+ * Take the Windows version from the program's compatibility layers: those kept
+ * for its path, else those it inherits in __COMPAT_LAYER, which hands them on to
+ * the processes it starts.
+ */
+static BOOL apply_layers( HANDLE user )
+{
+    static const WCHAR layersW[] = L"Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers";
+    static const WCHAR machineW[] = L"\\Registry\\Machine\\Software\\Microsoft\\Windows NT\\CurrentVersion\\"
+                                    L"AppCompatFlags\\Layers";
+    static const WCHAR variable[] = L"__COMPAT_LAYER";
+    UNICODE_STRING name = NtCurrentTeb()->Peb->ProcessParameters->ImagePathName;
+    UNICODE_STRING variableW, value;
+    WCHAR layers[768], *p;
+    SIZE_T len, i;
+
+    layers[0] = 0;
+    add_layers( user, layersW, &name, layers, ARRAY_SIZE(layers) );
+    add_layers( 0, machineW, &name, layers, ARRAY_SIZE(layers) );
+    if (layers[0])
+    {
+        RtlInitUnicodeString( &variableW, variable );
+        RtlInitUnicodeString( &value, layers );
+        RtlSetEnvironmentVariable( NULL, &variableW, &value );
+    }
+    else
+    {
+        if (RtlQueryEnvironmentVariable( NULL, variable, wcslen( variable ), layers, ARRAY_SIZE(layers) - 1, &len ))
+            return FALSE;
+        layers[len] = 0;
+    }
+    TRACE( "%s: layers %s\n", debugstr_us(&name), debugstr_w(layers) );
+
+    for (p = layers; *p; p += len)
+    {
+        while (*p && wcschr( L" \t!#~$", *p )) p++;  /* separators, and marks of later Windows */
+        len = wcscspn( p, L" \t" );
+        for (i = 0; i < ARRAY_SIZE(version_layers); i++)
+        {
+            if (wcslen( version_layers[i].name ) != len || wcsnicmp( version_layers[i].name, p, len )) continue;
+            current_version = &VersionData[version_layers[i].ver];
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+
 /**********************************************************************
  *         version_init
  */
@@ -483,6 +599,7 @@ void version_init(void)
     current_version = &VersionData[WIN10];
 
     RtlOpenCurrentUser( KEY_ALL_ACCESS, &root );
+    got_win_ver = apply_layers( root );
     InitializeObjectAttributes( &attr, &nameW, OBJ_CASE_INSENSITIVE, root, NULL );
     RtlInitUnicodeString( &nameW, L"Software\\Wine" );
 
@@ -490,6 +607,11 @@ void version_init(void)
     if (NtOpenKey( &config_key, KEY_ALL_ACCESS, &attr )) config_key = 0;
     NtClose( root );
     if (!config_key) goto done;
+    if (got_win_ver)
+    {
+        NtClose( config_key );
+        goto done;
+    }
 
     /* open AppDefaults\\appname key */
 
