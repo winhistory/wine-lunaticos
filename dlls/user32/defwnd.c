@@ -122,6 +122,50 @@ static void external_shell_paint_nonclient( HWND hwnd, HRGN update )
     NtUserReleaseDC( hwnd, dc );
 }
 
+/* The default WM_NCPAINT's update region without what the Luna frame covers
+ * right after: the caption's band (uxtheme's Win4WineCaptionBand) and the
+ * borders. The classic ones were drawn there only to be painted over, at each
+ * step of a resize, and could be seen: the X server reads a surface it shares
+ * a moment after its flush, when the next step had painted them already. The
+ * menu bar and the scroll bars between them stay. */
+static HRGN external_shell_classic_update( HWND hwnd, HRGN update )
+{
+    BOOL (WINAPI *caption_band)(HWND, RECT *);
+    BOOL sizable = GetWindowLongW( hwnd, GWL_STYLE ) & WS_THICKFRAME;
+    HMODULE theme;
+    RECT band, window;
+    HRGN rest, inner;
+
+    if (!win4wine_external_shell() || !(theme = GetModuleHandleW( L"uxtheme.dll" )) ||
+        !(caption_band = (void *)GetProcAddress( theme, "Win4WineCaptionBand" )) ||
+        !caption_band( hwnd, &band ))
+        return update;
+    GetWindowRect( hwnd, &window );
+    if (!(rest = CreateRectRgnIndirect( &window ))) return update;
+    if ((UINT_PTR)update > 1) CombineRgn( rest, update, NULL, RGN_COPY );
+    /* as uxtheme's draw_non_client */
+    window.top += band.bottom;
+    InflateRect( &window, -GetSystemMetrics( sizable ? SM_CXFRAME : SM_CXDLGFRAME ), 0 );
+    window.bottom -= GetSystemMetrics( sizable ? SM_CYFRAME : SM_CYDLGFRAME );
+    if (window.right < window.left || window.bottom < window.top) SetRectEmpty( &window );
+    if (!(inner = CreateRectRgnIndirect( &window )))
+    {
+        DeleteObject( rest );
+        return update;
+    }
+    CombineRgn( rest, rest, inner, RGN_AND );
+    DeleteObject( inner );
+    return rest;
+}
+
+static LRESULT external_shell_classic_nc_paint( HWND hwnd, HRGN update, BOOL ansi )
+{
+    HRGN classic = external_shell_classic_update( hwnd, update );
+    LRESULT result = NtUserMessageCall( hwnd, WM_NCPAINT, (WPARAM)classic, 0, 0, NtUserDefWindowProc, ansi );
+    if (classic != update) DeleteObject( classic );
+    return result;
+}
+
 static LRESULT external_shell_nonclient_hit( HWND hwnd, LPARAM point, LRESULT original )
 {
     HMODULE theme;
@@ -380,6 +424,10 @@ LRESULT WINAPI DefWindowProcA( HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
             result = NtUserMessageCall( hwnd, msg, wParam, lParam, 0, NtUserDefWindowProc, TRUE );
         break;
 
+    case WM_NCPAINT:
+        result = external_shell_classic_nc_paint( hwnd, (HRGN)wParam, TRUE );
+        break;
+
     case WM_SYSCOMMAND:
         result = NC_HandleSysCommand( hwnd, wParam, lParam );
         break;
@@ -452,6 +500,10 @@ LRESULT WINAPI DefWindowProcW(
             result = external_shell_print( hwnd, (HDC)wParam, lParam );
         else
             result = NtUserMessageCall( hwnd, msg, wParam, lParam, 0, NtUserDefWindowProc, FALSE );
+        break;
+
+    case WM_NCPAINT:
+        result = external_shell_classic_nc_paint( hwnd, (HRGN)wParam, FALSE );
         break;
 
     case WM_SYSCOMMAND:
