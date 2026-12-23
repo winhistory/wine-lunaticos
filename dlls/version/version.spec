@@ -13,4 +13,5 @@
 @ stdcall VerLanguageNameA(long str long) kernel32.VerLanguageNameA
 @ stdcall VerLanguageNameW(long wstr long) kernel32.VerLanguageNameW
 @ stdcall -import VerQueryValueA(ptr str ptr ptr)
+@ stdcall -import VerQueryValueIndexW(ptr wstr long ptr ptr ptr)
 @ stdcall -import VerQueryValueW(ptr wstr ptr ptr)

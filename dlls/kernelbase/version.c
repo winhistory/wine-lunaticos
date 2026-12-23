@@ -1224,6 +1224,113 @@ BOOL WINAPI VerQueryValueW( LPCVOID pBlock, LPCWSTR lpSubBlock,
     return VersionInfo32_QueryValue(info, lpSubBlock, lplpBuffer, puLen, NULL);
 }
 
+/***********************************************************************
+ *           version_find_child              [internal]
+ *
+ * Child INDEX of the block that PATH names, in a 16-bit or 32-bit resource.
+ * The root's own children are not listed, as on Windows.
+ */
+static const void *version_find_child( const void *block, const WCHAR *path, DWORD index )
+{
+    const BOOL is16 = VersionInfoIs16( block );
+    const char *info = block, *end, *child;
+    BOOL root = TRUE;
+
+    for (;;)
+    {
+        char nameA[64];
+        UINT len;
+
+        while (*path == '\\') path++;
+        if (!*path) break;
+        len = wcscspn( path, L"\\" );
+        if (is16)
+        {
+            int lenA = WideCharToMultiByte( CP_ACP, 0, path, len, nameA, sizeof(nameA), NULL, NULL );
+            info = lenA ? (const char *)VersionInfo16_FindChild( (const VS_VERSION_INFO_STRUCT16 *)info, nameA, lenA ) : NULL;
+        }
+        else info = (const char *)VersionInfo32_FindChild( (const VS_VERSION_INFO_STRUCT32 *)info, path, len );
+        if (!info) return NULL;
+        path += len;
+        root = FALSE;
+    }
+    if (root) return NULL;
+
+    /* both structures start with their length */
+    end = info + *(const WORD *)info;
+    if (is16) child = (const char *)VersionInfo16_Children( (const VS_VERSION_INFO_STRUCT16 *)info );
+    else child = (const char *)VersionInfo32_Children( (const VS_VERSION_INFO_STRUCT32 *)info );
+
+    while (child < end && *(const WORD *)child)
+    {
+        if (!index--) return child;
+        child += (*(const WORD *)child + 3) & ~3;
+    }
+    return NULL;
+}
+
+/***********************************************************************
+ *           VerQueryValueIndexW              (kernelbase.@)
+ *
+ * Name and value of entry INDEX of a block, such as \\StringFileInfo\\040904B0.
+ * Not documented; version.dll exports it up to Windows XP and 2003, and XP's
+ * shell32 lists a file's strings with it.
+ */
+BOOL WINAPI VerQueryValueIndexW( const void *block, const WCHAR *path, DWORD index,
+                                 WCHAR **key, void **value, UINT *len )
+{
+    const void *child;
+
+    TRACE( "(%p,%s,%lu,%p,%p,%p)\n", block, debugstr_w(path), index, key, value, len );
+
+    if (!block || !path) return FALSE;
+
+    if (!(child = version_find_child( block, path, index )))
+    {
+        if (len) *len = 0;
+        SetLastError( ERROR_RESOURCE_TYPE_NOT_FOUND );
+        return FALSE;
+    }
+
+    if (VersionInfoIs16( block ))
+    {
+        /* Converted into the empty area behind the resource, as VerQueryValueW does:
+         * GetFileVersionInfoSizeW asks for four times the size without the fixed part. */
+        const VS_VERSION_INFO_STRUCT16 *root = block, *info = child;
+        const char *valueA = (const char *)VersionInfo16_Value( info );
+        WCHAR *buffer = (WCHAR *)((char *)block + root->wLength);
+        int max = ((root->wLength - (int)sizeof(VS_FIXEDFILEINFO)) * 4 - root->wLength) / (int)sizeof(WCHAR);
+        int key_pos = info->szKey - (const char *)block, value_pos = valueA - (const char *)block, count = 0;
+
+        if (key_pos >= max || !MultiByteToWideChar( CP_ACP, 0, info->szKey, -1, buffer + key_pos, max - key_pos ))
+            goto too_small;
+        if (!info->wValueLength) value_pos = key_pos + wcslen( buffer + key_pos );  /* empty value */
+        else if (value_pos >= max ||
+                 !(count = MultiByteToWideChar( CP_ACP, 0, valueA, -1, buffer + value_pos, max - value_pos )))
+            goto too_small;
+        if (key) *key = buffer + key_pos;
+        if (value) *value = buffer + value_pos;
+        if (len) *len = count;
+    }
+    else
+    {
+        const VS_VERSION_INFO_STRUCT32 *info = child;
+        const char *ptr = (const char *)VersionInfo32_Value( info );
+
+        if (ptr >= (const char *)info + info->wLength)  /* empty value */
+            ptr = (const char *)(info->szKey + wcslen( info->szKey ));
+        if (key) *key = (WCHAR *)info->szKey;
+        if (value) *value = (void *)ptr;
+        if (len) *len = info->wValueLength;
+    }
+    return TRUE;
+
+too_small:
+    if (len) *len = 0;
+    SetLastError( ERROR_INSUFFICIENT_BUFFER );
+    return FALSE;
+}
+
 
 /******************************************************************************
  *   file_existsA
