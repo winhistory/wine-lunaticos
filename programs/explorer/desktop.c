@@ -790,6 +790,49 @@ static DWORD WINAPI display_settings_restorer_thread( void *param )
 
 static WNDPROC desktop_orig_wndproc;
 
+/* a program's own desktop (a compatibility setting), see get_compat_desktop */
+static BOOL compat_desktop;
+#define TIMER_COMPAT_ICON 0x4c4f
+
+static void paint_desktop( HDC hdc )
+{
+    RECT rect;
+
+    if (!compat_desktop) PaintDesktop( hdc );
+    else if (GetClipBox( hdc, &rect ) != ERROR) FillRect( hdc, &rect, GetSysColorBrush( COLOR_BACKGROUND ));
+}
+
+/* the desktop's window closes: ask its programs to */
+static BOOL CALLBACK close_program_window( HWND hwnd, LPARAM lparam )
+{
+    if (!IsWindowVisible( hwnd ) || GetWindow( hwnd, GW_OWNER )) return TRUE;
+    if (!IsWindowEnabled( hwnd )) hwnd = GetLastActivePopup( hwnd );
+    PostMessageW( hwnd, WM_SYSCOMMAND, SC_CLOSE, 0 );
+    return TRUE;
+}
+
+/* the desktop's window has the icon of its first program with a window */
+static BOOL CALLBACK take_program_icon( HWND hwnd, LPARAM lparam )
+{
+    HWND desktop = (HWND)lparam;
+    WCHAR path[MAX_PATH];
+    DWORD pid, size = ARRAY_SIZE(path);
+    HICON big = 0, little = 0;
+    HANDLE process;
+    BOOL ret;
+
+    if (!IsWindowVisible( hwnd )) return TRUE;
+    GetWindowThreadProcessId( hwnd, &pid );
+    if (!(process = OpenProcess( PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid ))) return TRUE;
+    ret = QueryFullProcessImageNameW( process, 0, path, &size );
+    CloseHandle( process );
+    if (!ret || !ExtractIconExW( path, 0, &big, &little, 1 )) return TRUE;
+    if (big) SendMessageW( desktop, WM_SETICON, ICON_BIG, (LPARAM)big );
+    if (little) SendMessageW( desktop, WM_SETICON, ICON_SMALL, (LPARAM)little );
+    KillTimer( desktop, TIMER_COMPAT_ICON );
+    return FALSE;
+}
+
 /* window procedure for the desktop window */
 static LRESULT WINAPI desktop_wnd_proc( HWND hwnd, UINT message, WPARAM wp, LPARAM lp )
 {
@@ -801,7 +844,8 @@ static LRESULT WINAPI desktop_wnd_proc( HWND hwnd, UINT message, WPARAM wp, LPAR
         switch(wp & 0xfff0)
         {
         case SC_CLOSE:
-            ExitWindows( 0, 0 );
+            if (compat_desktop) EnumWindows( close_program_window, 0 );
+            else ExitWindows( 0, 0 );
             return 0;
         }
         break;
@@ -817,12 +861,21 @@ static LRESULT WINAPI desktop_wnd_proc( HWND hwnd, UINT message, WPARAM wp, LPAR
         return HTCLIENT;
 
     case WM_ERASEBKGND:
-        if (!using_root) PaintDesktop( (HDC)wp );
+        if (!using_root) paint_desktop( (HDC)wp );
         return TRUE;
 
     case WM_SETTINGCHANGE:
         if (wp == SPI_SETDESKWALLPAPER)
             SystemParametersInfoW( SPI_SETDESKWALLPAPER, 0, NULL, FALSE );
+        return 0;
+
+    case WM_TIMER:
+        if (!compat_desktop || wp != TIMER_COMPAT_ICON) break;
+        {
+            static unsigned int tries;
+            if (++tries > 40) KillTimer( hwnd, wp );  /* it has no icon */
+            else EnumWindows( take_program_icon, (LPARAM)hwnd );
+        }
         return 0;
 
     case WM_PARENTNOTIFY:
@@ -843,7 +896,7 @@ static LRESULT WINAPI desktop_wnd_proc( HWND hwnd, UINT message, WPARAM wp, LPAR
             BeginPaint( hwnd, &ps );
             if (!using_root)
             {
-                PaintDesktop( ps.hdc );
+                paint_desktop( ps.hdc );
                 draw_launchers( ps.hdc, ps.rcPaint );
             }
             EndPaint( hwnd, &ps );
@@ -890,6 +943,21 @@ static const WCHAR *get_default_desktop_name(void)
     return ret;
 }
 
+/* the program for which ntdll named the desktop, "Compat 640x480 program.exe" (a compatibility
+ * setting), and the size in that name; NULL for other desktops */
+static const WCHAR *get_compat_desktop( const WCHAR *name, unsigned int *width, unsigned int *height )
+{
+    static const WCHAR prefix[] = L"Compat ";
+    const WCHAR *size = name + ARRAY_SIZE(prefix) - 1, *end;
+    WCHAR buffer[16];
+
+    if (wcsncmp( name, prefix, ARRAY_SIZE(prefix) - 1 )) return NULL;
+    if (!(end = wcschr( size, ' ' )) || end - size >= ARRAY_SIZE(buffer)) return NULL;
+    lstrcpynW( buffer, size, end - size + 1 );
+    if (!parse_size( buffer, width, height ) || !*width || !*height) return NULL;
+    return end + 1;
+}
+
 /* retrieve the default desktop size from the registry */
 static BOOL get_default_desktop_size( const WCHAR *name, unsigned int *width, unsigned int *height )
 {
@@ -897,6 +965,8 @@ static BOOL get_default_desktop_size( const WCHAR *name, unsigned int *width, un
     WCHAR buffer[64];
     DWORD size = sizeof(buffer);
     BOOL found = FALSE;
+
+    if (get_compat_desktop( name, width, height )) return TRUE;
 
     *width = 800;
     *height = 600;
@@ -1136,6 +1206,17 @@ static void set_desktop_window_title( HWND hwnd, const WCHAR *name )
     WCHAR desktop_titleW[64];
     WCHAR *window_titleW = NULL;
     int window_title_len;
+    unsigned int width, height;
+    const WCHAR *program;
+
+    if ((program = get_compat_desktop( name, &width, &height )))
+    {
+        WCHAR title[MAX_PATH + 32];
+
+        swprintf( title, ARRAY_SIZE(title), L"%s - Virtual Desktop", program );
+        SetWindowTextW( hwnd, title );
+        return;
+    }
 
     LoadStringW( NULL, IDS_DESKTOP_TITLE, desktop_titleW, ARRAY_SIZE(desktop_titleW) );
 
@@ -1243,6 +1324,8 @@ void manage_desktop( WCHAR *arg )
         if (!get_default_desktop_size( name, &width, &height )) width = height = 0;
     }
 
+    if (name && get_compat_desktop( name, &width, &height )) compat_desktop = TRUE;
+
     enable_shell = name ? get_default_enable_shell( name ) : FALSE;
     enable_launchers = get_default_enable_launchers();
     show_systray = get_default_show_systray( name );
@@ -1290,13 +1373,15 @@ void manage_desktop( WCHAR *arg )
         thread = CreateThread( NULL, 0, clipboard_thread, NULL, 0, &id );
         if (thread) CloseHandle( thread );
         SystemParametersInfoW( SPI_SETDESKWALLPAPER, 0, NULL, FALSE );
+        if (compat_desktop) SetTimer( hwnd, TIMER_COMPAT_ICON, 500, NULL );
         ClipCursor( NULL );
         initialize_display_settings( width, height );
         initialize_appbar();
 
         if (!win4wine_external_shell())
             initialize_systray( using_root, enable_shell, show_systray, no_tray_items );
-        if (!using_root && enable_launchers) initialize_launchers( hwnd );
+        /* no icons for the user's shortcuts on a program's own desktop: they are drawn over the program */
+        if (!using_root && !compat_desktop && enable_launchers) initialize_launchers( hwnd );
 
         if (!win4wine_external_shell()
             && (shell32 = LoadLibraryW( L"shell32.dll" )) &&

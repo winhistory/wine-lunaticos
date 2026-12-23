@@ -544,6 +544,25 @@ static void use_one_processor(void)
     NtSetInformationProcess( GetCurrentProcess(), ProcessAffinityMask, &mask, sizeof(mask) );
 }
 
+/* Run the program, and what it starts, on a desktop of its own, a window of SIZE ("640x480").
+ * Explorer makes it of that size by its name (programs/explorer), and it ends with its last
+ * program. Programs of the same file name share it, so that a second start finds the first. */
+static void use_own_desktop( const WCHAR *size, SIZE_T len )
+{
+    static const WCHAR prefix[] = L"Compat ";
+    RTL_USER_PROCESS_PARAMETERS *params = NtCurrentTeb()->Peb->ProcessParameters;
+    const WCHAR *p, *appname = params->ImagePathName.Buffer;
+    WCHAR name[MAX_PATH];
+
+    if ((p = wcsrchr( appname, '\\' ))) appname = p + 1;
+    if (!len || wcslen( prefix ) + len + 1 + wcslen( appname ) >= ARRAY_SIZE(name)) return;
+    wcscpy( name, prefix );
+    wcsncat( name, size, len );
+    wcscat( name, L" " );
+    wcscat( name, appname );
+    RtlCreateUnicodeString( &params->Desktop, name );
+}
+
 /**********************************************************************
  *         apply_layers
  *
@@ -561,14 +580,14 @@ static BOOL apply_layers( HANDLE user )
     UNICODE_STRING name = NtCurrentTeb()->Peb->ProcessParameters->ImagePathName;
     UNICODE_STRING variableW, value;
     WCHAR layers[768], *p;
-    BOOL found = FALSE;
+    BOOL found = FALSE, own;
     SIZE_T len, i;
 
     layers[0] = 0;
     add_layers( user, win4wineW, &name, layers, ARRAY_SIZE(layers) );
     add_layers( user, layersW, &name, layers, ARRAY_SIZE(layers) );
     add_layers( 0, machineW, &name, layers, ARRAY_SIZE(layers) );
-    if (layers[0])
+    if ((own = !!layers[0]))
     {
         RtlInitUnicodeString( &variableW, variable );
         RtlInitUnicodeString( &value, layers );
@@ -588,6 +607,8 @@ static BOOL apply_layers( HANDLE user )
         len = wcscspn( p, L" \t" );
         if (len == 6 && !wcsnicmp( L"ONECPU", p, len )) use_one_processor();
         if (len == 6 && !wcsnicmp( L"CPU=v2", p, len )) enable_cpu_emulation();
+        /* a program that inherits the word is on the desktop of the one that has it */
+        if (own && len > 8 && !wcsnicmp( L"DESKTOP=", p, 8 )) use_own_desktop( p + 8, len - 8 );
         for (i = 0; !found && i < ARRAY_SIZE(version_layers); i++)
         {
             if (wcslen( version_layers[i].name ) != len || wcsnicmp( version_layers[i].name, p, len )) continue;
