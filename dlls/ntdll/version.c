@@ -532,6 +532,18 @@ static void add_layers( HANDLE root, const WCHAR *path, UNICODE_STRING *name, WC
     NtClose( key );
 }
 
+/* Run the process on one processor, and what it starts; for programs that are too
+ * old for several. */
+static void use_one_processor(void)
+{
+    PROCESS_BASIC_INFORMATION info;
+    ULONG_PTR mask;
+
+    if (NtQueryInformationProcess( GetCurrentProcess(), ProcessBasicInformation, &info, sizeof(info), NULL )) return;
+    mask = info.AffinityMask & ~(info.AffinityMask - 1);  /* its first one */
+    NtSetInformationProcess( GetCurrentProcess(), ProcessAffinityMask, &mask, sizeof(mask) );
+}
+
 /**********************************************************************
  *         apply_layers
  *
@@ -549,6 +561,7 @@ static BOOL apply_layers( HANDLE user )
     UNICODE_STRING name = NtCurrentTeb()->Peb->ProcessParameters->ImagePathName;
     UNICODE_STRING variableW, value;
     WCHAR layers[768], *p;
+    BOOL found = FALSE;
     SIZE_T len, i;
 
     layers[0] = 0;
@@ -573,14 +586,15 @@ static BOOL apply_layers( HANDLE user )
     {
         while (*p && wcschr( L" \t!#~$", *p )) p++;  /* separators, and marks of later Windows */
         len = wcscspn( p, L" \t" );
-        for (i = 0; i < ARRAY_SIZE(version_layers); i++)
+        if (len == 6 && !wcsnicmp( L"ONECPU", p, len )) use_one_processor();
+        for (i = 0; !found && i < ARRAY_SIZE(version_layers); i++)
         {
             if (wcslen( version_layers[i].name ) != len || wcsnicmp( version_layers[i].name, p, len )) continue;
             current_version = &VersionData[version_layers[i].ver];
-            return TRUE;
+            found = TRUE;
         }
     }
-    return FALSE;
+    return found;
 }
 
 
