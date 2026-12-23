@@ -16,7 +16,7 @@
 @ stub ApphelpQueryModuleData
 @ stub ApphelpQueryModuleDataEx
 @ stub ApphelpUpdateCacheEntry
-@ stub GetPermLayers
+@ stdcall GetPermLayers(wstr ptr ptr long)
 @ stub SE_DllLoaded
 @ stub SE_DllUnloaded
 @ stub SE_GetHookAPIs
@@ -162,7 +162,7 @@
 @ stub SdbWriteStringTagDirect
 @ stub SdbWriteWORDTag
 @ stdcall SetPermLayerState(wstr ptr ptr long long)
-@ stub SetPermLayers
+@ stdcall SetPermLayers(wstr wstr long)
 @ stub ShimDbgPrint
 @ stub ShimDumpCache
 @ stdcall ShimFlushCache(ptr ptr str long)

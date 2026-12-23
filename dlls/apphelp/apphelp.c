@@ -19,6 +19,7 @@
 #include <stdarg.h>
 #include "windef.h"
 #include "winbase.h"
+#include "winreg.h"
 #include <appcompatapi.h>
 
 #include "wine/debug.h"
@@ -118,18 +119,135 @@ BOOL WINAPI SetPermLayerState( PCWSTR path, PCWSTR layers, DWORD flags, BOOL mac
     return TRUE;
 }
 
-BOOL WINAPI SdbSetPermLayerKeys( PCWSTR path, PCWSTR layers, BOOL machine )
+#define LAYER_USER     1
+#define LAYER_MACHINE  2
+
+static const WCHAR layers_key[] = L"Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers";
+
+/* The value that holds a program's layers is named by its full, long path. The
+ * file must exist, except on the network, where the path is taken as it is. */
+static WCHAR *get_layers_path( const WCHAR *path )
 {
-    FIXME("stub: %s %s %d\n", debugstr_w(path), debugstr_w(layers), machine);
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return TRUE;
+    BOOL unc = path[0] == '\\' && path[1] == '\\';
+    DWORD len = unc ? lstrlenW( path ) + 1 : GetLongPathNameW( path, NULL, 0 );
+    WCHAR *ret;
+
+    if (!len || !(ret = HeapAlloc( GetProcessHeap(), 0, len * sizeof(WCHAR) ))) return NULL;
+    if (unc) lstrcpyW( ret, path );
+    else GetLongPathNameW( path, ret, len );
+    return ret;
 }
 
-BOOL WINAPI SdbGetPermLayerKeys( PCWSTR path, PWSTR layers, PDWORD size, DWORD flags )
+static WCHAR *read_layers( const WCHAR *path, BOOL machine )
 {
-    FIXME("stub: %s %p %p %ld\n", debugstr_w(path), layers, size, flags);
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return TRUE;
+    WCHAR *ret = NULL;
+    DWORD size;
+    HKEY key;
+
+    if (RegOpenKeyExW( machine ? HKEY_LOCAL_MACHINE : HKEY_CURRENT_USER, layers_key, 0,
+                       KEY_QUERY_VALUE | KEY_WOW64_64KEY, &key )) return NULL;
+    if (!RegGetValueW( key, NULL, path, RRF_RT_REG_SZ, NULL, NULL, &size ) &&
+        (ret = HeapAlloc( GetProcessHeap(), 0, size )) &&
+        RegGetValueW( key, NULL, path, RRF_RT_REG_SZ, NULL, ret, &size ))
+    {
+        HeapFree( GetProcessHeap(), 0, ret );
+        ret = NULL;
+    }
+    RegCloseKey( key );
+    return ret;
+}
+
+/***********************************************************************
+ *              GetPermLayers (APPHELP.@)
+ *
+ * The compatibility layers kept for a program, with spaces between them: the
+ * machine's, then the user's. SIZE is in bytes, with the terminating null.
+ */
+BOOL WINAPI GetPermLayers( const WCHAR *path, WCHAR *layers, DWORD *size, DWORD flags )
+{
+    WCHAR *name, *machine = NULL, *user = NULL;
+    DWORD needed = 0, room;
+    BOOL ret = FALSE;
+
+    TRACE( "%s %p %p %#lx\n", debugstr_w(path), layers, size, flags );
+
+    if (!path || !size) return FALSE;
+    room = *size;
+    *size = 0;
+    if (!(name = get_layers_path( path ))) return FALSE;
+    if (flags & LAYER_MACHINE) machine = read_layers( name, TRUE );
+    if (flags & LAYER_USER) user = read_layers( name, FALSE );
+    HeapFree( GetProcessHeap(), 0, name );
+
+    if (machine) needed += (lstrlenW( machine ) + 1) * sizeof(WCHAR);
+    if (user) needed += (lstrlenW( user ) + 1) * sizeof(WCHAR);
+    *size = needed;
+    if (needed && needed <= room && layers)
+    {
+        layers[0] = 0;
+        if (machine) lstrcpyW( layers, machine );
+        if (machine && user) lstrcatW( layers, L" " );
+        if (user) lstrcatW( layers, user );
+        ret = TRUE;
+    }
+    HeapFree( GetProcessHeap(), 0, machine );
+    HeapFree( GetProcessHeap(), 0, user );
+    return ret;
+}
+
+/***********************************************************************
+ *              SetPermLayers (APPHELP.@)
+ *
+ * Keep LAYERS for a program, as they are; an empty string removes them.
+ */
+BOOL WINAPI SetPermLayers( const WCHAR *path, const WCHAR *layers, BOOL machine )
+{
+    HKEY key, root = machine ? HKEY_LOCAL_MACHINE : HKEY_CURRENT_USER;
+    LSTATUS status;
+    WCHAR *name;
+
+    TRACE( "%s %s %d\n", debugstr_w(path), debugstr_w(layers), machine );
+
+    if (!path || !layers) return FALSE;
+    if (!(name = get_layers_path( path ))) return FALSE;
+
+    if (layers[0])
+    {
+        if (!(status = RegCreateKeyExW( root, layers_key, 0, NULL, 0, KEY_SET_VALUE | KEY_WOW64_64KEY,
+                                        NULL, &key, NULL )))
+        {
+            status = RegSetValueExW( key, name, 0, REG_SZ, (const BYTE *)layers,
+                                     (lstrlenW( layers ) + 1) * sizeof(WCHAR) );
+            RegCloseKey( key );
+        }
+    }
+    else if (!(status = RegOpenKeyExW( root, layers_key, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, &key )))
+    {
+        status = RegDeleteValueW( key, name );
+        RegCloseKey( key );
+    }
+    if (!layers[0] && status == ERROR_FILE_NOT_FOUND) status = ERROR_SUCCESS;
+    HeapFree( GetProcessHeap(), 0, name );
+    if (status) SetLastError( status );
+    return !status;
+}
+
+/***********************************************************************
+ *              SdbGetPermLayerKeys (APPHELP.@)
+ */
+BOOL WINAPI SdbGetPermLayerKeys( const WCHAR *path, WCHAR *layers, DWORD *size, DWORD flags )
+{
+    return GetPermLayers( path, layers, size, flags );
+}
+
+/***********************************************************************
+ *              SdbSetPermLayerKeys (APPHELP.@)
+ *
+ * As SetPermLayers, but NULL removes the layers too.
+ */
+BOOL WINAPI SdbSetPermLayerKeys( const WCHAR *path, const WCHAR *layers, BOOL machine )
+{
+    return SetPermLayers( path, layers ? layers : L"", machine );
 }
 
 /***********************************************************************
