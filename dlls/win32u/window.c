@@ -2638,6 +2638,13 @@ static BOOL apply_window_pos( HWND hwnd, HWND insert_after, UINT swp_flags, stru
 
     if (ret)
     {
+        /* shown, or resized into a new surface, whose frame is still white:
+         * before the region, which flushes the surface */
+        if (win4wine_external_shell() && !is_child && new_surface &&
+            new_surface != &dummy_surface && !is_layered &&
+            ((swp_flags & SWP_SHOWWINDOW) ||
+             (old_surface && old_surface != &dummy_surface && old_surface != new_surface)))
+            hold_window_surface( new_surface, hwnd );
         if (surface_clip || !win4wine_external_shell())
             update_surface_region( surface_win );
         if (((swp_flags & SWP_AGG_NOPOSCHANGE) != SWP_AGG_NOPOSCHANGE) ||
@@ -2680,9 +2687,6 @@ static BOOL apply_window_pos( HWND hwnd, HWND insert_after, UINT swp_flags, stru
             new_surface != &dummy_surface && !is_layered && (swp_flags & SWP_SHOWWINDOW) &&
             !get_class_long_ptr( hwnd, GCLP_HBRBACKGROUND, FALSE ))
             copy_screen_to_new_surface( hwnd, &new_rects->window );
-        if (win4wine_external_shell() && !is_child && new_surface &&
-            new_surface != &dummy_surface && !is_layered && (swp_flags & SWP_SHOWWINDOW))
-            hold_window_surface( new_surface, hwnd );
         if (old_surface)
         {
             if (valid_rects)
