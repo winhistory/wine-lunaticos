@@ -3606,6 +3606,7 @@ HRESULT d2d_effect_create(struct d2d_device_context *context, const CLSID *effec
     const struct d2d_effect_registration *reg;
     struct d2d_effect *object;
     UINT32 input_count;
+    IUnknown *effect_impl;
     WCHAR clsidW[39];
     HRESULT hr;
 
@@ -3648,9 +3649,19 @@ HRESULT d2d_effect_create(struct d2d_device_context *context, const CLSID *effec
         return hr;
     }
 
-    if (FAILED(hr = reg->factory((IUnknown **)&object->impl)))
+    if (FAILED(hr = reg->factory(&effect_impl)))
     {
         WARN("Failed to create implementation object, hr %#lx.\n", hr);
+        ID2D1Effect_Release(&object->ID2D1Effect_iface);
+        return hr;
+    }
+
+    hr = IUnknown_QueryInterface(effect_impl, &IID_ID2D1EffectImpl, (void **)&object->impl);
+    IUnknown_Release(effect_impl);
+    if (FAILED(hr))
+    {
+        WARN("The implementation object has no ID2D1EffectImpl, hr %#lx.\n", hr);
+        object->impl = NULL;
         ID2D1Effect_Release(&object->ID2D1Effect_iface);
         return hr;
     }
