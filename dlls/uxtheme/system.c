@@ -181,6 +181,8 @@ static void UXTHEME_LoadTheme(void)
     else
         TRACE("Failed to open theme registry key\n");
 
+    if (win4wine_themes_disabled()) bThemeActive = FALSE;
+
     if(bThemeActive) {
         /* Make sure the theme requested is actually valid */
         hr = MSSTYLES_OpenThemeFile(szCurrentTheme,
@@ -223,6 +225,7 @@ static BOOL UXTHEME_ThemeConfigChanged(void)
     WCHAR style_size[ARRAY_SIZE(szCurrentSize)] = L"";
     BOOL enabled;
 
+    if (win4wine_themes_disabled()) return FALSE;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, szThemeManager, 0, KEY_QUERY_VALUE, &key))
         return bThemeActive;
 
@@ -722,6 +725,8 @@ HRESULT UXTHEME_SetActiveTheme(PTHEME_FILE tf)
         if (UXTHEME_GetUnthemedSystemMetrics(&metrics))
             UXTHEME_SaveSystemMetrics(&metrics, TRUE);
     }
+    /* The style is the others' now; a program without styles stays so. */
+    if (bThemeActive && win4wine_themes_disabled()) UXTHEME_LoadTheme();
     return hr;
 }
 
@@ -735,6 +740,7 @@ void UXTHEME_InitSystem(HINSTANCE hInst)
     atSubIdList          = GlobalAddAtomW(L"ux_subidlst");
     atDialogThemeEnabled = GlobalAddAtomW(L"ux_dialogtheme");
 
+    if (win4wine_themes_disabled()) dwThemeAppProperties = 0;
     UXTHEME_LoadTheme();
     UXTHEME_InitThemeChangeWatch();
     ThemeHooksInstall();

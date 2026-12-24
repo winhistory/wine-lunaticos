@@ -143,6 +143,37 @@ static inline enum win4wine_shell win4wine_shell(void)
     return kind;
 }
 
+/* Whether NAME, in lower case, is among the program's compatibility layers, which
+ * ntdll puts into __COMPAT_LAYER. */
+static inline BOOL win4wine_has_layer(const char *name)
+{
+    DWORD error = GetLastError(), len;
+    WCHAR layers[768], *p = layers;
+    BOOL found = FALSE;
+
+    len = GetEnvironmentVariableW( L"__COMPAT_LAYER", layers, ARRAY_SIZE(layers) );
+    if (!len || len >= ARRAY_SIZE(layers)) layers[0] = 0;
+    while (*p && !found)
+    {
+        /* separators, and marks of later Windows */
+        while (*p == ' ' || *p == '\t' || *p == '!' || *p == '#' || *p == '~' || *p == '$') p++;
+        for (len = 0; p[len] && p[len] != ' ' && p[len] != '\t'; len++) ;
+        found = win4wine_shell_name_is( p, len, name );
+        p += len;
+    }
+    SetLastError( error );
+    return found;
+}
+
+/* Whether the program runs without visual styles. Needs no opt-in. */
+static inline BOOL win4wine_themes_disabled(void)
+{
+    static int disabled = -1;
+
+    if (disabled < 0) disabled = win4wine_has_layer( "disablethemes" );
+    return disabled;
+}
+
 #endif
 
 #endif

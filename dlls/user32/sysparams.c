@@ -278,6 +278,7 @@ static BOOL theme_button_width( BOOL is_small, int height, int *width )
     int i;
 
     if (shell != WIN4WINE_SHELL_XP && shell != WIN4WINE_SHELL_WIN7) return FALSE;
+    if (win4wine_themes_disabled()) return FALSE;  /* its classic buttons have the stored width */
     /* the style can change in another process */
     if (!read || now - read_tick > 500)
     {
