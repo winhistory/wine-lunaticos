@@ -58,7 +58,7 @@
 @ stdcall I_NetNameValidate(ptr wstr ptr ptr)
 @ stub I_NetPathCanonicalize
 @ stub I_NetPathCompare
-@ stub I_NetPathType
+@ stdcall I_NetPathType(wstr wstr ptr long)
 @ stub I_NetServerAuthenticate2
 @ stub I_NetServerAuthenticate
 @ stub I_NetServerPasswordSet

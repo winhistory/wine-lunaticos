@@ -205,10 +205,38 @@ NET_API_STATUS WINAPI NetServerDiskEnum(
     LPDWORD totalentries,
     LPDWORD Resume_Handle)
 {
-    FIXME("Stub (%s %ld %p %ld %p %p %p)\n", debugstr_w(ServerName),
+    /* win4wine: this computer's drives, which XP's Create A Shared Folder
+     * Wizard compares the folder's drive with: "C:" and a null each, and an
+     * empty one that is not counted. */
+    DWORD drives = GetLogicalDrives(), count = 0, i;
+    WCHAR root[] = L"A:\\", *disk;
+    NET_API_STATUS ret;
+
+    if (!NETAPI_IsLocalComputer( (LMSTR)ServerName ))
+    {
+        FIXME("Stub (%s %ld %p %ld %p %p %p)\n", debugstr_w(ServerName),
+         Level, Bufptr, PrefMaxlen, EntriesRead, totalentries, Resume_Handle);
+        return ERROR_NO_BROWSER_SERVERS_FOUND;
+    }
+    TRACE("(%s %ld %p %ld %p %p %p)\n", debugstr_w(ServerName),
      Level, Bufptr, PrefMaxlen, EntriesRead, totalentries, Resume_Handle);
 
-    return ERROR_NO_BROWSER_SERVERS_FOUND;
+    if (Level) return ERROR_INVALID_LEVEL;
+    if (!Bufptr || !EntriesRead || !totalentries) return ERROR_INVALID_PARAMETER;
+    if ((ret = NetApiBufferAllocate( 27 * 3 * sizeof(WCHAR), (void **)Bufptr ))) return ret;
+    disk = (WCHAR *)*Bufptr;
+    for (i = 0; i < 26; i++)
+    {
+        if (!(drives & (1 << i))) continue;
+        root[0] = 'A' + i;
+        if (GetDriveTypeW( root ) == DRIVE_REMOTE) continue;
+        memcpy( disk + 3 * count, root, 2 * sizeof(WCHAR) );
+        disk[3 * count++ + 2] = 0;
+    }
+    memset( disk + 3 * count, 0, 3 * sizeof(WCHAR) );
+    *EntriesRead = *totalentries = count;
+    if (Resume_Handle) *Resume_Handle = 0;
+    return NERR_Success;
 }
 
 /************************************************************
@@ -386,26 +414,29 @@ NET_API_STATUS WINAPI NetServerGetInfo(LMSTR servername, DWORD level, LPBYTE* bu
     {
         case 100:
         case 101:
+        case 102:
         {
-            DWORD computerNameLen, size;
+            static const WCHAR user_path[] = L"c:\\";
+            DWORD computerNameLen, size, struct_size = level == 102 ? sizeof(SERVER_INFO_102) : sizeof(SERVER_INFO_101);
             WCHAR computerName[MAX_COMPUTERNAME_LENGTH + 1];
-            WCHAR *comment = level == 101 ? server_comment() : NULL;
+            WCHAR *comment = level != 100 ? server_comment() : NULL;
 
             computerNameLen = MAX_COMPUTERNAME_LENGTH + 1;
             GetComputerNameW(computerName, &computerNameLen);
             computerNameLen++; /* include NULL terminator */
 
             /* Plus the comment, the description (win4wine), or 1 for an empty one */
-            size = sizeof(SERVER_INFO_101) + (computerNameLen + 1 + (comment ? lstrlenW(comment) : 0)) * sizeof(WCHAR);
+            size = struct_size + (computerNameLen + 1 + (comment ? lstrlenW(comment) : 0)) * sizeof(WCHAR);
+            if (level == 102) size += sizeof(user_path);
             ret = NetApiBufferAllocate(size, (LPVOID *)bufptr);
             if (ret == NERR_Success)
             {
-                /* INFO_100 structure is a subset of INFO_101 */
+                /* INFO_100 structure is a subset of INFO_101, and that of INFO_102 */
                 PSERVER_INFO_101 info = (PSERVER_INFO_101)*bufptr;
                 OSVERSIONINFOW verInfo;
 
                 info->sv101_platform_id = PLATFORM_ID_NT;
-                info->sv101_name = (LMSTR)(*bufptr + sizeof(SERVER_INFO_101));
+                info->sv101_name = (LMSTR)(*bufptr + struct_size);
                 memcpy(info->sv101_name, computerName,
                        computerNameLen * sizeof(WCHAR));
                 verInfo.dwOSVersionInfoSize = sizeof(verInfo);
@@ -414,9 +445,23 @@ NET_API_STATUS WINAPI NetServerGetInfo(LMSTR servername, DWORD level, LPBYTE* bu
                 info->sv101_version_minor = verInfo.dwMinorVersion;
                  /* Use generic type as no wine equivalent of DC / Server */
                 info->sv101_type = SV_TYPE_NT;
-                info->sv101_comment = (LMSTR)(*bufptr + sizeof(SERVER_INFO_101)
+                info->sv101_comment = (LMSTR)(*bufptr + struct_size
                                               + computerNameLen * sizeof(WCHAR));
                 lstrcpyW(info->sv101_comment, comment ? comment : L"");
+                if (level == 102)
+                {
+                    /* The defaults of a workstation. */
+                    SERVER_INFO_102 *info102 = (SERVER_INFO_102 *)*bufptr;
+
+                    info102->sv102_users = 10;
+                    info102->sv102_disc = 15;
+                    info102->sv102_hidden = FALSE;
+                    info102->sv102_announce = 240;
+                    info102->sv102_anndelta = 3000;
+                    info102->sv102_licenses = 0;
+                    info102->sv102_userpath = info->sv101_comment + lstrlenW(info->sv101_comment) + 1;
+                    lstrcpyW(info102->sv102_userpath, user_path);
+                }
             }
             free(comment);
             break;
@@ -1264,6 +1309,101 @@ NET_API_STATUS WINAPI I_NetNameValidate(LPVOID p1, LPWSTR wkgrp, LPVOID p3,
     }
     FIXME("(%p %s %p %p): stub\n", p1, debugstr_w(wkgrp), p3, p4);
     return ERROR_INVALID_PARAMETER;
+}
+
+/* win4wine: the kinds of path that I_NetPathType tells apart ([MS-SRVS] 2.2.2.9,
+ * icanon.h): a wildcard, an absolute path and a drive are a bit each. */
+#define ITYPE_WC           0x0001
+#define ITYPE_ABS          0x0002
+#define ITYPE_DPATH        0x0004
+#define ITYPE_UNC          0x1000
+#define ITYPE_UNC_COMPNAME 0x1030
+#define ITYPE_PATH         0x2000
+#define ITYPE_DEVICE_DISK  0x4000
+#define ITYPE_DEVICE_LPT   0x4010
+#define ITYPE_DEVICE_COM   0x4020
+
+static BOOL is_separator( WCHAR c )
+{
+    return c == '\\' || c == '/';
+}
+
+/* Whether PATH is the port NAME with a number and perhaps a colon ("LPT1", "com4:"). */
+static BOOL is_port( const WCHAR *path, const WCHAR *name )
+{
+    if (wcsnicmp( path, name, 3 ) || path[3] < '0' || path[3] > '9') return FALSE;
+    for (path += 3; *path >= '0' && *path <= '9'; path++) ;
+    if (*path == ':') path++;
+    return !*path;
+}
+
+/* Whether the names in PATH, which is not empty, are separated by one backslash
+ * each, with none at the end and no colon. */
+static BOOL valid_components( const WCHAR *path )
+{
+    const WCHAR *p;
+
+    for (p = path; *p; p++)
+    {
+        if (*p == ':') return FALSE;
+        if (is_separator( *p ) && (p == path || !p[1] || is_separator( p[1] ))) return FALSE;
+    }
+    return p != path;
+}
+
+/* The type of PATH, or 0 when Windows XP calls it invalid. */
+static DWORD path_type( const WCHAR *path )
+{
+    DWORD wildcard = wcspbrk( path, L"*?" ) ? ITYPE_WC : 0;
+    const WCHAR *p;
+
+    if (!path[0] || lstrlenW( path ) >= MAX_PATH || path[wcsspn( path, L" " )] == 0) return 0;
+    for (p = path; *p; p++) if (*p < ' ' || wcschr( L"<>|\"", *p )) return 0;
+
+    if (is_separator( path[0] ) && is_separator( path[1] ))
+    {
+        path += 2;
+        if (path[0] == '.')
+            return is_separator( path[1] ) && path[2] ? ITYPE_PATH | ITYPE_DPATH | ITYPE_ABS | wildcard : 0;
+        if (!wcscmp( path, L"*" )) return ITYPE_UNC_COMPNAME | ITYPE_WC;
+        if (!valid_components( path )) return 0;
+        for (p = path; *p && !is_separator( *p ); p++) if (*p == '*' || *p == '?') return 0;
+        return *p ? ITYPE_UNC | wildcard : ITYPE_UNC_COMPNAME;
+    }
+    if (is_separator( path[0] ))
+    {
+        if (!wcsnicmp( path + 1, L"DEV", 3 ) && is_separator( path[4] ))
+        {
+            if (is_port( path + 5, L"LPT" )) return ITYPE_DEVICE_LPT;
+            return is_port( path + 5, L"COM" ) ? ITYPE_DEVICE_COM : 0;
+        }
+        return !path[1] || valid_components( path + 1 ) ? ITYPE_PATH | ITYPE_ABS | wildcard : 0;
+    }
+    if (((path[0] | 0x20) >= 'a' && (path[0] | 0x20) <= 'z') && path[1] == ':')
+    {
+        path += 2;
+        if (!path[0]) return ITYPE_DEVICE_DISK;
+        if (!is_separator( path[0] )) return valid_components( path ) ? ITYPE_PATH | ITYPE_DPATH | wildcard : 0;
+        return !path[1] || valid_components( path + 1 ) ? ITYPE_PATH | ITYPE_DPATH | ITYPE_ABS | wildcard : 0;
+    }
+    if (is_port( path, L"LPT" )) return ITYPE_DEVICE_LPT;
+    if (is_port( path, L"COM" )) return ITYPE_DEVICE_COM;
+    return valid_components( path ) ? ITYPE_PATH | wildcard : 0;
+}
+
+/************************************************************
+ *                I_NetPathType (NETAPI32.@)
+ *
+ * win4wine: what kind of path a string is, asked by XP's Create A Shared
+ * Folder Wizard about the folder that was typed.
+ */
+NET_API_STATUS WINAPI I_NetPathType( LPWSTR server, LPWSTR path, LPDWORD type, DWORD flags )
+{
+    TRACE( "(%s %s %p %#lx)\n", debugstr_w(server), debugstr_w(path), type, flags );
+
+    if (!type) return ERROR_INVALID_PARAMETER;
+    *type = path ? path_type( path ) : 0;
+    return *type ? NERR_Success : ERROR_INVALID_NAME;
 }
 
 NET_API_STATUS WINAPI NetWkstaGetInfo( LMSTR servername, DWORD level,
