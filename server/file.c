@@ -560,6 +560,40 @@ static int unix_walk_ace( struct unix_classes *cl, const struct unix_walk *w, co
     return 1;
 }
 
+/* A list that does not mention the owner gives it what it gives to the groups the owner is in, as every
+ * access check does: XP's Backup makes its folder for Administrators and Backup Operators alone. Only for
+ * the user's own files, as the groups are those of its token. */
+static void unix_owner_from_groups( struct unix_classes *cl, const struct unix_walk *w, const struct acl *dacl )
+{
+    struct token *token = current->process->token;
+    const struct ace *ace;
+    unsigned int i, pass;
+
+    if (w->st->st_uid != getuid()) return;
+    for (pass = 0; pass < 2; pass++)
+    {
+        ace = (const struct ace *)(dacl + 1);
+        for (i = 0; i < dacl->count; i++, ace = ace_next( ace ))
+        {
+            const struct sid *sid = (const struct sid *)(ace + 1);
+            int deny = ace->type == ACCESS_DENIED_ACE_TYPE;
+
+            if (ace->type != ACCESS_ALLOWED_ACE_TYPE && !deny) continue;
+            if (w->is_default ? !(ace->flags & (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE))
+                              : ace->flags & INHERIT_ONLY_ACE) continue;
+            if (!pass)
+            {
+                if (equal_sid( sid, &world_sid ) || equal_sid( sid, w->owner ) ||
+                    equal_sid( sid, security_unix_uid_to_sid( w->st->st_uid )) ||
+                    (w->is_default && equal_sid( sid, &creator_owner_sid ))) return;
+            }
+            else if (token_sid_present( token, sid, deny ))
+                unix_class_apply( &cl->c[0], deny, file_access_to_mode( ace->mask ) & 6 );
+        }
+        if (!pass) cl->c[0].allowed = cl->c[0].decided = 0;
+    }
+}
+
 /* walks the list of SD for the access ACL (is_default 0) or the entries that objects and folders inherit */
 static int unix_walk_dacl( const struct security_descriptor *sd, struct unix_classes *cl, struct unix_walk *w )
 {
@@ -580,6 +614,7 @@ static int unix_walk_dacl( const struct security_descriptor *sd, struct unix_cla
         else if (ace->flags & INHERIT_ONLY_ACE) continue;
         if (!unix_walk_ace( cl, w, ace )) return 0;
     }
+    unix_owner_from_groups( cl, w, dacl );
     return 1;
 }
 
