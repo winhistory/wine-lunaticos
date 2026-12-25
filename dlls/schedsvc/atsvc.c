@@ -20,7 +20,10 @@
 
 #include <stdarg.h>
 
+#include "ntstatus.h"
+#define WIN32_NO_STATUS
 #include "windef.h"
+#include "winternl.h"
 #include "atsvc.h"
 #include "mstask.h"
 #include "wine/list.h"
@@ -993,6 +996,55 @@ void update_process_status(DWORD pid)
     LeaveCriticalSection(&at_job_list_section);
 }
 
+/* win4wine: a service gets an environment made from the registry, without what the
+ * session of the XP shell gives its programs (WIN4WINE_*, WINEDLLOVERRIDES,
+ * DISPLAY): one started with that had other window frames and no taskbar button.
+ * The parent, services.exe, was started by the session and has all of it.
+ * Returns NULL (the service's own) in any other session. */
+static WCHAR *get_session_environment(void)
+{
+    static const WCHAR session[] = L"WIN4WINE_EXTERNAL_SHELL=", bootstrap[] = L"WINEBOOTSTRAPMODE=";
+    static WCHAR *environment;
+    PROCESS_BASIC_INFORMATION info;
+    RTL_USER_PROCESS_PARAMETERS params;
+    PEB peb;
+    HANDLE process;
+    WCHAR *block, *p;
+    SIZE_T size;
+
+    if (environment) return environment;
+    if (NtQueryInformationProcess(GetCurrentProcess(), ProcessBasicInformation, &info, sizeof(info), NULL)) return NULL;
+    if (!(process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, info.InheritedFromUniqueProcessId)))
+        return NULL;
+
+    if (!NtQueryInformationProcess(process, ProcessBasicInformation, &info, sizeof(info), NULL) &&
+        ReadProcessMemory(process, info.PebBaseAddress, &peb, sizeof(peb), NULL) &&
+        ReadProcessMemory(process, peb.ProcessParameters, &params, sizeof(params), NULL) &&
+        (size = params.EnvironmentSize) && size < 0x100000 && (block = calloc(1, size + 2 * sizeof(WCHAR))))
+    {
+        if (ReadProcessMemory(process, params.Environment, block, size, NULL))
+        {
+            WCHAR *end = block + size / sizeof(WCHAR), *next;
+
+            for (p = block; *p; p = next)
+            {
+                next = p + lstrlenW(p) + 1;
+                if (!wcsncmp(p, session, ARRAY_SIZE(session) - 1)) environment = block;
+                /* only for the programs that set the prefix up */
+                if (!wcsncmp(p, bootstrap, ARRAY_SIZE(bootstrap) - 1))
+                {
+                    memmove(p, next, (end - next) * sizeof(WCHAR));
+                    next = p;
+                }
+            }
+        }
+        if (!environment) free(block);
+    }
+    CloseHandle(process);
+    TRACE("%s\n", environment ? "the session's" : "none");
+    return environment;
+}
+
 /* The program is one string in the file, its arguments another. */
 static WCHAR *get_command_line(const struct job_t *job)
 {
@@ -1061,7 +1113,8 @@ void check_task_state(void)
                 si.dwFlags = STARTF_USESHOWWINDOW;
                 si.wShowWindow = SW_SHOWNORMAL;
                 TRACE("executing %s at %s\n", debugstr_w(cmdline), debugstr_w(curdir));
-                if (CreateProcessW(NULL, cmdline, NULL, NULL, FALSE, 0, NULL, curdir, &si, &pi))
+                if (CreateProcessW(NULL, cmdline, NULL, NULL, FALSE, CREATE_UNICODE_ENVIRONMENT,
+                                   get_session_environment(), curdir, &si, &pi))
                 {
                     CloseHandle(pi.hThread);
 
