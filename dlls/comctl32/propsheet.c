@@ -42,7 +42,6 @@
  *     o PSH_RTLREADING
  *     o PSH_STRETCHWATERMARK
  *     o PSH_USEPAGELANG
- *     o PSH_USEPSTARTPAGE
  *   - Page styles:
  *     o PSP_USEREFPARENT
  */
@@ -774,10 +773,7 @@ static void PROPSHEET_CollectSheetInfoA(LPCPROPSHEETHEADERA lppsh,
   psInfo->nPages = lppsh->nPages;
 
   if (dwFlags & PSH_USEPSTARTPAGE)
-  {
-    TRACE("PSH_USEPSTARTPAGE is on\n");
-    psInfo->active_page = 0;
-  }
+    psInfo->active_page = 0; /* found by name once the pages are known */
   else
     psInfo->active_page = lppsh->nStartPage;
 
@@ -811,10 +807,7 @@ static void PROPSHEET_CollectSheetInfoW(LPCPROPSHEETHEADERW lppsh,
   psInfo->nPages = lppsh->nPages;
 
   if (dwFlags & PSH_USEPSTARTPAGE)
-  {
-    TRACE("PSH_USEPSTARTPAGE is on\n");
-    psInfo->active_page = 0;
-  }
+    psInfo->active_page = 0; /* found by name once the pages are known */
   else
     psInfo->active_page = lppsh->nStartPage;
 
@@ -3097,6 +3090,33 @@ static INT do_loop(const PropSheetInfo *psInfo)
 }
 
 /******************************************************************************
+ *            PROPSHEET_FindStartPage
+ *
+ * The index of the page that pStartPage names: the page's whole title, without
+ * regard to case, or the ID of a string with it. The first page if there is none.
+ */
+static int PROPSHEET_FindStartPage(const PropSheetInfo *psInfo, BOOL unicode)
+{
+  const WCHAR *name = psInfo->ppshheader.pStartPage;
+  WCHAR buffer[256], *converted = NULL;
+  int i;
+
+  if (IS_INTRESOURCE(name))
+  {
+    if (!LoadStringW(psInfo->ppshheader.hInstance, LOWORD(name), buffer, ARRAY_SIZE(buffer))) return 0;
+    name = buffer;
+  }
+  else if (!unicode) name = converted = heap_strdupAtoW((const char *)name);
+
+  for (i = psInfo->nPages - 1; i > 0; i--)
+    if (name && psInfo->proppage[i].pszText && !lstrcmpiW(psInfo->proppage[i].pszText, name)) break;
+
+  TRACE("%s is page %d\n", debugstr_w(name), i);
+  Free(converted);
+  return max(i, 0);
+}
+
+/******************************************************************************
  *            PROPSHEET_PropertySheet
  *
  * Common code between PropertySheetA/W
@@ -3105,6 +3125,8 @@ static INT_PTR PROPSHEET_PropertySheet(PropSheetInfo* psInfo, BOOL unicode)
 {
   INT_PTR bRet = 0;
   HWND parent = NULL;
+  if (psInfo->ppshheader.dwFlags & PSH_USEPSTARTPAGE)
+      psInfo->active_page = PROPSHEET_FindStartPage(psInfo, unicode);
   if (psInfo->active_page >= psInfo->nPages) psInfo->active_page = 0;
   TRACE("startpage: %d of %d pages\n", psInfo->active_page, psInfo->nPages);
 
