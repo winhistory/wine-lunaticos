@@ -102,3 +102,117 @@ HRESULT WINAPI VSSAPI_CreateVssBackupComponents( IVssBackupComponents **backup )
 
     return CreateVssBackupComponentsInternal(backup);
 }
+
+/* an IVssAsync whose operation is over */
+struct finished_async
+{
+    const struct finished_async_vtbl *vtbl;
+    LONG ref;
+};
+
+struct finished_async_vtbl
+{
+    HRESULT (WINAPI *QueryInterface)( struct finished_async *async, REFIID iid, void **out );
+    ULONG   (WINAPI *AddRef)( struct finished_async *async );
+    ULONG   (WINAPI *Release)( struct finished_async *async );
+    HRESULT (WINAPI *Cancel)( struct finished_async *async );
+    HRESULT (WINAPI *Wait)( struct finished_async *async, DWORD timeout );
+    HRESULT (WINAPI *QueryStatus)( struct finished_async *async, HRESULT *status, INT *reserved );
+};
+
+static const GUID iid_IUnknown = {0, 0, 0, {0xc0, 0, 0, 0, 0, 0, 0, 0x46}};
+static const GUID iid_IVssAsync = {0x507c37b4, 0xcf5b, 0x4e95, {0xb0, 0xaf, 0x14, 0xeb, 0x97, 0x67, 0x46, 0x7e}};
+#define VSS_S_ASYNC_FINISHED 0x0004230a
+
+static HRESULT WINAPI finished_async_QueryInterface( struct finished_async *async, REFIID iid, void **out )
+{
+    TRACE( "%p, %s, %p\n", async, debugstr_guid(iid), out );
+    if (!IsEqualGUID( iid, &iid_IUnknown ) && !IsEqualGUID( iid, &iid_IVssAsync ))
+    {
+        *out = NULL;
+        return E_NOINTERFACE;
+    }
+    async->vtbl->AddRef( async );
+    *out = async;
+    return S_OK;
+}
+
+static ULONG WINAPI finished_async_AddRef( struct finished_async *async )
+{
+    return InterlockedIncrement( &async->ref );
+}
+
+static ULONG WINAPI finished_async_Release( struct finished_async *async )
+{
+    ULONG ref = InterlockedDecrement( &async->ref );
+
+    if (!ref) free( async );
+    return ref;
+}
+
+static HRESULT WINAPI finished_async_Cancel( struct finished_async *async )
+{
+    return VSS_S_ASYNC_FINISHED;
+}
+
+static HRESULT WINAPI finished_async_Wait( struct finished_async *async, DWORD timeout )
+{
+    TRACE( "%p, %lu\n", async, timeout );
+    return S_OK;
+}
+
+static HRESULT WINAPI finished_async_QueryStatus( struct finished_async *async, HRESULT *status, INT *reserved )
+{
+    TRACE( "%p, %p, %p\n", async, status, reserved );
+    *status = VSS_S_ASYNC_FINISHED;
+    if (reserved) *reserved = 0;
+    return S_OK;
+}
+
+static const struct finished_async_vtbl finished_async_vtbl =
+{
+    finished_async_QueryInterface,
+    finished_async_AddRef,
+    finished_async_Release,
+    finished_async_Cancel,
+    finished_async_Wait,
+    finished_async_QueryStatus
+};
+
+/***********************************************************************
+ *           SimulateSnapshotFreeze (VSSAPI.3)
+ *
+ * Asks the writers (programs that keep files open, such as databases) to hold still while the
+ * files are copied. As in Windows XP. Wine has no writers, so all of them do.
+ */
+HRESULT WINAPI SimulateSnapshotFreeze( GUID set, ULONG flags, ULONG count, WCHAR **volumes, void **async )
+{
+    struct finished_async *object;
+
+    TRACE( "%s, %#lx, %lu, %p, %p\n", debugstr_guid(&set), flags, count, volumes, async );
+
+    if (!count || !volumes || !async) return E_INVALIDARG;
+    if (!(object = malloc( sizeof(*object) ))) return E_OUTOFMEMORY;
+    object->vtbl = &finished_async_vtbl;
+    object->ref = 1;
+    *async = object;
+    return S_OK;
+}
+
+/***********************************************************************
+ *           SimulateSnapshotThaw (VSSAPI.4)
+ */
+HRESULT WINAPI SimulateSnapshotThaw( GUID set )
+{
+    TRACE( "%s\n", debugstr_guid(&set) );
+    return S_OK;
+}
+
+/***********************************************************************
+ *           VssFreeSnapshotProperties (VSSAPI.6)
+ */
+void WINAPI VssFreeSnapshotProperties( void *properties )
+{
+    /* there are no snapshots, so nobody can have the properties of one */
+    FIXME( "%p\n", properties );
+}

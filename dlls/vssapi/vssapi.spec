@@ -1,5 +1,8 @@
-@ stub IsVolumeSnapshotted
-@ stub VssFreeSnapshotProperties
+# the numbers are Windows XP's, whose Backup imports 3, 4 and 6 by them
+3 stdcall SimulateSnapshotFreeze(int128 long long ptr ptr)
+4 stdcall SimulateSnapshotThaw(int128)
+5 stub IsVolumeSnapshotted
+6 stdcall VssFreeSnapshotProperties(ptr)
 @ stub ShouldBlockRevert
 @ stub -arch=arm ??0CVssJetWriter@@QAA@XZ
 @ stub -arch=i386 ??0CVssJetWriter@@QAE@XZ
