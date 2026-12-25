@@ -3511,6 +3511,31 @@ static NTSTATUS lookup_unix_name( int root_fd, OBJECT_ATTRIBUTES *attr, UNICODE_
 
 
 /******************************************************************************
+ *           get_empty_drive_status
+ *
+ * The status for a path on a DOS drive that was not found: a drive that has a
+ * device (dosdevices/a::) but no root directory (dosdevices/a:) has no disk in it.
+ */
+static NTSTATUS get_empty_drive_status( WCHAR letter, NTSTATUS status )
+{
+    char *path;
+    struct stat st;
+
+    if (letter < 'a' || letter > 'z') return status;
+    if (asprintf( &path, "%s/dosdevices/%c::", config_dir, (char)letter ) == -1) return status;
+    /* the root itself is not followed: it may be on a server out of reach */
+    path[strlen( path ) - 1] = 0;
+    if (lstat( path, &st ) == -1 && errno == ENOENT)
+    {
+        strcat( path, ":" );
+        if (!stat( path, &st ) && S_ISBLK( st.st_mode )) status = STATUS_NO_MEDIA_IN_DEVICE;
+    }
+    free( path );
+    return status;
+}
+
+
+/******************************************************************************
  *           nt_to_unix_file_name_no_root
  */
 static NTSTATUS nt_to_unix_file_name_no_root( OBJECT_ATTRIBUTES *attr, UNICODE_STRING *nt_name,
@@ -3611,6 +3636,11 @@ static NTSTATUS nt_to_unix_file_name_no_root( OBJECT_ATTRIBUTES *attr, UNICODE_S
 
     status = lookup_unix_name( AT_FDCWD, attr, nt_name, nt_pos, &unix_name, unix_len,
                                pos, disposition, open_reparse, is_unix, reparse_count );
+    if (prefix[1] == ':' && !prefix[2] &&
+        (status == STATUS_OBJECT_PATH_NOT_FOUND || status == STATUS_OBJECT_NAME_NOT_FOUND ||
+         status == STATUS_NO_SUCH_FILE))
+        status = get_empty_drive_status( prefix[0], status );
+
     if (status == STATUS_SUCCESS || status == STATUS_NO_SUCH_FILE)
     {
         *unix_name_ret = unix_name;
