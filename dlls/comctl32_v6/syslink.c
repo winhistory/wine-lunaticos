@@ -1336,6 +1336,29 @@ static VOID SYSLINK_Render (const SYSLINK_INFO *infoPtr, HDC hdc, PRECT pRect)
 }
 
 /***********************************************************************
+ * SYSLINK_CustomDraw
+ * Asks the parent about a stage of painting. ITEM is the index of a link,
+ * and -1 for the text between links.
+ */
+static LRESULT SYSLINK_CustomDraw (const SYSLINK_INFO *infoPtr, HDC hdc, DWORD stage, int item, const RECT *rc)
+{
+    NMCUSTOMDRAW nmcd = {{0}};
+
+    nmcd.hdr.hwndFrom = infoPtr->Self;
+    nmcd.hdr.idFrom = GetWindowLongPtrW(infoPtr->Self, GWLP_ID);
+    nmcd.hdr.code = NM_CUSTOMDRAW;
+    nmcd.dwDrawStage = stage;
+    nmcd.hdc = hdc;
+    if (rc) nmcd.rc = *rc;
+    if (stage & CDDS_ITEM)
+    {
+        nmcd.dwItemSpec = item;
+        nmcd.uItemState = CDIS_DEFAULT;
+    }
+    return SendMessageW(infoPtr->Notify, WM_NOTIFY, nmcd.hdr.idFrom, (LPARAM)&nmcd);
+}
+
+/***********************************************************************
  * SYSLINK_Draw
  * Draws the SysLink control.
  */
@@ -1344,8 +1367,10 @@ static LRESULT SYSLINK_Draw (const SYSLINK_INFO *infoPtr, HDC hdc)
     RECT rc;
     PDOC_ITEM Current;
     HFONT hOldFont;
-    COLORREF OldTextColor, OldBkColor;
+    COLORREF OldTextColor, OldBkColor, TextColor;
     HBRUSH hBrush;
+    BOOL notify_items;
+    int link = 0;
     UINT text_flags = ETO_CLIPPED;
     UINT mode = GetBkMode( hdc );
 
@@ -1370,6 +1395,11 @@ static LRESULT SYSLINK_Draw (const SYSLINK_INFO *infoPtr, HDC hdc)
 
     DeleteObject(hBrush);
 
+    /* The parent may have chosen another color for the text. */
+    TextColor = GetTextColor(hdc);
+    GetClientRect(infoPtr->Self, &rc);
+    notify_items = SYSLINK_CustomDraw(infoPtr, hdc, CDDS_PREPAINT, 0, &rc) & CDRF_NOTIFYITEMDRAW;
+
     LIST_FOR_EACH_ENTRY(Current, &infoPtr->Items, DOC_ITEM, entry)
     {
         int n;
@@ -1385,13 +1415,17 @@ static LRESULT SYSLINK_Draw (const SYSLINK_INFO *infoPtr, HDC hdc)
             if(Current->Type == slText)
             {
                  SelectObject(hdc, infoPtr->Font);
-                 SetTextColor(hdc, infoPtr->TextColor);
+                 SetTextColor(hdc, TextColor);
             }
             else
             {
                  SelectObject(hdc, infoPtr->LinkFont);
                  SetTextColor(hdc, (!(Current->u.Link.state & LIS_VISITED) ? infoPtr->LinkColor : infoPtr->VisitedColor));
             }
+
+            /* The font and the colors that the parent selects are used. */
+            if (notify_items)
+                SYSLINK_CustomDraw(infoPtr, hdc, CDDS_ITEMPREPAINT, Current->Type == slLink ? link : -1, NULL);
 
             while(n > 0)
             {
@@ -1400,7 +1434,7 @@ static LRESULT SYSLINK_Draw (const SYSLINK_INFO *infoPtr, HDC hdc)
                 if((Current->Type == slLink) && (Current->u.Link.state & LIS_FOCUSED) && infoPtr->HasFocus)
                 {
                     COLORREF PrevTextColor;
-                    PrevTextColor = SetTextColor(hdc, infoPtr->TextColor);
+                    PrevTextColor = SetTextColor(hdc, TextColor);
                     DrawFocusRect(hdc, &bl->rc);
                     SetTextColor(hdc, PrevTextColor);
                 }
@@ -1408,7 +1442,11 @@ static LRESULT SYSLINK_Draw (const SYSLINK_INFO *infoPtr, HDC hdc)
                 n -= bl->nChars + bl->nSkip;
                 bl++;
             }
+
+            if (notify_items)
+                SYSLINK_CustomDraw(infoPtr, hdc, CDDS_ITEMPOSTPAINT, Current->Type == slLink ? link : -1, NULL);
         }
+        if(Current->Type == slLink) link++;
     }
 
     SetBkColor(hdc, OldBkColor);
@@ -2274,7 +2312,7 @@ static LRESULT WINAPI SysLinkWindowProc(HWND hwnd, UINT message,
         infoPtr->HasFocus = FALSE;
         infoPtr->MouseDownID = -1;
         infoPtr->TextColor = comctl32_color.clrWindowText;
-        infoPtr->LinkColor = comctl32_color.clrHighlight;
+        infoPtr->LinkColor = GetSysColor(COLOR_HOTLIGHT);
         infoPtr->VisitedColor = comctl32_color.clrHighlight;
         infoPtr->BreakChar = ' ';
         infoPtr->IgnoreReturn = infoPtr->Style & LWS_IGNORERETURN;
