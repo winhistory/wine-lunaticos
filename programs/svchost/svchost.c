@@ -132,6 +132,18 @@ static BOOL AddServiceElem(LPWSTR service_name,
     service_param_key[size - 1] = '\0';
     ret = RegOpenKeyExW(HKEY_LOCAL_MACHINE, service_param_key, 0,
             KEY_READ, &service_hkey);
+    if (ret == ERROR_SUCCESS && RegQueryValueExW(service_hkey, L"ServiceDll", NULL, NULL, NULL, NULL))
+    {
+        RegCloseKey(service_hkey);
+        ret = ERROR_FILE_NOT_FOUND;
+    }
+    if (ret == ERROR_FILE_NOT_FOUND)
+    {
+        /* Without the parameters key, the service's own key has the value */
+        service_param_key[size - 1 - lstrlenW(L"\\Parameters")] = '\0';
+        ret = RegOpenKeyExW(HKEY_LOCAL_MACHINE, service_param_key, 0,
+                KEY_READ, &service_hkey);
+    }
     if (ret != ERROR_SUCCESS)
     {
         WINE_ERR("cannot open key %s, err=%ld\n",

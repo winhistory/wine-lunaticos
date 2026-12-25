@@ -1070,7 +1070,7 @@ HKR,Parameters,"ServiceDll",,"%11%\qmgr.dll"
 HKLM,%CurrentVersionNT%\SvcHost,"netsvcs",0x00010008,"BITS"
 
 [EventLogServiceKeys]
-HKR,Parameters,"ServiceDll",,"%11%\wevtsvc.dll"
+HKR,,"ServiceDll",,"%11%\wevtsvc.dll"
 HKLM,%CurrentVersionNT%\SvcHost,"LocalServiceNetworkRestricted",0x00010008,"EventLog"
 
 [StiServiceKeys]
