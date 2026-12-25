@@ -24,18 +24,40 @@
 #include "windef.h"
 #include "winbase.h"
 #include "winuser.h"
+#include "winreg.h"
 #include "ole2.h"
 #include "netfw.h"
 
 #include "wine/debug.h"
+#include "wine/win4wine.h"
 #include "hnetcfg_private.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(hnetcfg);
+
+/* A function of the provider of this computer's firewall: in the XP shell's
+ * processes, the DLL that FirewallProvider of HKLM\Software\win4wine names. */
+static void *get_firewall_provider_proc( const char *name )
+{
+    static HMODULE provider;
+    WCHAR path[MAX_PATH];
+    DWORD size = sizeof(path);
+    HMODULE module;
+
+    if (!win4wine_external_shell()) return NULL;
+    if (!provider)
+    {
+        if (RegGetValueW( HKEY_LOCAL_MACHINE, L"Software\\win4wine", L"FirewallProvider", RRF_RT_REG_SZ, NULL,
+                          path, &size ) || !(module = LoadLibraryW( path ))) return NULL;
+        if (InterlockedCompareExchangePointer( (void **)&provider, module, NULL )) FreeLibrary( module );
+    }
+    return (void *)GetProcAddress( provider, name );
+}
 
 typedef struct fw_service
 {
     INetFwService INetFwService_iface;
     LONG refs;
+    NET_FW_SERVICE_TYPE type;
 } fw_service;
 
 static inline fw_service *impl_from_INetFwService( INetFwService *iface )
@@ -240,10 +262,18 @@ static HRESULT WINAPI fw_service_get_Enabled(
     VARIANT_BOOL *enabled )
 {
     fw_service *This = impl_from_INetFwService( iface );
+    DWORD (WINAPI *get_service)( DWORD, BOOL * );
+    BOOL lets_in;
 
     TRACE("%p %p\n", This, enabled);
 
     if (!enabled) return E_POINTER;
+    if ((get_service = get_firewall_provider_proc( "FirewallProviderGetService" )) &&
+        !get_service( This->type, &lets_in ))
+    {
+        *enabled = lets_in ? VARIANT_TRUE : VARIANT_FALSE;
+        return S_OK;
+    }
     /* There is no firewall here, so nothing keeps a service out.  XP's Sharing
      * tab offers nothing while it cannot read this for file and printer
      * sharing. */
@@ -294,7 +324,7 @@ static const struct INetFwServiceVtbl fw_service_vtbl =
     fw_service_get_GloballyOpenPorts
 };
 
-static HRESULT NetFwService_create( IUnknown *pUnkOuter, LPVOID *ppObj )
+static HRESULT NetFwService_create( IUnknown *pUnkOuter, NET_FW_SERVICE_TYPE type, LPVOID *ppObj )
 {
     fw_service *fp;
 
@@ -305,6 +335,7 @@ static HRESULT NetFwService_create( IUnknown *pUnkOuter, LPVOID *ppObj )
 
     fp->INetFwService_iface.lpVtbl = &fw_service_vtbl;
     fp->refs = 1;
+    fp->type = type;
 
     *ppObj = &fp->INetFwService_iface;
 
@@ -441,7 +472,7 @@ static HRESULT WINAPI fw_services_Item(
     fw_services *This = impl_from_INetFwServices( iface );
 
     FIXME("%p, %u, %p\n", This, svcType, service);
-    return NetFwService_create( NULL, (void **)service );
+    return NetFwService_create( NULL, svcType, (void **)service );
 }
 
 static HRESULT WINAPI fw_services_get__NewEnum(
