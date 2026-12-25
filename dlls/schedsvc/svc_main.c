@@ -26,6 +26,7 @@
 #include "rpc.h"
 #include "atsvc.h"
 #include "schrpc.h"
+#include "sasec.h"
 #include "wine/debug.h"
 
 #include "schedsvc_private.h"
@@ -343,6 +344,15 @@ static RPC_STATUS RPC_init(void)
         return status;
     }
 
+    status = RpcServerRegisterIf(sasec_v1_0_s_ifspec, NULL, NULL);
+    if (status != RPC_S_OK)
+    {
+        ERR("RpcServerRegisterIf error %#lx\n", status);
+        RpcServerUnregisterIf(ITaskSchedulerService_v1_0_s_ifspec, NULL, FALSE);
+        RpcServerUnregisterIf(atsvc_v1_0_s_ifspec, NULL, FALSE);
+        return status;
+    }
+
     status = RpcServerUseProtseqEpW(ncacn_npW, RPC_C_PROTSEQ_MAX_REQS_DEFAULT, endpoint_npW, NULL);
     if (status != RPC_S_OK)
     {
@@ -378,6 +388,13 @@ static RPC_STATUS RPC_init(void)
         return status;
     }
 
+    status = RpcEpRegisterW(sasec_v1_0_s_ifspec, sched_bindings, NULL, NULL);
+    if (status != RPC_S_OK)
+    {
+        ERR("RpcEpRegister error %#lx\n", status);
+        return status;
+    }
+
     status = RpcServerListen(1, RPC_C_LISTEN_MAX_CALLS_DEFAULT, TRUE);
     if (status != RPC_S_OK)
     {
@@ -392,9 +409,11 @@ static void RPC_finish(void)
     RpcMgmtStopServerListening(NULL);
     RpcEpUnregister(ITaskSchedulerService_v1_0_s_ifspec, sched_bindings, NULL);
     RpcEpUnregister(atsvc_v1_0_s_ifspec, sched_bindings, NULL);
+    RpcEpUnregister(sasec_v1_0_s_ifspec, sched_bindings, NULL);
     RpcBindingVectorFree(&sched_bindings);
     RpcServerUnregisterIf(ITaskSchedulerService_v1_0_s_ifspec, NULL, FALSE);
     RpcServerUnregisterIf(atsvc_v1_0_s_ifspec, NULL, FALSE);
+    RpcServerUnregisterIf(sasec_v1_0_s_ifspec, NULL, FALSE);
 }
 
 void WINAPI ServiceMain(DWORD argc, LPWSTR *argv)

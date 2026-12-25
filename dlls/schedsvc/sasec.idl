@@ -1,0 +1,52 @@
+/*
+ * Copyright 2026 Claude
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2.1 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+ */
+
+/* [MS-TSCH], 3.2.5.3 and appendix A.2 */
+
+#pragma makedep server
+
+import "oaidl.idl";
+import "ocidl.idl";
+
+[
+    uuid(378e52b0-c0a9-11cf-822d-00aa0051e40f),
+    implicit_handle(handle_t sasec_handle),
+    version(1.0),
+    pointer_default(unique)
+]
+interface sasec
+{
+    /* DNLEN + UNLEN + 2 */
+    const DWORD MAX_BUFFER_SIZE = 273;
+
+    typedef [handle] const WCHAR *SASEC_HANDLE;
+
+    HRESULT SASetAccountInformation([in,string,unique] SASEC_HANDLE handle,
+                [in,string] const WCHAR *job_name, [in,string] const WCHAR *account,
+                [in,string,unique] const WCHAR *password, [in] DWORD flags);
+
+    HRESULT SASetNSAccountInformation([in,string,unique] SASEC_HANDLE handle,
+                [in,string,unique] const WCHAR *account, [in,string,unique] const WCHAR *password);
+
+    HRESULT SAGetNSAccountInformation([in,string,unique] SASEC_HANDLE handle,
+                [in,range(0,MAX_BUFFER_SIZE)] DWORD size, [in,out,size_is(size)] WCHAR buffer[]);
+
+    HRESULT SAGetAccountInformation([in,string,unique] SASEC_HANDLE handle,
+                [in,string] const WCHAR *job_name, [in,range(0,MAX_BUFFER_SIZE)] DWORD size,
+                [in,out,size_is(size)] WCHAR buffer[]);
+}
