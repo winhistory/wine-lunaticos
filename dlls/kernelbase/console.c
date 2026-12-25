@@ -440,6 +440,10 @@ static BOOL alloc_console( BOOL headless )
 
     GetStartupInfoW(&app_si);
 
+    /* the console's window belongs on the desktop of its program, which has not connected to
+     * it yet when it does not use user32: conhost would open on that of the program's parent */
+    console_si.StartupInfo.lpDesktop = app_si.lpDesktop;
+
     /* setup a view arguments for conhost (it'll use them as default values)  */
     if (app_si.dwFlags & STARTF_USECOUNTCHARS)
     {
