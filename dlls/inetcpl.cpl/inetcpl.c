@@ -88,7 +88,7 @@ static int CALLBACK propsheet_callback(HWND hwnd, UINT msg, LPARAM lparam)
  * Build and display the dialog with all control panel propertysheets
  *
  */
-static void display_cpl_sheets(HWND parent)
+static void display_cpl_sheets(HWND parent, UINT start_page)
 {
     INITCOMMONCONTROLSEX icex;
     PROPSHEETPAGEW psp[NUM_PROPERTY_PAGES];
@@ -139,11 +139,29 @@ static void display_cpl_sheets(HWND parent)
     psh.nPages = id;
     psh.ppsp = psp;
     psh.pfnCallback = propsheet_callback;
+    psh.nStartPage = start_page;
 
     /* display the dialog */
     PropertySheetW(&psh);
 
     OleUninitialize();
+}
+
+/******************************************************************************
+ * get_start_page [internal]
+ *
+ * The page for the number in "inetcpl.cpl,,N". Windows counts General, Security,
+ * Privacy, Content, Connections, Programs and Advanced.
+ */
+static UINT get_start_page(int number)
+{
+    switch (number)
+    {
+        case 1:  return 1; /* Security */
+        case 3:  return 2; /* Content */
+        case 4:  return 3; /* Connections */
+        default: return 0;
+    }
 }
 
 /*********************************************************************
@@ -185,8 +203,26 @@ LONG CALLBACK CPlApplet(HWND hWnd, UINT command, LPARAM lParam1, LPARAM lParam2)
         }
 
         case CPL_DBLCLK:
-            display_cpl_sheets(hWnd);
+            display_cpl_sheets(hWnd, 0);
             break;
+
+        case CPL_STARTWPARMSA:
+        {
+            const char *params = (const char *)lParam2;
+
+            if (!params || *params < '0' || *params > '9') break;
+            display_cpl_sheets(hWnd, get_start_page(atoi(params)));
+            return TRUE;
+        }
+
+        case CPL_STARTWPARMSW:
+        {
+            const WCHAR *params = (const WCHAR *)lParam2;
+
+            if (!params || *params < '0' || *params > '9') break;
+            display_cpl_sheets(hWnd, get_start_page(wcstol(params, NULL, 10)));
+            return TRUE;
+        }
     }
 
     return FALSE;
@@ -209,7 +245,7 @@ LONG CALLBACK CPlApplet(HWND hWnd, UINT command, LPARAM lParam1, LPARAM lParam2)
  */
 BOOL WINAPI LaunchInternetControlPanel(HWND parent)
 {
-    display_cpl_sheets(parent);
+    display_cpl_sheets(parent, 0);
     return TRUE;
 }
 
