@@ -42,6 +42,50 @@ void add_process_to_queue(HANDLE process)
         ERR("AssignProcessToJobObject failed\n");
 }
 
+static void set_timer(HANDLE htimer)
+{
+    LARGE_INTEGER period;
+
+    if (get_next_runtime(&period))
+    {
+        if (!SetWaitableTimer(htimer, &period, 0, NULL, NULL, FALSE))
+            ERR("SetWaitableTimer failed\n");
+    }
+    else CancelWaitableTimer(htimer);
+}
+
+static void handle_change(const FILE_NOTIFY_INFORMATION *data)
+{
+    static const WCHAR tasksW[] = { '\\','T','a','s','k','s','\\',0 };
+    WCHAR path[MAX_PATH], name[MAX_PATH];
+
+    lstrcpynW(name, data->FileName, min(data->FileNameLength / sizeof(WCHAR) + 1, MAX_PATH));
+    GetWindowsDirectoryW(path, MAX_PATH);
+    if (lstrlenW(path) + lstrlenW(tasksW) + lstrlenW(name) >= MAX_PATH) return;
+    lstrcatW(path, tasksW);
+    lstrcatW(path, name);
+
+    switch (data->Action)
+    {
+    case FILE_ACTION_ADDED:
+    case FILE_ACTION_RENAMED_NEW_NAME:
+    case FILE_ACTION_MODIFIED:
+        TRACE("%s: added or modified (%#lx)\n", debugstr_w(name), data->Action);
+        add_job(path);
+        break;
+
+    case FILE_ACTION_REMOVED:
+    case FILE_ACTION_RENAMED_OLD_NAME:
+        TRACE("%s: removed (%#lx)\n", debugstr_w(name), data->Action);
+        remove_job(path);
+        break;
+
+    default:
+        FIXME("%s: action %#lx not handled\n", debugstr_w(name), data->Action);
+        break;
+    }
+}
+
 static DWORD WINAPI tasks_monitor_thread(void *arg)
 {
     static const WCHAR tasksW[] = { '\\','T','a','s','k','s','\\',0 };
@@ -49,20 +93,9 @@ static DWORD WINAPI tasks_monitor_thread(void *arg)
     HANDLE htasks, hport, htimer;
     JOBOBJECT_ASSOCIATE_COMPLETION_PORT job_info;
     OVERLAPPED ov;
-    LARGE_INTEGER period;
-    struct
-    {
-        FILE_NOTIFY_INFORMATION data;
-        WCHAR name_buffer[MAX_PATH];
-    } info;
-
-    /* the buffer must be DWORD aligned */
-    C_ASSERT(!(sizeof(info) & 3));
+    DWORD info[4096]; /* room for the changes of many tasks at once */
 
     TRACE("Starting...\n");
-
-    load_at_tasks();
-    check_missed_task_time();
 
     htimer = CreateWaitableTimerW(NULL, FALSE, NULL);
     if (htimer == NULL)
@@ -110,15 +143,20 @@ static DWORD WINAPI tasks_monitor_thread(void *arg)
     memset(&ov, 0, sizeof(ov));
     ov.hEvent = CreateEventW(NULL, FALSE, FALSE, NULL);
 
-    memset(&info, 0, sizeof(info));
-    ReadDirectoryChangesW(htasks, &info, sizeof(info), FALSE,
+    ReadDirectoryChangesW(htasks, info, sizeof(info), FALSE,
                           FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE,
                           NULL, &ov, NULL);
 
+    load_at_tasks();
+    check_missed_task_time();
+    check_task_state();
+    set_timer(htimer);
+
     for (;;)
     {
+        const FILE_NOTIFY_INFORMATION *data;
         HANDLE events[4];
-        DWORD ret;
+        DWORD ret, size;
 
         events[0] = done_event;
         events[1] = htimer;
@@ -133,6 +171,8 @@ static DWORD WINAPI tasks_monitor_thread(void *arg)
         if (ret == WAIT_OBJECT_0 + 1)
         {
             check_task_time();
+            check_task_state();
+            set_timer(htimer);
             continue;
         }
 
@@ -155,56 +195,30 @@ static DWORD WINAPI tasks_monitor_thread(void *arg)
             continue;
         }
 
-        if (info.data.NextEntryOffset)
-            FIXME("got multiple entries\n");
-
         /* Directory change notification */
-        info.data.FileName[info.data.FileNameLength/sizeof(WCHAR)] = 0;
-
-        switch (info.data.Action)
+        if (!GetOverlappedResult(htasks, &ov, &size, FALSE)) size = 0;
+        check_task_time(); /* a new task counts from now */
+        if (size)
         {
-        case FILE_ACTION_ADDED:
-            TRACE("FILE_ACTION_ADDED %s\n", debugstr_w(info.data.FileName));
-
-            GetWindowsDirectoryW(path, MAX_PATH);
-            lstrcatW(path, tasksW);
-            lstrcatW(path, info.data.FileName);
-            add_job(path);
-            break;
-
-        case FILE_ACTION_REMOVED:
-            TRACE("FILE_ACTION_REMOVED %s\n", debugstr_w(info.data.FileName));
-            GetWindowsDirectoryW(path, MAX_PATH);
-            lstrcatW(path, tasksW);
-            lstrcatW(path, info.data.FileName);
-            remove_job(path);
-            break;
-
-        case FILE_ACTION_MODIFIED:
-            TRACE("FILE_ACTION_MODIFIED %s\n", debugstr_w(info.data.FileName));
-
-            GetWindowsDirectoryW(path, MAX_PATH);
-            lstrcatW(path, tasksW);
-            lstrcatW(path, info.data.FileName);
-            remove_job(path);
-            add_job(path);
-            break;
-
-        default:
-            FIXME("%s: action %#lx not handled\n", debugstr_w(info.data.FileName), info.data.Action);
-            break;
+            for (data = (const FILE_NOTIFY_INFORMATION *)info;;
+                 data = (const FILE_NOTIFY_INFORMATION *)((const char *)data + data->NextEntryOffset))
+            {
+                handle_change(data);
+                if (!data->NextEntryOffset) break;
+            }
+        }
+        else
+        {
+            TRACE("too many changes, loading all tasks again\n");
+            remove_all_jobs();
+            load_at_tasks();
         }
 
         check_task_state();
+        set_timer(htimer);
+        if (have_jobs()) schedsvc_auto_start();
 
-        if (get_next_runtime(&period))
-        {
-            if (!SetWaitableTimer(htimer, &period, 0, NULL, NULL, FALSE))
-                ERR("SetWaitableTimer failed\n");
-        }
-
-        memset(&info, 0, sizeof(info));
-        if (!ReadDirectoryChangesW(htasks, &info, sizeof(info), FALSE,
+        if (!ReadDirectoryChangesW(htasks, info, sizeof(info), FALSE,
                                    FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE,
                                    NULL, &ov, NULL)) break;
     }

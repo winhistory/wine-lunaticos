@@ -66,6 +66,7 @@ struct job_t
     USHORT instance_count;
     USHORT trigger_count;
     TASK_TRIGGER *trigger;
+    FILETIME changed; /* the file's last write time (local) */
 };
 
 struct running_job_t
@@ -106,21 +107,6 @@ static void filetime_add_minutes(FILETIME *ft, LONG minutes)
     filetime_add_ms(ft, (LONGLONG)minutes * 60 * 1000);
 }
 
-static void filetime_add_hours(FILETIME *ft, LONG hours)
-{
-    filetime_add_minutes(ft, (LONGLONG)hours * 60);
-}
-
-static void filetime_add_days(FILETIME *ft, LONG days)
-{
-    filetime_add_hours(ft, (LONGLONG)days * 24);
-}
-
-static void filetime_add_weeks(FILETIME *ft, LONG weeks)
-{
-    filetime_add_days(ft, (LONGLONG)weeks * 7);
-}
-
 static void get_begin_time(const TASK_TRIGGER *trigger, FILETIME *ft)
 {
     SYSTEMTIME st;
@@ -158,21 +144,88 @@ static void get_end_time(const TASK_TRIGGER *trigger, FILETIME *ft)
     SystemTimeToFileTime(&st, ft);
 }
 
+/* The number of days since 1601. */
+static LONG filetime_to_days(const FILETIME *ft)
+{
+    ULARGE_INTEGER time;
+
+    time.u.LowPart = ft->dwLowDateTime;
+    time.u.HighPart = ft->dwHighDateTime;
+    return time.QuadPart / (24 * 60 * 60 * (ULONGLONG)10000000);
+}
+
+static void days_to_filetime(LONG days, FILETIME *ft)
+{
+    ULARGE_INTEGER time;
+
+    time.QuadPart = days * (24 * 60 * 60 * (ULONGLONG)10000000);
+    ft->dwLowDateTime = time.u.LowPart;
+    ft->dwHighDateTime = time.u.HighPart;
+}
+
+static WORD days_in_month(WORD year, WORD month)
+{
+    static const BYTE days[] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+
+    if (month == 2 && !(year % 4) && (year % 100 || !(year % 400))) return 29;
+    return days[month - 1];
+}
+
+/* Does the trigger start the task on that day (days since 1601), not before its begin date? */
+static BOOL trigger_is_due_on(const TASK_TRIGGER *trigger, LONG begin, LONG day)
+{
+    SYSTEMTIME st;
+    FILETIME ft;
+
+    switch (trigger->TriggerType)
+    {
+    case TASK_TIME_TRIGGER_ONCE:
+        return day == begin;
+
+    case TASK_TIME_TRIGGER_DAILY:
+        return !((day - begin) % trigger->Type.Daily.DaysInterval);
+
+    case TASK_TIME_TRIGGER_WEEKLY:
+        /* 1601-01-01 was a Monday, weeks start on Sunday */
+        if (!(trigger->Type.Weekly.rgfDaysOfTheWeek & (1 << (day + 1) % 7))) return FALSE;
+        return trigger->Type.Weekly.WeeksInterval < 2 ||
+               !(((day + 1) / 7 - (begin + 1) / 7) % trigger->Type.Weekly.WeeksInterval);
+
+    case TASK_TIME_TRIGGER_MONTHLYDATE:
+        days_to_filetime(day, &ft);
+        FileTimeToSystemTime(&ft, &st);
+        return (trigger->Type.MonthlyDate.rgfMonths & (1 << (st.wMonth - 1))) &&
+               (trigger->Type.MonthlyDate.rgfDays & (1u << (st.wDay - 1)));
+
+    case TASK_TIME_TRIGGER_MONTHLYDOW:
+        days_to_filetime(day, &ft);
+        FileTimeToSystemTime(&ft, &st);
+        if (!(trigger->Type.MonthlyDOW.rgfMonths & (1 << (st.wMonth - 1))) ||
+            !(trigger->Type.MonthlyDOW.rgfDaysOfTheWeek & (1 << st.wDayOfWeek)))
+            return FALSE;
+        if (trigger->Type.MonthlyDOW.wWhichWeek == TASK_LAST_WEEK)
+            return st.wDay + 7 > days_in_month(st.wYear, st.wMonth);
+        return (st.wDay - 1) / 7 + 1 == trigger->Type.MonthlyDOW.wWhichWeek;
+
+    default:
+        return FALSE;
+    }
+}
+
+/* The first time at or after current_ft at which the trigger starts the task */
 static BOOL trigger_get_next_runtime(const TASK_TRIGGER *trigger, const FILETIME *current_ft, FILETIME *rt)
 {
-    SYSTEMTIME st, current_st;
+    /* The fifth Sunday of a February comes again after 28 years, 40 around 2100. */
+    static const LONG max_days = 41 * 366;
     FILETIME begin_ft, end_ft, trigger_ft;
+    LONG begin, day, last, repeated = 0;
 
     if (trigger->rgFlags & TASK_TRIGGER_FLAG_DISABLED)
         return FALSE;
 
-    FileTimeToSystemTime(current_ft, &current_st);
-
     get_begin_time(trigger, &begin_ft);
-    if (CompareFileTime(&begin_ft, current_ft) < 0)
-        begin_ft = *current_ft;
-
     get_end_time(trigger, &end_ft);
+    begin = filetime_to_days(&begin_ft);
 
     switch (trigger->TriggerType)
     {
@@ -182,74 +235,63 @@ static BOOL trigger_get_next_runtime(const TASK_TRIGGER *trigger, const FILETIME
         return FALSE;
 
     case TASK_TIME_TRIGGER_ONCE:
-        st = current_st;
-        st.wHour = trigger->wStartHour;
-        st.wMinute = trigger->wStartMinute;
-        st.wSecond = 0;
-        st.wMilliseconds = 0;
-        SystemTimeToFileTime(&st, &trigger_ft);
-        if (CompareFileTime(&begin_ft, &trigger_ft) <= 0 && CompareFileTime(&trigger_ft, &end_ft) < 0)
-        {
-            *rt = trigger_ft;
-            return TRUE;
-        }
         break;
 
     case TASK_TIME_TRIGGER_DAILY:
-        if (!trigger->Type.Daily.DaysInterval)
-            break; /* avoid infinite loop */
-
-        st = current_st;
-        st.wHour = trigger->wStartHour;
-        st.wMinute = trigger->wStartMinute;
-        st.wSecond = 0;
-        st.wMilliseconds = 0;
-        SystemTimeToFileTime(&st, &trigger_ft);
-        while (CompareFileTime(&trigger_ft, &end_ft) < 0)
-        {
-            if (CompareFileTime(&trigger_ft, &begin_ft) >= 0)
-            {
-                *rt = trigger_ft;
-                return TRUE;
-            }
-
-            filetime_add_days(&trigger_ft, trigger->Type.Daily.DaysInterval);
-        }
+        if (!trigger->Type.Daily.DaysInterval) return FALSE;
         break;
 
     case TASK_TIME_TRIGGER_WEEKLY:
-        if (!trigger->Type.Weekly.rgfDaysOfTheWeek)
-            break; /* avoid infinite loop */
+        if (!(trigger->Type.Weekly.rgfDaysOfTheWeek & 0x7f)) return FALSE;
+        break;
 
-        st = current_st;
-        st.wHour = trigger->wStartHour;
-        st.wMinute = trigger->wStartMinute;
-        st.wSecond = 0;
-        st.wMilliseconds = 0;
-        SystemTimeToFileTime(&st, &trigger_ft);
-        while (CompareFileTime(&trigger_ft, &end_ft) < 0)
-        {
-            FileTimeToSystemTime(&trigger_ft, &st);
+    case TASK_TIME_TRIGGER_MONTHLYDATE:
+        if (!trigger->Type.MonthlyDate.rgfDays || !(trigger->Type.MonthlyDate.rgfMonths & 0xfff)) return FALSE;
+        break;
 
-            if (CompareFileTime(&trigger_ft, &begin_ft) >= 0)
-            {
-                if (trigger->Type.Weekly.rgfDaysOfTheWeek & (1 << st.wDayOfWeek))
-                {
-                    *rt = trigger_ft;
-                    return TRUE;
-                }
-            }
-
-            if (st.wDayOfWeek == 0 && trigger->Type.Weekly.WeeksInterval > 1) /* Sunday, goto next week */
-                filetime_add_weeks(&trigger_ft, trigger->Type.Weekly.WeeksInterval - 1);
-            else /* check next weekday */
-                filetime_add_days(&trigger_ft, 1);
-        }
+    case TASK_TIME_TRIGGER_MONTHLYDOW:
+        if (!(trigger->Type.MonthlyDOW.rgfDaysOfTheWeek & 0x7f) || !(trigger->Type.MonthlyDOW.rgfMonths & 0xfff))
+            return FALSE;
         break;
 
     default:
         FIXME("trigger type %u is not handled\n", trigger->TriggerType);
-        break;
+        return FALSE;
+    }
+
+    /* A task that is repeated may have started on an earlier day. */
+    if (trigger->MinutesInterval) repeated = trigger->MinutesDuration / (24 * 60) + 1;
+    day = max(begin, filetime_to_days(current_ft) - repeated);
+    last = trigger->TriggerType == TASK_TIME_TRIGGER_ONCE ? begin : day + max_days;
+
+    for (; day <= last; day++)
+    {
+        if (!trigger_is_due_on(trigger, begin, day)) continue;
+
+        days_to_filetime(day, &trigger_ft);
+        filetime_add_minutes(&trigger_ft, trigger->wStartHour * 60 + trigger->wStartMinute);
+
+        if (CompareFileTime(&trigger_ft, current_ft) < 0 && trigger->MinutesInterval)
+        {
+            ULARGE_INTEGER start, now;
+            ULONGLONG minutes;
+
+            start.u.LowPart = trigger_ft.dwLowDateTime;
+            start.u.HighPart = trigger_ft.dwHighDateTime;
+            now.u.LowPart = current_ft->dwLowDateTime;
+            now.u.HighPart = current_ft->dwHighDateTime;
+            /* the first repetition that is not before now */
+            minutes = (now.QuadPart - start.QuadPart + 600000000 - 1) / 600000000;
+            minutes = (minutes + trigger->MinutesInterval - 1) / trigger->MinutesInterval * trigger->MinutesInterval;
+            if (minutes < trigger->MinutesDuration) filetime_add_minutes(&trigger_ft, minutes);
+        }
+
+        if (CompareFileTime(&trigger_ft, &end_ft) >= 0) break;
+        if (CompareFileTime(&trigger_ft, current_ft) >= 0)
+        {
+            *rt = trigger_ft;
+            return TRUE;
+        }
     }
 
     return FALSE;
@@ -260,6 +302,8 @@ static BOOL job_get_next_runtime(struct job_t *job, const FILETIME *current_ft, 
     FILETIME trigger_rt;
     BOOL have_next_rt = FALSE;
     USHORT i;
+
+    if (job->data.flags & TASK_FLAG_DISABLED) return FALSE;
 
     for (i = 0; i < job->trigger_count; i++)
     {
@@ -276,6 +320,9 @@ static BOOL job_get_next_runtime(struct job_t *job, const FILETIME *current_ft, 
     return have_next_rt;
 }
 
+/* The time (local) up to which tasks were started, all before it are done */
+static FILETIME checked_ft;
+
 /* Returns next runtime in UTC */
 BOOL get_next_runtime(LARGE_INTEGER *rt)
 {
@@ -283,8 +330,7 @@ BOOL get_next_runtime(LARGE_INTEGER *rt)
     BOOL have_next_rt = FALSE;
     struct job_t *job;
 
-    GetSystemTimeAsFileTime(&current_ft);
-    FileTimeToLocalFileTime(&current_ft, &current_ft);
+    current_ft = checked_ft;
 
     EnterCriticalSection(&at_job_list_section);
 
@@ -375,7 +421,7 @@ static DWORD load_unicode_strings(const char *data, DWORD limit, struct job_t *j
     return data_size;
 }
 
-static BOOL load_job_data(const char *data, DWORD size, struct job_t *info)
+static BOOL load_job_data(HANDLE file, const char *data, DWORD size, struct job_t *info)
 {
     const FIXDLEN_DATA *fixed;
     const SYSTEMTIME *st;
@@ -534,6 +580,9 @@ static BOOL load_job_data(const char *data, DWORD size, struct job_t *info)
         info->trigger[i] = trigger[i];
     }
 
+    if (GetFileTime(file, NULL, NULL, &info->changed))
+        FileTimeToLocalFileTime(&info->changed, &info->changed);
+
     size -= sizeof(USHORT) + info->trigger_count * sizeof(TASK_TRIGGER);
     data += sizeof(USHORT) + info->trigger_count * sizeof(TASK_TRIGGER);
 
@@ -581,7 +630,7 @@ static BOOL load_job(const WCHAR *name, struct job_t *info)
         data = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
         if (data)
         {
-            ret = load_job_data(data, size, info);
+            ret = load_job_data(file, data, size, info);
             UnmapViewOfFile(data);
         }
 
@@ -592,6 +641,8 @@ static BOOL load_job(const WCHAR *name, struct job_t *info)
 
     return ret;
 }
+
+static struct job_t *find_job(DWORD jobid, const WCHAR *name, const UUID *id);
 
 static void free_job_info(AT_ENUM *info)
 {
@@ -608,9 +659,10 @@ static void free_job(struct job_t *job)
     free(job);
 }
 
+/* Load a task, or load it again: it keeps its ID then. */
 void add_job(const WCHAR *name)
 {
-    struct job_t *job;
+    struct job_t *job, *old;
 
     job = calloc(1, sizeof(*job));
     if (!job) return;
@@ -623,7 +675,13 @@ void add_job(const WCHAR *name)
 
     EnterCriticalSection(&at_job_list_section);
     job->name = wcsdup(name);
-    job->info.JobId = current_jobid++;
+    if ((old = find_job(0, name, NULL)))
+    {
+        job->info.JobId = old->info.JobId;
+        list_remove(&old->entry);
+        free_job(old);
+    }
+    else job->info.JobId = current_jobid++;
     list_add_tail(&at_job_list, &job->entry);
     LeaveCriticalSection(&at_job_list_section);
 }
@@ -935,6 +993,24 @@ void update_process_status(DWORD pid)
     LeaveCriticalSection(&at_job_list_section);
 }
 
+/* The program is one string in the file, its arguments another. */
+static WCHAR *get_command_line(const struct job_t *job)
+{
+    const WCHAR *program = job->info.Command ? job->info.Command : L"", *params = job->params ? job->params : L"";
+    WCHAR *cmdline = malloc((lstrlenW(program) + lstrlenW(params) + 4) * sizeof(WCHAR));
+
+    if (!cmdline) return NULL;
+    lstrcpyW(cmdline, program[0] == '"' ? L"" : L"\"");
+    lstrcatW(cmdline, program);
+    if (program[0] != '"') lstrcatW(cmdline, L"\"");
+    if (params[0])
+    {
+        lstrcatW(cmdline, L" ");
+        lstrcatW(cmdline, params);
+    }
+    return cmdline;
+}
+
 void check_task_state(void)
 {
     struct job_t *job;
@@ -962,6 +1038,7 @@ void check_task_state(void)
         {
             STARTUPINFOW si;
             PROCESS_INFORMATION pi;
+            WCHAR *cmdline;
 
             TRACE("running process %s\n", debugstr_w(job->info.Command));
 
@@ -969,9 +1046,13 @@ void check_task_state(void)
                 FIXME("process %s is already running\n", debugstr_w(job->info.Command));
 
             runjob = malloc(sizeof(*runjob));
-            if (runjob)
+            cmdline = get_command_line(job);
+            if (runjob && cmdline)
             {
-                static WCHAR winsta0[] = { 'W','i','n','S','t','a','0',0 };
+                /* a name alone is a desktop of the services' window station */
+                static WCHAR winsta0[] = L"WinSta0\\Default";
+                /* not set is an empty string in the file */
+                const WCHAR *curdir = job->curdir && job->curdir[0] ? job->curdir : NULL;
 
                 memset(&si, 0, sizeof(si));
                 si.cb = sizeof(si);
@@ -979,8 +1060,8 @@ void check_task_state(void)
                 si.lpDesktop = winsta0;
                 si.dwFlags = STARTF_USESHOWWINDOW;
                 si.wShowWindow = SW_SHOWNORMAL;
-                TRACE("executing %s %s at %s\n", debugstr_w(job->info.Command), debugstr_w(job->params), debugstr_w(job->curdir));
-                if (CreateProcessW(job->info.Command, job->params, NULL, NULL, FALSE, 0, NULL, job->curdir, &si, &pi))
+                TRACE("executing %s at %s\n", debugstr_w(cmdline), debugstr_w(curdir));
+                if (CreateProcessW(NULL, cmdline, NULL, NULL, FALSE, 0, NULL, curdir, &si, &pi))
                 {
                     CloseHandle(pi.hThread);
 
@@ -1000,8 +1081,11 @@ void check_task_state(void)
                     WARN("failed to execute %s\n", debugstr_w(job->info.Command));
                     job->data.status = SCHED_S_TASK_HAS_NOT_RUN;
                     job->instance_count = 0;
+                    free(runjob);
                 }
             }
+            else free(runjob);
+            free(cmdline);
 
             job->data.flags &= ~0x0c000000;
             update_job_status(job);
@@ -1017,33 +1101,59 @@ static void run_job(struct job_t *job)
     update_job_status(job);
 }
 
+/* Start the tasks that became due since the last call. */
 void check_task_time(void)
 {
-    FILETIME current_ft, begin_ft, end_ft;
+    FILETIME current_ft, end_ft;
     struct job_t *job;
 
     GetSystemTimeAsFileTime(&current_ft);
     FileTimeToLocalFileTime(&current_ft, &current_ft);
-
-    /* Give -1/+1 minute margin */
-    begin_ft = current_ft;
-    filetime_add_minutes(&begin_ft, -1);
     end_ft = current_ft;
-    filetime_add_minutes(&end_ft, 1);
+    filetime_add_ms(&end_ft, 1);
 
     EnterCriticalSection(&at_job_list_section);
 
     LIST_FOR_EACH_ENTRY(job, &at_job_list, struct job_t, entry)
     {
-        if (job_runs_at(job, &begin_ft, &end_ft))
+        if (job_runs_at(job, &checked_ft, &end_ft))
         {
             run_job(job);
         }
     }
+    /* a clock that was set back an hour must not start them again */
+    current_ft = end_ft;
+    filetime_add_minutes(&current_ft, 2 * 60);
+    if (CompareFileTime(&end_ft, &checked_ft) > 0 || CompareFileTime(&current_ft, &checked_ft) < 0)
+        checked_ft = end_ft;
 
     LeaveCriticalSection(&at_job_list_section);
 }
 
+static BOOL job_runs_at_start(const struct job_t *job, const FILETIME *current_ft)
+{
+    FILETIME begin_ft, end_ft;
+    USHORT i;
+
+    if (job->data.flags & TASK_FLAG_DISABLED) return FALSE;
+
+    for (i = 0; i < job->trigger_count; i++)
+    {
+        const TASK_TRIGGER *trigger = &job->trigger[i];
+
+        if (trigger->rgFlags & TASK_TRIGGER_FLAG_DISABLED) continue;
+        if (trigger->TriggerType != TASK_EVENT_TRIGGER_AT_SYSTEMSTART &&
+            trigger->TriggerType != TASK_EVENT_TRIGGER_AT_LOGON) continue;
+        get_begin_time(trigger, &begin_ft);
+        get_end_time(trigger, &end_ft);
+        if (CompareFileTime(&begin_ft, current_ft) <= 0 && CompareFileTime(current_ft, &end_ft) < 0) return TRUE;
+    }
+
+    return FALSE;
+}
+
+/* When the service starts: the tasks whose time passed while it was not running, and
+ * those for the start of the system or a logon, which are the same thing here. */
 void check_missed_task_time(void)
 {
     FILETIME current_ft, last_ft;
@@ -1056,14 +1166,27 @@ void check_missed_task_time(void)
 
     LIST_FOR_EACH_ENTRY(job, &at_job_list, struct job_t, entry)
     {
-        if (SystemTimeToFileTime(&job->data.last_runtime, &last_ft))
+        /* what ran when the system went down does not run any more */
+        if (job->instance_count || job->data.status == SCHED_S_TASK_RUNNING)
         {
-            if (job_runs_at(job, &last_ft, &current_ft))
-            {
-                run_job(job);
-            }
+            job->data.status = SCHED_S_TASK_TERMINATED;
+            job->data.flags &= ~0x0c000000;
+            job->instance_count = 0;
+            update_job_status(job);
+        }
+
+        /* since it ran, was made or was changed */
+        if (!job->data.last_runtime.wYear || !SystemTimeToFileTime(&job->data.last_runtime, &last_ft) ||
+            CompareFileTime(&last_ft, &job->changed) < 0)
+            last_ft = job->changed;
+        filetime_add_ms(&last_ft, 1);
+
+        if (job_runs_at_start(job, &current_ft) || job_runs_at(job, &last_ft, &current_ft))
+        {
+            run_job(job);
         }
     }
+    checked_ft = current_ft;
 
     LeaveCriticalSection(&at_job_list_section);
 }
@@ -1075,6 +1198,29 @@ void remove_job(const WCHAR *name)
     EnterCriticalSection(&at_job_list_section);
     job = find_job(0, name, NULL);
     if (job)
+    {
+        list_remove(&job->entry);
+        free_job(job);
+    }
+    LeaveCriticalSection(&at_job_list_section);
+}
+
+BOOL have_jobs(void)
+{
+    BOOL ret;
+
+    EnterCriticalSection(&at_job_list_section);
+    ret = !list_empty(&at_job_list);
+    LeaveCriticalSection(&at_job_list_section);
+    return ret;
+}
+
+void remove_all_jobs(void)
+{
+    struct job_t *job, *next;
+
+    EnterCriticalSection(&at_job_list_section);
+    LIST_FOR_EACH_ENTRY_SAFE(job, next, &at_job_list, struct job_t, entry)
     {
         list_remove(&job->entry);
         free_job(job);
