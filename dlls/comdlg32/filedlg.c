@@ -1806,53 +1806,52 @@ static LRESULT FILEDLG95_InitControls(HWND hwnd)
           }
       }
 
-      /* 5. win98+ and win2000+ if any files of specified filter types in
+      /* 5. win98+ and win2000+ if any files of the selected filter type in
             current directory, use it                                      */
       if (win98plus && !handledPath && fodInfos->filter && *fodInfos->filter) {
 
          LPCWSTR lpstrPos = fodInfos->filter;
+         DWORD index = max( fodInfos->ofnInfos->nFilterIndex, 1 );
+         WCHAR *patterns, *pattern, *next;
          WIN32_FIND_DATAW FindFileData;
          HANDLE hFind;
 
-         while (1)
+         /* filter is a list...  title\0ext;ext\0......\0\0 */
+         while (*lpstrPos)
          {
-           /* filter is a list...  title\0ext\0......\0\0 */
-
-           /* Skip the title */
-           if(! *lpstrPos) break;	/* end */
+           lpstrPos += lstrlenW(lpstrPos) + 1; /* Skip the title */
+           if (!*lpstrPos || !--index) break;
            lpstrPos += lstrlenW(lpstrPos) + 1;
+         }
 
-           /* See if any files exist in the current dir with this extension */
-           if(! *lpstrPos) break;	/* end */
-
-           hFind = FindFirstFileW(lpstrPos, &FindFileData);
-
-           if (hFind == INVALID_HANDLE_VALUE) {
-               /* None found - continue search */
-               lpstrPos += lstrlenW(lpstrPos) + 1;
-
-           } else {
-
+         /* See if any files exist in the current dir with this extension */
+         patterns = wcsdup(lpstrPos);
+         for (pattern = patterns; pattern && *pattern && !handledPath; pattern = next)
+         {
+           if ((next = wcschr(pattern, ';'))) *next++ = 0;
+           while (*pattern == ' ') pattern++;
+           if ((hFind = FindFirstFileW(pattern, &FindFileData)) != INVALID_HANDLE_VALUE)
+           {
                free(fodInfos->initdir);
                fodInfos->initdir = malloc(MAX_PATH * sizeof(WCHAR));
                GetCurrentDirectoryW(MAX_PATH, fodInfos->initdir);
 
                handledPath = TRUE;
                TRACE("No initial dir specified, but files of type %s found in current, so using it\n",
-                 debugstr_w(lpstrPos));
+                 debugstr_w(pattern));
                FindClose(hFind);
-               break;
            }
          }
+         free(patterns);
       }
 
       /* 6. Win98+ and 2000+: Use personal files dir, others use current dir */
       if (!handledPath && (win2000plus || win98plus)) {
           fodInfos->initdir = malloc(MAX_PATH * sizeof(WCHAR));
 
-          if (SHGetFolderPathW(hwnd, CSIDL_PERSONAL, 0, 0, fodInfos->initdir) == S_OK)
+          if (SHGetFolderPathW(hwnd, CSIDL_PERSONAL, 0, 0, fodInfos->initdir) != S_OK)
           {
-              if (SHGetFolderPathW(hwnd, CSIDL_DESKTOPDIRECTORY|CSIDL_FLAG_CREATE, 0, 0, fodInfos->initdir) == S_OK)
+              if (SHGetFolderPathW(hwnd, CSIDL_DESKTOPDIRECTORY|CSIDL_FLAG_CREATE, 0, 0, fodInfos->initdir) != S_OK)
               {
                   /* last fallback */
                   GetCurrentDirectoryW(MAX_PATH, fodInfos->initdir);
