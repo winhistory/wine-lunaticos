@@ -383,11 +383,40 @@ NET_API_STATUS WINAPI NetSessionEnum(LMSTR servername, LMSTR UncClientName,
     LMSTR username, DWORD level, LPBYTE* bufptr, DWORD prefmaxlen, LPDWORD entriesread,
     LPDWORD totalentries, LPDWORD resume_handle)
 {
+    NET_API_STATUS (WINAPI *enum_sessions)( const WCHAR *, const WCHAR *, DWORD, LPBYTE *, DWORD, LPDWORD,
+                                            LPDWORD, LPDWORD );
+
+    if (NETAPI_IsLocalComputer( servername ) &&
+        (enum_sessions = get_share_provider_proc( "ShareProviderSessionEnum" )))
+    {
+        TRACE("%s %s %s %ld %p %ld %p %p %p\n", debugstr_w(servername), debugstr_w(UncClientName),
+              debugstr_w(username), level, bufptr, prefmaxlen, entriesread, totalentries, resume_handle);
+        return enum_sessions( UncClientName, username, level, bufptr, prefmaxlen, entriesread, totalentries,
+                              resume_handle );
+    }
+
     FIXME("Stub (%s %s %s %ld %p %ld %p %p %p)\n", debugstr_w(servername),
         debugstr_w(UncClientName), debugstr_w(username),
         level, bufptr, prefmaxlen, entriesread, totalentries, resume_handle);
 
     return NERR_Success;
+}
+
+/************************************************************
+ * NetSessionDel  (NETAPI32.@)
+ */
+NET_API_STATUS WINAPI NetSessionDel(LMSTR servername, LMSTR UncClientName, LMSTR username)
+{
+    NET_API_STATUS (WINAPI *delete_session)( const WCHAR *, const WCHAR * );
+
+    TRACE("%s %s %s\n", debugstr_w(servername), debugstr_w(UncClientName), debugstr_w(username));
+
+    if (NETAPI_IsLocalComputer( servername ) &&
+        (delete_session = get_share_provider_proc( "ShareProviderSessionDel" )))
+        return delete_session( UncClientName, username );
+
+    FIXME("%s %s %s: stub\n", debugstr_w(servername), debugstr_w(UncClientName), debugstr_w(username));
+    return ERROR_NOT_SUPPORTED;
 }
 
 /************************************************************
@@ -563,8 +592,34 @@ NET_API_STATUS WINAPI NetFileEnum(
     DWORD Level, LPBYTE* BufPtr, DWORD PrefMaxLen,
     LPDWORD EntriesRead, LPDWORD TotalEntries, PDWORD_PTR ResumeHandle)
 {
+    NET_API_STATUS (WINAPI *enum_files)( const WCHAR *, const WCHAR *, DWORD, LPBYTE *, DWORD, LPDWORD,
+                                         LPDWORD, PDWORD_PTR );
+
+    if (NETAPI_IsLocalComputer( ServerName ) && (enum_files = get_share_provider_proc( "ShareProviderFileEnum" )))
+    {
+        TRACE("%s %s %s %lu %p %lu %p %p %p\n", debugstr_w(ServerName), debugstr_w(BasePath), debugstr_w(UserName),
+              Level, BufPtr, PrefMaxLen, EntriesRead, TotalEntries, ResumeHandle);
+        return enum_files( BasePath, UserName, Level, BufPtr, PrefMaxLen, EntriesRead, TotalEntries, ResumeHandle );
+    }
+
     FIXME("(%s, %s, %s, %lu): stub\n", debugstr_w(ServerName), debugstr_w(BasePath),
         debugstr_w(UserName), Level);
+    return ERROR_NOT_SUPPORTED;
+}
+
+/************************************************************
+ *                NetFileClose  (NETAPI32.@)
+ */
+NET_API_STATUS WINAPI NetFileClose(LMSTR servername, DWORD id)
+{
+    NET_API_STATUS (WINAPI *close_file)( DWORD );
+
+    TRACE("%s %lu\n", debugstr_w(servername), id);
+
+    if (NETAPI_IsLocalComputer( servername ) && (close_file = get_share_provider_proc( "ShareProviderFileClose" )))
+        return close_file( id );
+
+    FIXME("%s %lu: stub\n", debugstr_w(servername), id);
     return ERROR_NOT_SUPPORTED;
 }
 
