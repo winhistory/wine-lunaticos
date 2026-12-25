@@ -112,7 +112,7 @@ static DWORD get_mountmgr_drive_type( LPCWSTR root )
 {
     HANDLE mgr;
     struct mountmgr_unix_drive data;
-    DWORD br;
+    DWORD br, error = GetLastError();
 
     memset( &data, 0, sizeof(data) );
     if (root) data.letter = root[0];
@@ -133,6 +133,7 @@ static DWORD get_mountmgr_drive_type( LPCWSTR root )
         data.type = DRIVE_UNKNOWN;
 
     CloseHandle( mgr );
+    SetLastError( error );  /* the paths that did not fit are nothing to the caller */
     return data.type;
 }
 
