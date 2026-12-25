@@ -567,6 +567,19 @@ NTSTATUS WINAPI wow64_NtOpenThread( UINT *args )
 }
 
 
+/* XP's Security Center lists Control Panel items by category, for which
+ * shell32 has no answer under WOW64. rundll32 runs it, so it is known by
+ * its command line. */
+static BOOL runs_security_center(void)
+{
+    static const WCHAR name[] = L"wscui.cpl";
+    const UNICODE_STRING *line = &NtCurrentTeb()->Peb->ProcessParameters->CommandLine;
+    USHORT i, length = line->Length / sizeof(WCHAR), count = ARRAY_SIZE(name) - 1;
+
+    for (i = 0; i + count <= length; i++) if (!wcsnicmp( line->Buffer + i, name, count )) return TRUE;
+    return FALSE;
+}
+
 /* The XP shell was made for 32-bit Windows. Under WOW64, XP's shlwapi and
  * shell32 take other paths, for example for the icons of shell folders, so
  * the renamed XP Explorer of the external shell is not told of WOW64. */
@@ -583,8 +596,9 @@ static BOOL hide_wow64_from_xp_shell( HANDLE handle )
         USHORT length = image->Length / sizeof(WCHAR), count = ARRAY_SIZE(name) - 1;
 
         hide = RtlQueryEnvironmentVariable_U( NULL, &variable, &value ) != STATUS_VARIABLE_NOT_FOUND &&
-               length > count && image->Buffer[length - count - 1] == '\\' &&
-               !wcsnicmp( image->Buffer + length - count, name, count );
+               ((length > count && image->Buffer[length - count - 1] == '\\' &&
+                 !wcsnicmp( image->Buffer + length - count, name, count )) ||
+                runs_security_center());
     }
     return hide;
 }
