@@ -374,6 +374,17 @@ static BOOL job_runs_at(struct job_t *job, const FILETIME *begin_ft, const FILET
     return FALSE;
 }
 
+/* An empty string in the file may be only its length, without a terminator. */
+static WCHAR *dup_unicode_string(const char *data, USHORT len)
+{
+    WCHAR *str = malloc((len + 1) * sizeof(WCHAR));
+
+    if (!str) return NULL;
+    memcpy(str, data, len * sizeof(WCHAR));
+    str[len] = 0;
+    return str;
+}
+
 static DWORD load_unicode_strings(const char *data, DWORD limit, struct job_t *job)
 {
     DWORD i, data_size = 0;
@@ -402,15 +413,15 @@ static DWORD load_unicode_strings(const char *data, DWORD limit, struct job_t *j
         switch (i)
         {
         case 0:
-            job->info.Command = wcsdup((const WCHAR *)data);
+            job->info.Command = dup_unicode_string(data, len);
             break;
 
         case 1:
-            job->params = wcsdup((const WCHAR *)data);
+            job->params = dup_unicode_string(data, len);
             break;
 
         case 2:
-            job->curdir = wcsdup((const WCHAR *)data);
+            job->curdir = dup_unicode_string(data, len);
             break;
 
         default:
@@ -419,6 +430,7 @@ static DWORD load_unicode_strings(const char *data, DWORD limit, struct job_t *j
 
         data += len * sizeof(WCHAR);
         data_size += len * sizeof(WCHAR);
+        limit -= len * sizeof(WCHAR);
     }
 
     return data_size;
