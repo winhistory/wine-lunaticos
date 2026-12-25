@@ -797,6 +797,7 @@ BOOL WINAPI DECLSPEC_HOTPATCH QueryServiceConfig2A( SC_HANDLE service, DWORD lev
                 else configA->lpDescription = NULL;
             }
             break;
+        case SERVICE_CONFIG_FAILURE_ACTIONS: /* without strings, see QueryServiceConfig2W */
         case SERVICE_CONFIG_PRESHUTDOWN_INFO:
         case SERVICE_CONFIG_DELAYED_AUTO_START_INFO:
             if (buffer && bufferW && *ret_size <= size)
@@ -839,6 +840,7 @@ BOOL WINAPI DECLSPEC_HOTPATCH QueryServiceConfig2W( SC_HANDLE service, DWORD lev
         }
         break;
 
+    case SERVICE_CONFIG_FAILURE_ACTIONS:
     case SERVICE_CONFIG_PRESHUTDOWN_INFO:
     case SERVICE_CONFIG_DELAYED_AUTO_START_INFO:
         bufptr = buffer;
@@ -905,6 +907,14 @@ BOOL WINAPI DECLSPEC_HOTPATCH QueryServiceConfig2W( SC_HANDLE service, DWORD lev
         free( bufptr );
         break;
     }
+    case SERVICE_CONFIG_FAILURE_ACTIONS:
+        if (err) return set_error( err );
+        /* The service manager keeps no failure actions: the service has none. */
+        *ret_size = sizeof(SERVICE_FAILURE_ACTIONSW);
+        if (size < *ret_size) return set_error( ERROR_INSUFFICIENT_BUFFER );
+        memset( buffer, 0, *ret_size );
+        break;
+
     case SERVICE_CONFIG_PRESHUTDOWN_INFO:
     case SERVICE_CONFIG_DELAYED_AUTO_START_INFO:
         return set_error( err );
