@@ -286,10 +286,17 @@ static UINT ICO_ExtractIconExW(
 	HANDLE		fmapping;
 	DWORD		fsizeh,fsizel;
         WCHAR		szExePath[MAX_PATH];
+        WCHAR		szExpanded[MAX_PATH];
         DWORD		dwSearchReturn;
 
 	TRACE("%s, %d, %d %p 0x%08x\n", debugstr_w(lpszExeFileName), nIconIndex, nIcons, pIconId, flags);
 
+        /* the locations in the registry and in programs name the system folder as %SystemRoot% */
+        if (wcschr( lpszExeFileName, '%' ))
+        {
+            dwSearchReturn = ExpandEnvironmentStringsW( lpszExeFileName, szExpanded, ARRAY_SIZE(szExpanded) );
+            if (dwSearchReturn && dwSearchReturn <= ARRAY_SIZE(szExpanded)) lpszExeFileName = szExpanded;
+        }
         dwSearchReturn = SearchPathW(NULL, lpszExeFileName, NULL, ARRAY_SIZE(szExePath), szExePath, NULL);
         if ((dwSearchReturn == 0) || (dwSearchReturn > ARRAY_SIZE(szExePath)))
         {
