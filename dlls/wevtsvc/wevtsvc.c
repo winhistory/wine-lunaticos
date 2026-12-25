@@ -35,7 +35,7 @@ static void eventlog_update_status(DWORD state)
     SERVICE_STATUS status;
 
     status.dwServiceType = SERVICE_WIN32;
-    status.dwControlsAccepted = SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN;
+    status.dwControlsAccepted = SERVICE_ACCEPT_SHUTDOWN; /* not to be stopped, as on Windows */
     status.dwWin32ExitCode = 0;
     status.dwServiceSpecificExitCode = 0;
     status.dwCheckPoint = 0;
