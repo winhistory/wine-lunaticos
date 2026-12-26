@@ -2483,8 +2483,7 @@ static NTSTATUS scroll_output( struct screen_buffer *screen_buffer, const struct
 {
     int x, y, xsrc, ysrc, w, h;
     char_info_t *psrc, *pdst;
-    SMALL_RECT src, dst;
-    RECT update_rect;
+    RECT src, dst, update_rect;
     SMALL_RECT clip;
 
     enter_absolute_mode( screen_buffer->console );
@@ -2499,44 +2498,64 @@ static NTSTATUS scroll_output( struct screen_buffer *screen_buffer, const struct
     clip.Top    = max( params->clip.Top,  0 );
     clip.Right  = min( params->clip.Right,  screen_buffer->width - 1 );
     clip.Bottom = min( params->clip.Bottom, screen_buffer->height - 1 );
-    if (clip.Left > clip.Right || clip.Top > clip.Bottom || params->scroll.Left < 0 || params->scroll.Top < 0 ||
-        params->scroll.Right >= screen_buffer->width || params->scroll.Bottom >= screen_buffer->height ||
-        params->scroll.Right < params->scroll.Left || params->scroll.Top > params->scroll.Bottom ||
-        params->origin.X < 0 || params->origin.X >= screen_buffer->width || params->origin.Y < 0 ||
-        params->origin.Y >= screen_buffer->height)
+    if (clip.Left > clip.Right || clip.Top > clip.Bottom ||
+        params->scroll.Right < params->scroll.Left || params->scroll.Top > params->scroll.Bottom)
         return STATUS_INVALID_PARAMETER;
 
-    src.Left   = max( xsrc, clip.Left );
-    src.Top    = max( ysrc, clip.Top );
-    src.Right  = min( xsrc + w - 1, clip.Right );
-    src.Bottom = min( ysrc + h - 1, clip.Bottom );
-
-    dst.Left   = params->origin.X;
-    dst.Top    = params->origin.Y;
-    dst.Right  = params->origin.X + w - 1;
-    dst.Bottom = params->origin.Y + h - 1;
-
-    if (dst.Left < clip.Left)
+    /* Both regions may reach beyond the screen buffer and are clipped to it: cmd.exe's cls
+     * scrolls the whole buffer up by its height. */
+    SetRect( &dst, params->origin.X, params->origin.Y, params->origin.X + w - 1, params->origin.Y + h - 1 );
+    if (xsrc < 0)
     {
-        xsrc += clip.Left - dst.Left;
-        w -= clip.Left - dst.Left;
-        dst.Left = clip.Left;
+        dst.left -= xsrc;
+        w += xsrc;
+        xsrc = 0;
     }
-    if (dst.Top < clip.Top)
+    if (ysrc < 0)
     {
-        ysrc += clip.Top - dst.Top;
-        h -= clip.Top - dst.Top;
-        dst.Top = clip.Top;
+        dst.top -= ysrc;
+        h += ysrc;
+        ysrc = 0;
     }
-    if (dst.Right  > clip.Right)  w -= dst.Right  - clip.Right;
-    if (dst.Bottom > clip.Bottom) h -= dst.Bottom - clip.Bottom;
+    if (xsrc + w > screen_buffer->width)
+    {
+        dst.right -= xsrc + w - screen_buffer->width;
+        w = screen_buffer->width - xsrc;
+    }
+    if (ysrc + h > screen_buffer->height)
+    {
+        dst.bottom -= ysrc + h - screen_buffer->height;
+        h = screen_buffer->height - ysrc;
+    }
+
+    src.left   = max( xsrc, clip.Left );
+    src.top    = max( ysrc, clip.Top );
+    src.right  = min( xsrc + w - 1, clip.Right );
+    src.bottom = min( ysrc + h - 1, clip.Bottom );
+
+    if (dst.left < clip.Left)
+    {
+        xsrc += clip.Left - dst.left;
+        dst.left = clip.Left;
+    }
+    if (dst.top < clip.Top)
+    {
+        ysrc += clip.Top - dst.top;
+        dst.top = clip.Top;
+    }
+    dst.right  = min( dst.right, clip.Right );
+    dst.bottom = min( dst.bottom, clip.Bottom );
+    w = dst.right - dst.left + 1;
+    h = dst.bottom - dst.top + 1;
+
+    update_rect = src;
 
     if (w > 0 && h > 0)
     {
-        if (ysrc < dst.Top)
+        if (ysrc < dst.top)
         {
             psrc = &screen_buffer->data[(ysrc + h - 1) * screen_buffer->width + xsrc];
-            pdst = &screen_buffer->data[(dst.Top + h - 1) * screen_buffer->width + dst.Left];
+            pdst = &screen_buffer->data[(dst.top + h - 1) * screen_buffer->width + dst.left];
 
             for (y = h; y > 0; y--)
             {
@@ -2548,7 +2567,7 @@ static NTSTATUS scroll_output( struct screen_buffer *screen_buffer, const struct
         else
         {
             psrc = &screen_buffer->data[ysrc * screen_buffer->width + xsrc];
-            pdst = &screen_buffer->data[dst.Top * screen_buffer->width + dst.Left];
+            pdst = &screen_buffer->data[dst.top * screen_buffer->width + dst.left];
 
             for (y = 0; y < h; y++)
             {
@@ -2560,22 +2579,20 @@ static NTSTATUS scroll_output( struct screen_buffer *screen_buffer, const struct
                 psrc += screen_buffer->width;
             }
         }
+        SetRect( &update_rect, min( src.left, dst.left ), min( src.top, dst.top ),
+                 max( src.right, dst.right ), max( src.bottom, dst.bottom ));
     }
 
-    for (y = src.Top; y <= src.Bottom; y++)
+    for (y = src.top; y <= src.bottom; y++)
     {
-        int left  = src.Left;
-        int right = src.Right;
-        if (dst.Top <= y && y <= dst.Bottom)
+        for (x = src.left; x <= src.right; x++)
         {
-            if (dst.Left <= src.Left) left  = max( left, dst.Right + 1 );
-            if (dst.Left >= src.Left) right = min( right, dst.Left - 1 );
+            /* the part that the moved region covers; when that is empty, it covers no cell */
+            if (dst.left <= x && x <= dst.right && dst.top <= y && y <= dst.bottom) continue;
+            screen_buffer->data[y * screen_buffer->width + x] = params->fill;
         }
-        for (x = left; x <= right; x++) screen_buffer->data[y * screen_buffer->width + x] = params->fill;
     }
 
-    SetRect( &update_rect, min( src.Left, dst.Left ), min( src.Top, dst.Top ),
-             max( src.Right, dst.Right ), max( src.Bottom, dst.Bottom ));
     update_output( screen_buffer, &update_rect );
     tty_sync( screen_buffer->console );
     return STATUS_SUCCESS;
