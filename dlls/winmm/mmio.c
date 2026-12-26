@@ -51,10 +51,11 @@ WINE_DEFAULT_DEBUG_CHANNEL(mmio);
 static WINE_MMIO *MMIOList;
 
 /* From kernel32 */
-static HANDLE create_file_OF( LPCSTR path, INT mode )
+static HANDLE create_file_OF( LPCSTR path, LPCWSTR pathW, INT mode )
 {
     DWORD access, sharing, creation;
     char full_path[MAX_PATH];
+    WCHAR full_pathW[MAX_PATH];
 
     if (mode & OF_CREATE)
     {
@@ -81,6 +82,17 @@ static HANDLE create_file_OF( LPCSTR path, INT mode )
     case OF_SHARE_DENY_NONE:
     case OF_SHARE_COMPAT:
     default:                  sharing = FILE_SHARE_READ | FILE_SHARE_WRITE; break;
+    }
+
+    /* The name mmioOpenW was given: it is not converted to the ANSI code
+     * page, which may not have its characters. */
+    if (pathW)
+    {
+        if (mode & OF_CREATE)
+            return CreateFileW( pathW, access, sharing, NULL, creation, FILE_ATTRIBUTE_NORMAL, 0 );
+        if (!SearchPathW( NULL, pathW, NULL, MAX_PATH, full_pathW, NULL ))
+            return INVALID_HANDLE_VALUE;
+        return CreateFileW( full_pathW, access, sharing, NULL, creation, FILE_ATTRIBUTE_NORMAL, 0 );
     }
 
     if (mode & OF_CREATE)
@@ -121,7 +133,7 @@ static LRESULT CALLBACK mmioDosIOProc(LPMMIOINFO lpmmioinfo, UINT uMessage,
 	    if (szFileName) {
 		HANDLE file;
 
-		file = create_file_OF( szFileName, lpmmioinfo->dwFlags );
+		file = create_file_OF( szFileName, NULL, lpmmioinfo->dwFlags );
 		if (file != INVALID_HANDLE_VALUE)
 		    lpmmioinfo->adwInfo[0] = HandleToLong(file);
 		else
@@ -630,7 +642,7 @@ static MMRESULT MMIO_SetBuffer(WINE_MMIO* wm, void* pchBuffer, LONG cchBuffer,
 /**************************************************************************
  * 			MMIO_Open       			[internal]
  */
-static HMMIO MMIO_Open(LPSTR szFileName, MMIOINFO* refmminfo, DWORD dwOpenFlags, BOOL is_unicode)
+static HMMIO MMIO_Open(LPSTR szFileName, LPCWSTR szFileNameW, MMIOINFO* refmminfo, DWORD dwOpenFlags, BOOL is_unicode)
 {
     LPWINE_MMIO		wm;
     MMIOINFO    	mmioinfo;
@@ -646,12 +658,20 @@ static HMMIO MMIO_Open(LPSTR szFileName, MMIOINFO* refmminfo, DWORD dwOpenFlags,
 
     if (dwOpenFlags & (MMIO_PARSE|MMIO_EXIST)) {
 	char	buffer[MAX_PATH];
+	WCHAR	bufferW[MAX_PATH];
 
 	if (!szFileName)
 	    return (HMMIO)FALSE;
 	if (GetFullPathNameA(szFileName, sizeof(buffer), buffer, NULL) >= sizeof(buffer))
 	    return (HMMIO)FALSE;
-	if ((dwOpenFlags & MMIO_EXIST) && (GetFileAttributesA(buffer) == INVALID_FILE_ATTRIBUTES))
+	if (szFileNameW) {
+	    /* mmioOpenW: the file is looked for by its Unicode name */
+	    if ((dwOpenFlags & MMIO_EXIST) &&
+		(GetFullPathNameW(szFileNameW, ARRAY_SIZE(bufferW), bufferW, NULL) >= ARRAY_SIZE(bufferW) ||
+		 GetFileAttributesW(bufferW) == INVALID_FILE_ATTRIBUTES))
+		return (HMMIO)FALSE;
+	}
+	else if ((dwOpenFlags & MMIO_EXIST) && (GetFileAttributesA(buffer) == INVALID_FILE_ATTRIBUTES))
 	    return (HMMIO)FALSE;
 	strcpy(szFileName, buffer);
 	return (HMMIO)TRUE;
@@ -709,8 +729,18 @@ static HMMIO MMIO_Open(LPSTR szFileName, MMIOINFO* refmminfo, DWORD dwOpenFlags,
     memcpy( wm->info.adwInfo, refmminfo->adwInfo, sizeof(wm->info.adwInfo) );
 
     /* call IO proc to actually open file */
-    refmminfo->wErrorRet = send_message(wm->ioProc, &wm->info, MMIOM_OPEN,
-                                        (LPARAM)szFileName, 0, FALSE);
+    if (szFileNameW && wm->ioProc->pIOProc == (LPMMIOPROC)mmioDosIOProc && !(dwOpenFlags & MMIO_GETTEMP))
+    {
+        /* mmioOpenW and the default file IO procedure: the file is opened by
+         * its Unicode name here, and the procedure gets the open handle (a
+         * NULL name), as an application may pass one in adwInfo[0]. */
+        HANDLE file = create_file_OF( NULL, szFileNameW, dwOpenFlags );
+        wm->info.adwInfo[0] = file != INVALID_HANDLE_VALUE ? HandleToLong(file) : HFILE_ERROR;
+        refmminfo->wErrorRet = send_message(wm->ioProc, &wm->info, MMIOM_OPEN, 0, 0, FALSE);
+    }
+    else
+        refmminfo->wErrorRet = send_message(wm->ioProc, &wm->info, MMIOM_OPEN,
+                                            (LPARAM)szFileName, 0, FALSE);
 
     /* update offsets and grab file size, when possible */
     if (wm->info.fccIOProc == FOURCC_DOS && (send_message(wm->ioProc, &wm->info, MMIOM_SEEK, 0, SEEK_CUR, FALSE)) != -1) {
@@ -741,6 +771,8 @@ HMMIO WINAPI mmioOpenW(LPWSTR szFileName, MMIOINFO* lpmmioinfo,
     HMMIO 	ret;
     LPSTR	szFn = NULL;
 
+    TRACE("(%s, %p, %08lX);\n", debugstr_w(szFileName), lpmmioinfo, dwOpenFlags);
+
     if (szFileName)
     {
         INT     len = WideCharToMultiByte( CP_ACP, 0, szFileName, -1, NULL, 0, NULL, NULL );
@@ -750,7 +782,7 @@ HMMIO WINAPI mmioOpenW(LPWSTR szFileName, MMIOINFO* lpmmioinfo,
         WideCharToMultiByte( CP_ACP, 0, szFileName, -1, szFn, len, NULL, NULL );
     }
 
-    ret = MMIO_Open(szFn, lpmmioinfo, dwOpenFlags, TRUE);
+    ret = MMIO_Open(szFn, szFileName, lpmmioinfo, dwOpenFlags, TRUE);
 
     free(szFn);
     return ret;
@@ -762,7 +794,7 @@ HMMIO WINAPI mmioOpenW(LPWSTR szFileName, MMIOINFO* lpmmioinfo,
 HMMIO WINAPI mmioOpenA(LPSTR szFileName, MMIOINFO* lpmmioinfo,
 		       DWORD dwOpenFlags)
 {
-    return  MMIO_Open(szFileName, lpmmioinfo, dwOpenFlags, FALSE);
+    return  MMIO_Open(szFileName, NULL, lpmmioinfo, dwOpenFlags, FALSE);
 }
 
 /**************************************************************************
