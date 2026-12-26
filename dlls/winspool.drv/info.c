@@ -1463,6 +1463,90 @@ static void start_import_refresh(void)
     else FreeLibrary( module );
 }
 
+/* A question to CUPS that is waited for only so long */
+#define LOCAL_HASH_WAIT_MS 500
+
+struct local_hash_question
+{
+    LONG         ref;
+    HANDLE       answered;
+    HMODULE      module;
+    BOOL         ok;
+    unsigned int hash[2];
+};
+
+static void release_local_hash_question( struct local_hash_question *question )
+{
+    if (InterlockedDecrement( &question->ref )) return;
+    CloseHandle( question->answered );
+    free( question );
+}
+
+static DWORD WINAPI local_hash_proc( void *arg )
+{
+    struct local_hash_question *question = arg;
+    HMODULE module = question->module;
+
+    question->ok = get_local_hash( question->hash );
+    SetEvent( question->answered );
+    release_local_hash_question( question );
+    FreeLibraryAndExitThread( module, 0 );
+}
+
+/* get_local_hash, but a CUPS that does not answer holds the program up for LOCAL_HASH_WAIT_MS only,
+ * not for the seconds that the connection allows it. */
+static BOOL get_local_hash_soon( unsigned int hash[2] )
+{
+    struct local_hash_question *question;
+    HANDLE thread;
+    BOOL ret = FALSE;
+
+    if (!(question = calloc( 1, sizeof(*question) ))) return FALSE;
+    question->ref = 2;
+    if (!(question->answered = CreateEventW( NULL, TRUE, FALSE, NULL )))
+    {
+        free( question );
+        return FALSE;
+    }
+    /* the DLL stays while the thread runs */
+    if (!GetModuleHandleExW( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (const WCHAR *)local_hash_proc,
+                             &question->module ))
+        question->module = NULL;
+    if (question->module && (thread = CreateThread( NULL, 0, local_hash_proc, question, 0, NULL )))
+    {
+        CloseHandle( thread );
+        if (!WaitForSingleObject( question->answered, LOCAL_HASH_WAIT_MS ) && question->ok)
+        {
+            memcpy( hash, question->hash, sizeof(question->hash) );
+            ret = TRUE;
+        }
+    }
+    else
+    {
+        if (question->module) FreeLibrary( question->module );
+        question->ref = 1;
+    }
+    release_local_hash_question( question );
+    return ret;
+}
+
+/* Another program has loaded the printers, maybe hours ago: they are imported again if CUPS's own
+ * queues have changed since. */
+static void update_system_printers(void)
+{
+    struct import_state state;
+    unsigned int hash[2];
+
+    if (!get_local_hash_soon( hash )) return;
+    WaitForSingleObject( init_mutex, INFINITE );
+    if (!get_import_state( &state ) || memcmp( hash, state.local_hash, sizeof(hash) ))
+    {
+        TRACE( "CUPS's printers have changed\n" );
+        import_printers( FALSE, NULL, NULL, 0, FALSE );
+    }
+    ReleaseMutex( init_mutex );
+}
+
 /* Makes the registry's printers those of the system, once for the programs that have winspool in
  * use together.  This waits for init_mutex, which another process may hold for as long as CUPS
  * takes, and asks CUPS itself: so it is never called from DllMain, where the loader lock would be
@@ -1488,6 +1572,7 @@ static void load_system_printers(void)
     {
         ReleaseMutex( init_mutex );
         TRACE( "Init already done\n" );
+        update_system_printers();
         return;
     }
 
