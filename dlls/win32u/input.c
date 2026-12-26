@@ -2072,7 +2072,12 @@ BOOL WINAPI NtUserTrackMouseEvent( TRACKMOUSEEVENT *info )
     {
         /* If TME_LEAVE is set and the mouse is not in the tracking window, post WM_MOUSELEAVE
          * now and don't overwrite the current tracking information */
-        if (info->dwFlags & TME_LEAVE && !hwnd)
+        /* get_mouse_window() looks among all windows: the mouse is not in the
+         * tracking window either when it is over another window, which is not
+         * one of its children. Without this a window asking after the mouse
+         * had gone (a fast move off Windows 7's Start button) was told nothing,
+         * and stayed highlighted. */
+        if (info->dwFlags & TME_LEAVE && hwnd != info->hwndTrack && !(hwnd && is_child( info->hwndTrack, hwnd )))
         {
             if (info->dwFlags & TME_NONCLIENT)
                 NtUserPostMessage( info->hwndTrack, WM_NCMOUSELEAVE, 0, 0 );
