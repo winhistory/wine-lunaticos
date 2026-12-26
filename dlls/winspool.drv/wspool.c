@@ -116,7 +116,7 @@ BOOL WINAPI DllMain( HINSTANCE instance, DWORD reason, void *reserved )
         DisableThreadLibraryCalls( instance );
         if (!__wine_init_unix_call())
             UNIX_CALL( process_attach, NULL );
-        WINSPOOL_LoadSystemPrinters();
+        WINSPOOL_InitSystemPrinters();
         break;
 
     case DLL_PROCESS_DETACH:

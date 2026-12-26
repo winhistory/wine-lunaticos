@@ -29,6 +29,7 @@ extern PRINTPROVIDOR * backend;
 extern BOOL load_backend(void);
 
 extern void WINSPOOL_LoadSystemPrinters(void);
+extern void WINSPOOL_InitSystemPrinters(void);
 
 #define IDS_CAPTION       10
 #define IDS_FILE_EXISTS   11
