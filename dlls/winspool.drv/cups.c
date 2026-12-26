@@ -25,6 +25,7 @@
 
 #include <stdarg.h>
 #include <ctype.h>
+#include <limits.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,6 +36,7 @@
 #include <errno.h>
 #include <signal.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #ifdef HAVE_CUPS_CUPS_H
 #include <cups/cups.h>
@@ -104,8 +106,15 @@ static void *libcups_handle;
     DO_FUNC(httpWait); \
     DO_FUNC(ippAddInteger); \
     DO_FUNC(ippAddString); \
+    DO_FUNC(ippAddStrings); \
     DO_FUNC(ippDelete); \
+    DO_FUNC(ippFirstAttribute); \
+    DO_FUNC(ippGetCount); \
+    DO_FUNC(ippGetInteger); \
+    DO_FUNC(ippGetName); \
+    DO_FUNC(ippGetString); \
     DO_FUNC(ippNewRequest); \
+    DO_FUNC(ippNextAttribute); \
     DO_FUNC(ippPort);
 #define CUPS_OPT_FUNCS \
     DO_FUNC(cupsGetPPD); \
@@ -702,6 +711,98 @@ static NTSTATUS cups_request( void *args )
 #endif
 }
 
+#ifdef SONAME_LIBCUPS
+static ULONGLONG hash_data( ULONGLONG hash, const void *data, size_t size )
+{
+    const unsigned char *p = data;
+
+    while (size--) hash = (hash ^ *p++) * 0x100000001b3;
+    return hash;
+}
+
+static ULONGLONG hash_str( ULONGLONG hash, const char *str )
+{
+    return hash_data( hash, str ? str : "", str ? strlen( str ) + 1 : 1 );
+}
+
+/* The answer to a question that CUPS answers from memory */
+static BOOL hash_answer( http_t *http, ipp_op_t op, const char * const *attrs, int num_attrs, ULONGLONG *hash )
+{
+    ipp_t *request = pippNewRequest( op ), *response;
+    ipp_attribute_t *attr;
+    ipp_status_t error;
+    int i, value;
+
+    pippAddStrings( request, IPP_TAG_OPERATION, IPP_TAG_KEYWORD, "requested-attributes", num_attrs, NULL, attrs );
+    pippAddString( request, IPP_TAG_OPERATION, IPP_TAG_NAME, "requesting-user-name", NULL, pcupsUser() );
+    response = pcupsDoRequest( http, request, "/" );
+    error = pcupsLastError();
+    if (response)
+    {
+        for (attr = pippFirstAttribute( response ); attr; attr = pippNextAttribute( response ))
+        {
+            *hash = hash_str( *hash, pippGetName( attr ));
+            for (i = 0; i < pippGetCount( attr ); i++)
+            {
+                *hash = hash_str( *hash, pippGetString( attr, i, NULL ));
+                value = pippGetInteger( attr, i );
+                *hash = hash_data( *hash, &value, sizeof(value) );
+            }
+        }
+        pippDelete( response );
+    }
+    /* no printers and no default are answers too, "not found" */
+    return error <= IPP_STATUS_OK_CONFLICTING || error == IPP_STATUS_ERROR_NOT_FOUND;
+}
+
+/* Where the user's or the system's lpoptions sets another default than the server's */
+static ULONGLONG hash_file_time( ULONGLONG hash, const char *dir, const char *name )
+{
+    char path[PATH_MAX];
+    struct stat st;
+
+    if (!dir || snprintf( path, sizeof(path), "%s/%s", dir, name ) >= sizeof(path) || stat( path, &st ))
+        return hash_data( hash, "", 1 );
+    hash = hash_data( hash, &st.st_mtime, sizeof(st.st_mtime) );
+    hash = hash_data( hash, &st.st_size, sizeof(st.st_size) );
+    return hash_data( hash, &st.st_ino, sizeof(st.st_ino) );
+}
+#endif
+
+static NTSTATUS get_local_hash( void *args )
+{
+#ifdef SONAME_LIBCUPS
+    static const char * const printer_attrs[] =
+    {
+        "printer-name", "printer-info", "printer-location", "printer-type", "printer-state",
+        "queued-job-count", "printer-config-change-time",
+    };
+    static const char * const default_attrs[] = { "printer-name" };
+    const struct get_local_hash_params *params = args;
+    ULONGLONG hash = 0xcbf29ce484222325;
+    http_t *http;
+    BOOL ok;
+
+    if (!libcups_handle) return STATUS_NOT_SUPPORTED;
+    if (!(http = cups_connect())) return STATUS_CONNECTION_REFUSED;
+    ok = hash_answer( http, IPP_OP_CUPS_GET_PRINTERS, printer_attrs, ARRAY_SIZE(printer_attrs), &hash ) &&
+         hash_answer( http, IPP_OP_CUPS_GET_DEFAULT, default_attrs, ARRAY_SIZE(default_attrs), &hash );
+    phttpClose( http );
+    if (!ok) return STATUS_CONNECTION_REFUSED;
+
+    hash = hash_str( hash, pcupsServer() );
+    hash = hash_str( hash, getenv( "LPDEST" ));
+    hash = hash_str( hash, getenv( "PRINTER" ));
+    hash = hash_file_time( hash, getenv( "HOME" ), ".cups/lpoptions" );
+    hash = hash_file_time( hash, "/etc/cups", "lpoptions" );
+    params->hash[0] = hash;
+    params->hash[1] = hash >> 32;
+    return STATUS_SUCCESS;
+#else
+    return STATUS_NOT_SUPPORTED;
+#endif
+}
+
 const unixlib_entry_t __wine_unix_call_funcs[] =
 {
     process_attach,
@@ -710,6 +811,7 @@ const unixlib_entry_t __wine_unix_call_funcs[] =
     get_ppd,
     enum_jobs,
     cups_request,
+    get_local_hash,
 };
 
 C_ASSERT( ARRAYSIZE(__wine_unix_call_funcs) == unix_funcs_count );
@@ -867,6 +969,17 @@ static NTSTATUS wow64_cups_request( void *args )
     return cups_request( &params );
 }
 
+static NTSTATUS wow64_get_local_hash( void *args )
+{
+    struct
+    {
+        PTR32 hash;
+    } const *params32 = args;
+    struct get_local_hash_params params = { ULongToPtr( params32->hash ) };
+
+    return get_local_hash( &params );
+}
+
 const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
 {
     process_attach,
@@ -875,6 +988,7 @@ const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
     wow64_get_ppd,
     wow64_enum_jobs,
     wow64_cups_request,
+    wow64_get_local_hash,
 };
 
 C_ASSERT( ARRAYSIZE(__wine_unix_call_wow64_funcs) == unix_funcs_count );

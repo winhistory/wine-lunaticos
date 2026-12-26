@@ -1300,6 +1300,89 @@ static void update_printer_status( const struct printer_info *printers, unsigned
     RegCloseKey( printers_key );
 }
 
+/* What the registry's printers were imported from, kept so that a program does not wait a second at
+ * its start for libcups to look for printers in the network. */
+struct import_state
+{
+    unsigned int version;
+    unsigned int local_hash[2]; /* of the server's own queues (get_local_hash) */
+    unsigned int hash[2];       /* of all (hash_printers) */
+    unsigned int time[2];       /* a FILETIME: the last look at all */
+    WCHAR default_printer[256]; /* XP's default after the import */
+};
+
+#define IMPORT_STATE_VERSION 1
+#define IMPORT_MAX_AGE (5 * 60 * (ULONGLONG)10000000)
+
+static const WCHAR import_state_key[] = L"System\\CurrentControlSet\\Control\\Print\\Wine";
+
+static ULONGLONG get_time( void )
+{
+    FILETIME ft;
+
+    GetSystemTimeAsFileTime( &ft );
+    return ((ULONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+}
+
+static BOOL get_import_state( struct import_state *state )
+{
+    DWORD size = sizeof(*state);
+
+    return !RegGetValueW( HKEY_LOCAL_MACHINE, import_state_key, L"Import", RRF_RT_REG_BINARY, NULL, state, &size ) &&
+           size == sizeof(*state) && state->version == IMPORT_STATE_VERSION;
+}
+
+/* NULL: the next program imports */
+static void set_import_state( struct import_state *state )
+{
+    ULONGLONG now = get_time();
+    HKEY key;
+
+    if (!state)
+    {
+        RegDeleteKeyValueW( HKEY_LOCAL_MACHINE, import_state_key, L"Import" );
+        return;
+    }
+    state->version = IMPORT_STATE_VERSION;
+    state->time[0] = now;
+    state->time[1] = now >> 32;
+    if (RegCreateKeyW( HKEY_LOCAL_MACHINE, import_state_key, &key )) return;
+    RegSetValueExW( key, L"Import", 0, REG_BINARY, (const BYTE *)state, sizeof(*state) );
+    RegCloseKey( key );
+}
+
+static BOOL get_local_hash( unsigned int hash[2] )
+{
+    struct get_local_hash_params params = { hash };
+
+    return !UNIX_CALL( get_local_hash, &params );
+}
+
+static void get_default_name( WCHAR name[256] )
+{
+    DWORD size = 256;
+
+    memset( name, 0, 256 * sizeof(WCHAR) );
+    if (!GetDefaultPrinterW( name, &size )) name[0] = 0;
+}
+
+/* Whether the registry still has what CUPS says; stale: the printers of the network should be
+ * looked for again. */
+static BOOL import_is_current( struct import_state *state, BOOL *stale )
+{
+    WCHAR default_printer[256];
+    unsigned int hash[2];
+    ULONGLONG now = get_time(), time;
+
+    if (!get_import_state( state )) return FALSE;
+    get_default_name( default_printer );
+    if (wcscmp( default_printer, state->default_printer )) return FALSE;
+    if (!get_local_hash( hash ) || memcmp( hash, state->local_hash, sizeof(hash) )) return FALSE;
+    time = ((ULONGLONG)state->time[1] << 32) | state->time[0];
+    *stale = now < time || now - time > IMPORT_MAX_AGE;
+    return TRUE;
+}
+
 /* Makes the registry's printers those of CUPS; the caller holds init_mutex.  hash, if not NULL, gets
  * the hash of what was imported.  When CUPS does not answer, nothing is changed: it used to delete
  * every printer, with its settings.  The jobs are for the printers' cJobs: the caller's, if it has
@@ -1309,10 +1392,17 @@ static BOOL import_printers( BOOL startup, ULONGLONG *hash, struct job_info *job
 {
     struct job_info *own_jobs = NULL;
     struct printer_info *printers;
+    struct import_state state = { 0 };
+    ULONGLONG all_hash;
+    BOOL have_state;
     unsigned int num;
 
+    /* before the import: what changes meanwhile is imported at the next look */
+    have_state = get_local_hash( state.local_hash );
     if (get_cups_printers( &printers, &num )) return FALSE;
-    if (hash) *hash = hash_printers( printers, num );
+    all_hash = hash_printers( printers, num );
+    if (hash) *hash = all_hash;
+    set_import_state( NULL ); /* in case this process ends before the import does */
     if (!have_jobs)
     {
         have_jobs = !get_cups_jobs( NULL, &own_jobs, &njobs );
@@ -1322,9 +1412,53 @@ static BOOL import_printers( BOOL startup, ULONGLONG *hash, struct job_info *job
     init_unix_printers( printers, num, startup );
     update_printer_status( printers, num, jobs, njobs, have_jobs );
     old_printer_check( TRUE );
+    if (have_state)
+    {
+        state.hash[0] = all_hash;
+        state.hash[1] = all_hash >> 32;
+        get_default_name( state.default_printer );
+        set_import_state( &state );
+    }
     free( own_jobs );
     free( printers );
     return TRUE;
+}
+
+/* Looks for the printers of the network again while the program goes on */
+static DWORD WINAPI refresh_import_proc( void *module )
+{
+    struct printer_info *printers;
+    struct import_state state;
+    unsigned int num;
+    ULONGLONG hash;
+
+    /* no lock held: this takes a second, and other programs may start */
+    if (!get_cups_printers( &printers, &num ))
+    {
+        hash = hash_printers( printers, num );
+        free( printers );
+        WaitForSingleObject( init_mutex, INFINITE );
+        if (get_import_state( &state ))
+        {
+            if (state.hash[0] == (unsigned int)hash && state.hash[1] == (unsigned int)(hash >> 32))
+                set_import_state( &state );
+            else import_printers( FALSE, NULL, NULL, 0, FALSE );
+        }
+        ReleaseMutex( init_mutex );
+    }
+    FreeLibraryAndExitThread( module, 0 );
+}
+
+static void start_import_refresh(void)
+{
+    HMODULE module;
+    HANDLE thread;
+
+    /* the DLL stays while the thread runs */
+    if (!GetModuleHandleExW( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (const WCHAR *)refresh_import_proc, &module ))
+        return;
+    if ((thread = CreateThread( NULL, 0, refresh_import_proc, module, 0, NULL ))) CloseHandle( thread );
+    else FreeLibrary( module );
 }
 
 void WINSPOOL_LoadSystemPrinters(void)
@@ -1332,6 +1466,8 @@ void WINSPOOL_LoadSystemPrinters(void)
     HKEY printers_key, printer_key;
     DWORD               needed, num, i;
     WCHAR               PrinterName[256];
+    struct import_state state;
+    BOOL                stale;
 
     /* FIXME: The init code should be moved to spoolsv.exe */
     init_mutex = CreateMutexW( NULL, TRUE, L"__WINE_WINSPOOL_MUTEX__" );
@@ -1365,7 +1501,12 @@ void WINSPOOL_LoadSystemPrinters(void)
         RegCloseKey( printers_key );
     }
 
-    import_printers( TRUE, NULL, NULL, 0, FALSE );
+    if (import_is_current( &state, &stale ))
+    {
+        TRACE( "the printers are as imported%s\n", stale ? ", looking again" : "" );
+        if (stale) start_import_refresh();
+    }
+    else import_printers( TRUE, NULL, NULL, 0, FALSE );
 
     ReleaseMutex( init_mutex );
     return;

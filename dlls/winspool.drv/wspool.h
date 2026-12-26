@@ -90,6 +90,13 @@ struct get_ppd_params
     const WCHAR *ppd;
 };
 
+/* A hash of the queues of the CUPS server and of the user's default, without a look for others in
+ * the network, which takes libcups a second */
+struct get_local_hash_params
+{
+    unsigned int *hash; /* two halves */
+};
+
 /* The changes that XP may make in CUPS (cups_request) */
 enum cups_op
 {
@@ -120,5 +127,6 @@ enum cups_funcs
     unix_get_ppd,
     unix_enum_jobs,
     unix_cups_request,
+    unix_get_local_hash,
     unix_funcs_count,
 };
