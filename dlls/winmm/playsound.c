@@ -126,15 +126,13 @@ static HMMIO	get_mmioFromProfile(UINT uFlags, LPCWSTR lpszName)
     err = RegOpenKeyW(hRegApp, lpszName, &hScheme);
     RegCloseKey(hRegApp);
     if (err != 0) goto none;
-    /* what's the difference between .Current and .Default ? */
-    err = RegOpenKeyW(hScheme, L".Default", &hSnd);
-    if (err != 0)
-    {
-        err = RegOpenKeyW(hScheme, L".Current", &hSnd);
-        RegCloseKey(hScheme);
-        if (err != 0)
-            goto none;
-    }
+    /* As Windows: .Current is the sound the user has now (the Sounds control
+     * panel writes it; empty for no sound), .Default the one the event came
+     * with. .Default is read only for an event without a .Current key. */
+    err = RegOpenKeyW(hScheme, L".Current", &hSnd);
+    if (err != 0) err = RegOpenKeyW(hScheme, L".Default", &hSnd);
+    RegCloseKey(hScheme);
+    if (err != 0) goto none;
     count = sizeof(str);
     err = RegQueryValueExW(hSnd, NULL, 0, &type, (LPBYTE)str, &count);
     RegCloseKey(hSnd);
