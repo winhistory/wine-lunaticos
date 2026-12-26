@@ -76,7 +76,11 @@ struct registered_if
 static inline void get_rpc_endpoint(LPWSTR endpoint, const OXID *oxid)
 {
     /* FIXME: should get endpoint from rpcss */
-    wsprintfW(endpoint, L"\\pipe\\OLE_%016I64x", *oxid);
+    /* win4wine: one for all apartments of the process; the IPID tells which one
+     * is meant. An endpoint is never removed, and the server thread can wait for
+     * no more than 63: XP's Explorer has a thread for each folder window, and
+     * after that many no folder opened any more. */
+    wsprintfW(endpoint, L"\\pipe\\OLE_%08x", (UINT)(*oxid >> 32));
 }
 
 typedef struct
