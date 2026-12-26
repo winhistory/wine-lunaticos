@@ -4160,6 +4160,12 @@ LRESULT X11DRV_SysCommand( HWND hwnd, WPARAM wparam, LPARAM lparam, const POINT 
 
     if (NtUserGetWindowLongW( hwnd, GWL_STYLE ) & WS_MAXIMIZE) goto failed;
 
+    /* win4wine: the session's window manager offers this for Linux programs that draw
+     * their own title bar. Windows programs, and the bridge's frames, keep Win32's loop,
+     * which snaps them and moves a frame together with its client. The Wayland session's
+     * compositor moves them itself. */
+    if (win4wine_external_shell() && !getenv( "WAYLAND_DISPLAY" )) goto failed;
+
     if (!is_net_supported( x11drv_atom(_NET_WM_MOVERESIZE) ))
     {
         TRACE( "_NET_WM_MOVERESIZE not supported\n" );
