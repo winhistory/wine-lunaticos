@@ -16,6 +16,7 @@ SOURCES = \
 	metric.c \
 	msstyles.c \
 	property.c \
+	rebar.c \
 	rsrc.rc \
 	scrollbar.c \
 	stylemap.c \

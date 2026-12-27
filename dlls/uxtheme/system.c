@@ -737,6 +737,7 @@ HRESULT WINAPI SetWindowTheme(HWND hwnd, LPCWSTR pszSubAppName,
     if(SUCCEEDED(hr))
         hr = UXTHEME_SetWindowProperty(hwnd, atSubIdList, pszSubIdList);
     if (SUCCEEDED(hr)) UXTHEME_InstallExternalClock(hwnd, pszSubAppName, pszSubIdList);
+    if (SUCCEEDED(hr)) UXTHEME_InstallExternalRebar(hwnd, pszSubAppName, pszSubIdList);
     if(SUCCEEDED(hr))
     {
         /* XP's comctl32 v6 controls keep the change number from wParam and
