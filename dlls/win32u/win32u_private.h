@@ -345,6 +345,9 @@ extern BOOL set_window_pos( WINDOWPOS *winpos, int parent_x, int parent_y );
 extern UINT set_window_style_bits( HWND hwnd, UINT set_bits, UINT clear_bits );
 extern void update_window_state( HWND hwnd );
 extern void refit_maximized_window( HWND hwnd );
+extern BOOL set_window_placement( HWND hwnd, const WINDOWPLACEMENT *wndpl, UINT flags );
+/* win4wine: WM_WINE_SETWINDOWPLACEMENT from the foreground process */
+#define PLACE_FOREGROUND 0x0100
 extern HWND window_from_point( HWND hwnd, POINT pt, INT *hittest, BOOL send_nchittest );
 extern HWND get_shell_window(void);
 extern HWND get_progman_window(void);

@@ -647,6 +647,9 @@ static BOOL unpack_message( HWND hwnd, UINT message, WPARAM *wparam, LPARAM *lpa
     case WM_GETMINMAXINFO:
         minsize = sizeof(MINMAXINFO);
         break;
+    case WM_WINE_SETWINDOWPLACEMENT:
+        minsize = sizeof(WINDOWPLACEMENT);
+        break;
     case WM_DRAWITEM:
     {
         DRAWITEMSTRUCT dis;
@@ -1037,6 +1040,10 @@ static size_t pack_message( HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
     case WM_GETMINMAXINFO:
         push_data( data, (MINMAXINFO *)lparam, sizeof(MINMAXINFO) );
         return sizeof(MINMAXINFO);
+    case WM_WINE_SETWINDOWPLACEMENT:
+        /* no pointers or handles: the same layout in every process */
+        push_data( data, (WINDOWPLACEMENT *)lparam, sizeof(WINDOWPLACEMENT) );
+        return 0;
     case WM_DRAWITEM:
     {
         DRAWITEMSTRUCT *dis = (DRAWITEMSTRUCT *)lparam;
@@ -2286,6 +2293,18 @@ static LRESULT handle_internal_message( HWND hwnd, UINT msg, WPARAM wparam, LPAR
     case WM_WINE_REFIT_MAXIMIZED:
         refit_maximized_window( hwnd );
         return 0;
+    case WM_WINE_SETWINDOWPLACEMENT:
+    {
+        BOOL iconic = is_iconic( hwnd ), ret;
+
+        ret = set_window_placement( hwnd, (const WINDOWPLACEMENT *)lparam, wparam & ~PLACE_FOREGROUND );
+        /* the restored window's own activation is refused to this thread (its input is
+         * older than the foreground's); the sender had the right, so use it */
+        if (ret && (wparam & PLACE_FOREGROUND) && iconic && !is_iconic( hwnd ) &&
+            is_window_visible( hwnd ) && NtUserGetForegroundWindow() != hwnd)
+            set_foreground_window( hwnd, FALSE, TRUE );
+        return ret;
+    }
     case WM_WINE_SETPIXELFORMAT:
         set_window_pixel_format( hwnd, wparam, lparam );
         return 0;

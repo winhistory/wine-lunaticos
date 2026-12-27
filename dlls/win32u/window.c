@@ -3300,7 +3300,7 @@ void set_window_normal_placement( HWND hwnd, RECT rect )
 }
 
 /* Coordinates in WINDOWPLACEMENT should already be in screen coordinates instead of work area coordinates */
-static BOOL set_window_placement( HWND hwnd, const WINDOWPLACEMENT *wndpl, UINT flags )
+BOOL set_window_placement( HWND hwnd, const WINDOWPLACEMENT *wndpl, UINT flags )
 {
     WND *win = get_win_ptr( hwnd );
     WINDOWPLACEMENT wp = *wndpl;
@@ -3318,6 +3318,20 @@ static BOOL set_window_placement( HWND hwnd, const WINDOWPLACEMENT *wndpl, UINT 
            wp.ptMaxPosition.x, wp.ptMaxPosition.y,
            wine_dbgstr_rect(&wp.rcNormalPosition) );
 
+    /* win4wine: Windows sets the placement of another process's window too; the
+     * thread of the window sets it (XP's Show Desktop restores the windows that
+     * it minimized with their placements). */
+    if (win == WND_OTHER_PROCESS && win4wine_external_shell())
+    {
+        DWORD pid = 0;
+
+        /* Windows activates a window that this restores with the caller's right to
+         * set the foreground window (Show Desktop's second press brings back the
+         * window that was active): pass it on when this process has it. */
+        get_window_thread( NtUserGetForegroundWindow(), &pid );
+        if (pid == GetCurrentProcessId()) flags |= PLACE_FOREGROUND;
+        return send_message( hwnd, WM_WINE_SETWINDOWPLACEMENT, flags, (LPARAM)wndpl );
+    }
     if (!win || win == WND_OTHER_PROCESS || win == WND_DESKTOP) return FALSE;
 
     if (flags & PLACE_MIN) win->min_pos = point_thread_to_win_dpi( hwnd, wp.ptMinPosition );
