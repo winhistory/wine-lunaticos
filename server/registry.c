@@ -390,6 +390,8 @@ static void key_dump( struct object *obj, int verbose )
     fprintf( stderr, "\n" );
 }
 
+static void make_dirty( struct key *key );
+
 static bool key_init( struct object *obj, const void *init_data )
 {
     struct key *key = (struct key *)obj;
@@ -418,7 +420,12 @@ static bool key_init( struct object *obj, const void *init_data )
         set_error( STATUS_CHILD_MUST_BE_VOLATILE );
         return false;
     }
-    else key->flags |= KEY_DIRTY;
+    else
+    {
+        /* the parents too: saving starts at the root of a branch and
+         * looks no further when that is clean */
+        make_dirty( key );
+    }
 
     return true;
 }
@@ -1745,6 +1752,7 @@ static void load_registry( struct key *key, obj_handle_t handle )
         if (f)
         {
             load_keys( key, NULL, f, -1 );
+            make_dirty( key );
             fclose( f );
         }
         else file_set_error();
@@ -2168,7 +2176,8 @@ DECL_HANDLER(create_key)
         {
             reply->hkey = alloc_handle_no_access_check( current->process, key,
                                                         access, params.attr );
-            if (parent) touch_key( get_parent( key ), REG_NOTIFY_CHANGE_NAME );
+            /* also for a key created by its full path, without a parent handle */
+            if (get_parent( key )) touch_key( get_parent( key ), REG_NOTIFY_CHANGE_NAME );
             if (debug_level > 1) dump_operation( key, NULL, "Create" );
         }
         release_object( key );
