@@ -139,6 +139,7 @@ struct bluetooth_auth_send_response_params
     unix_name_t device;
     BLUETOOTH_AUTHENTICATION_METHOD method;
     UINT32 numeric_or_passkey;
+    char pin[BTH_MAX_PIN_SIZE + 1];
     BOOL negative;
     BOOL *authenticated;
 };

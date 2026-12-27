@@ -82,6 +82,9 @@ struct winebth_radio_send_auth_response_params
     BTH_ADDR address;
     BLUETOOTH_AUTHENTICATION_METHOD method;
     UINT32 numeric_value_or_passkey;
+    /* BLUETOOTH_AUTHENTICATION_METHOD_LEGACY: the PIN code. */
+    UCHAR pin[BTH_MAX_PIN_SIZE];
+    UCHAR pin_length;
     unsigned int negative : 1;
 
     unsigned int authenticated : 1;

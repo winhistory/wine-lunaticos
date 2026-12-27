@@ -1233,6 +1233,11 @@ enum bluez_pairing_session_status
     BLUEZ_PAIRING_SESSION_PENDING_REPLY,
     /* The authentication request has been cancelled by BlueZ. */
     BLUEZ_PAIRING_SESSION_CANCELLED,
+    /* BlueZ asked us to show a passkey (DisplayPasskey, DisplayPinCode), which should be queued to the PE driver. BlueZ
+     * has had its reply already: the user types the passkey on the device. */
+    BLUEZ_PAIRING_SESSION_NOTIFY_INCOMING,
+    /* The passkey to show has been relayed to the driver. */
+    BLUEZ_PAIRING_SESSION_NOTIFIED,
 };
 
 struct bluez_auth_agent_ctx
@@ -1369,6 +1374,99 @@ void bluez_dbus_free( void *connection )
     p_dbus_connection_unref( connection );
 }
 
+/* Ends the current pairing session, if any, and frees what it holds. A request still waiting for the user's answer gets
+ * the error ERROR_NAME, or none if it is NULL (its preallocated send is freed then). Called with ctx->lock held, or when
+ * the last reference goes. */
+static void bluez_auth_agent_ctx_end_session( struct bluez_auth_agent_ctx *ctx, const char *error_name )
+{
+    switch (ctx->status)
+    {
+    case BLUEZ_PAIRING_SESSION_INCOMING:
+    case BLUEZ_PAIRING_SESSION_PENDING_REPLY:
+    {
+        DBusMessage *reply = error_name ? p_dbus_message_new_error( ctx->auth_request, error_name, "" ) : NULL;
+        if (reply)
+        {
+            p_dbus_connection_send_preallocated( ctx->connection, ctx->preallocate_send, reply, NULL );
+            p_dbus_message_unref( reply );
+        }
+        else
+            p_dbus_connection_free_preallocated_send( ctx->connection, ctx->preallocate_send );
+        p_dbus_message_unref( ctx->auth_request );
+        p_dbus_connection_unref( ctx->connection );
+        unix_name_free( ctx->device );
+        break;
+    }
+    case BLUEZ_PAIRING_SESSION_NOTIFY_INCOMING:
+    case BLUEZ_PAIRING_SESSION_NOTIFIED:
+        unix_name_free( ctx->device );
+        break;
+    case BLUEZ_PAIRING_SESSION_NONE:
+    case BLUEZ_PAIRING_SESSION_CANCELLED: /* The Cancel handler has freed it all. */
+        break;
+    }
+    ctx->status = BLUEZ_PAIRING_SESSION_NONE;
+    ctx->device = NULL;
+}
+
+/* Queues an authentication request from BlueZ for the PE driver. METHOD is the Windows authentication method:
+ * NUMERIC_COMPARISON (RequestConfirmation), LEGACY (RequestPinCode) and PASSKEY (RequestPasskey) wait for the user's
+ * answer, which bluez_auth_agent_send_response sends; PASSKEY_NOTIFICATION (DisplayPasskey, DisplayPinCode) only shows
+ * PASSKEY, and BlueZ gets its (empty) reply at once. */
+static DBusHandlerResult bluez_auth_agent_queue_request( struct bluez_auth_agent_ctx *ctx, DBusConnection *connection,
+                                                         DBusMessage *message, DBusPreallocatedSend *prealloc_send,
+                                                         const char *device_path,
+                                                         BLUETOOTH_AUTHENTICATION_METHOD method, UINT32 passkey )
+{
+    BOOL notification = method == BLUETOOTH_AUTHENTICATION_METHOD_PASSKEY_NOTIFICATION;
+    struct unix_name *device;
+    DBusMessage *reply = NULL;
+
+    device = unix_name_get_or_create( device_path );
+    if (!device || (notification && !(reply = p_dbus_message_new_method_return( message ))))
+    {
+        ERR( "Failed to allocate memory for the request from %s\n", debugstr_a( device_path ) );
+        if (device) unix_name_free( device );
+        p_dbus_connection_free_preallocated_send( connection, prealloc_send );
+        return DBUS_HANDLER_RESULT_NEED_MEMORY;
+    }
+
+    TRACE( "Received an authentication request (method %d, passkey %u) for device %s\n", method, passkey,
+           debugstr_a( device_path ) );
+    pthread_mutex_lock( &ctx->lock );
+    if (notification && ctx->device == device && ctx->passkey == passkey &&
+        (ctx->status == BLUEZ_PAIRING_SESSION_NOTIFY_INCOMING || ctx->status == BLUEZ_PAIRING_SESSION_NOTIFIED))
+    {
+        /* BlueZ calls DisplayPasskey again for every key typed on the device: the passkey is being shown already. */
+        unix_name_free( device );
+    }
+    else
+    {
+        /* BlueZ sends one request at a time: one still open is no longer wanted. */
+        bluez_auth_agent_ctx_end_session( ctx, "org.bluez.Error.Canceled" );
+        ctx->device = device;
+        ctx->method = method;
+        ctx->passkey = passkey;
+        if (notification)
+            ctx->status = BLUEZ_PAIRING_SESSION_NOTIFY_INCOMING;
+        else
+        {
+            ctx->status = BLUEZ_PAIRING_SESSION_INCOMING;
+            ctx->auth_request = p_dbus_message_ref( message );
+            ctx->preallocate_send = prealloc_send;
+            ctx->connection = p_dbus_connection_ref( connection );
+        }
+    }
+    pthread_mutex_unlock( &ctx->lock );
+
+    if (reply)
+    {
+        p_dbus_connection_send_preallocated( connection, prealloc_send, reply, NULL );
+        p_dbus_message_unref( reply );
+    }
+    return DBUS_HANDLER_RESULT_HANDLED;
+}
+
 static struct bluez_auth_agent_ctx *bluez_auth_agent_ctx_incref( struct bluez_auth_agent_ctx *ctx )
 {
     InterlockedIncrement( &ctx->refcnt );
@@ -1380,16 +1478,7 @@ static void bluez_auth_agent_ctx_decref( struct bluez_auth_agent_ctx *ctx )
     if (InterlockedDecrement( &ctx->refcnt ))
         return;
 
-    if (ctx->status != BLUEZ_PAIRING_SESSION_NONE)
-    {
-        unix_name_free( ctx->device );
-        if (ctx->status != BLUEZ_PAIRING_SESSION_CANCELLED)
-        {
-            p_dbus_connection_free_preallocated_send( ctx->connection, ctx->preallocate_send );
-            p_dbus_message_unref( ctx->auth_request );
-            p_dbus_connection_unref( ctx->connection );
-        }
-    }
+    bluez_auth_agent_ctx_end_session( ctx, NULL );
     pthread_mutex_destroy( &ctx->lock );
     free( ctx );
 }
@@ -1408,16 +1497,48 @@ static DBusHandlerResult bluez_auth_agent_vtable_message_handler( DBusConnection
     if (!prealloc_send)
         return DBUS_HANDLER_RESULT_NEED_MEMORY;
 
-    if (p_dbus_message_is_method_call( message, BLUEZ_INTERFACE_AGENT, "RequestConfirmation" ))
+    if (p_dbus_message_is_method_call( message, BLUEZ_INTERFACE_AGENT, "RequestConfirmation" ) ||
+        p_dbus_message_is_method_call( message, BLUEZ_INTERFACE_AGENT, "RequestPinCode" ) ||
+        p_dbus_message_is_method_call( message, BLUEZ_INTERFACE_AGENT, "RequestPasskey" ) ||
+        p_dbus_message_is_method_call( message, BLUEZ_INTERFACE_AGENT, "DisplayPasskey" ) ||
+        p_dbus_message_is_method_call( message, BLUEZ_INTERFACE_AGENT, "DisplayPinCode" ))
     {
-        struct unix_name *device;
-        const char *device_path;
-        dbus_uint32_t passkey;
+        const char *member = p_dbus_message_get_member( message ), *device_path, *pin = NULL;
+        BLUETOOTH_AUTHENTICATION_METHOD method;
+        dbus_uint32_t passkey = 0;
+        dbus_uint16_t entered;
+        dbus_bool_t success;
         DBusError error;
 
         p_dbus_error_init( &error );
-        if (!p_dbus_message_get_args( message, &error, DBUS_TYPE_OBJECT_PATH, &device_path, DBUS_TYPE_UINT32, &passkey,
-                                      DBUS_TYPE_INVALID ))
+        if (!strcmp( member, "RequestConfirmation" ))
+        {
+            method = BLUETOOTH_AUTHENTICATION_METHOD_NUMERIC_COMPARISON;
+            success = p_dbus_message_get_args( message, &error, DBUS_TYPE_OBJECT_PATH, &device_path, DBUS_TYPE_UINT32,
+                                               &passkey, DBUS_TYPE_INVALID );
+        }
+        else if (!strcmp( member, "RequestPinCode" ) || !strcmp( member, "RequestPasskey" ))
+        {
+            method = !strcmp( member, "RequestPinCode" ) ? BLUETOOTH_AUTHENTICATION_METHOD_LEGACY
+                                                         : BLUETOOTH_AUTHENTICATION_METHOD_PASSKEY;
+            success = p_dbus_message_get_args( message, &error, DBUS_TYPE_OBJECT_PATH, &device_path,
+                                               DBUS_TYPE_INVALID );
+        }
+        else if (!strcmp( member, "DisplayPasskey" ))
+        {
+            method = BLUETOOTH_AUTHENTICATION_METHOD_PASSKEY_NOTIFICATION;
+            success = p_dbus_message_get_args( message, &error, DBUS_TYPE_OBJECT_PATH, &device_path, DBUS_TYPE_UINT32,
+                                               &passkey, DBUS_TYPE_UINT16, &entered, DBUS_TYPE_INVALID );
+        }
+        else
+        {
+            /* A keyboard without Secure Simple Pairing: the user types the PIN bluetoothd made up, always six digits,
+             * on it, as with DisplayPasskey. */
+            method = BLUETOOTH_AUTHENTICATION_METHOD_PASSKEY_NOTIFICATION;
+            success = p_dbus_message_get_args( message, &error, DBUS_TYPE_OBJECT_PATH, &device_path, DBUS_TYPE_STRING,
+                                               &pin, DBUS_TYPE_INVALID );
+        }
+        if (!success)
         {
             ERR( "Failed to get message args: %s\n", dbgstr_dbus_error( &error ) );
             p_dbus_error_free( &error );
@@ -1425,26 +1546,22 @@ static DBusHandlerResult bluez_auth_agent_vtable_message_handler( DBusConnection
             return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
         }
         p_dbus_error_free( &error );
-        device = unix_name_get_or_create( device_path );
-        if (!device)
+
+        if (pin)
         {
-            ERR( "Failed to allocate memory for device path %s\n", device_path );
-            p_dbus_connection_free_preallocated_send( connection, prealloc_send );
-            return DBUS_HANDLER_RESULT_NEED_MEMORY;
+            char *end;
+            unsigned long value = strtoul( pin, &end, 10 );
+            if (!*pin || *end || strlen( pin ) > 6 || value > 999999)
+            {
+                /* Not a number Windows can show: bluetoothd then asks RequestPinCode. */
+                FIXME( "Unsupported PIN to display: %s\n", debugstr_a( pin ) );
+                reply = p_dbus_message_new_error( message, "org.freedesktop.DBus.Error.UnknownMethod", "" );
+                goto send_reply;
+            }
+            passkey = value;
         }
-
-        TRACE( "Received a numeric confirmation request for device %s\n", debugstr_a( device_path ) );
-        pthread_mutex_lock( &ctx->lock );
-        ctx->status = BLUEZ_PAIRING_SESSION_INCOMING;
-        ctx->device = device;
-        ctx->method = BLUETOOTH_AUTHENTICATION_METHOD_NUMERIC_COMPARISON;
-        ctx->passkey = passkey;
-        ctx->auth_request = p_dbus_message_ref( message );
-        ctx->preallocate_send = prealloc_send;
-        ctx->connection = p_dbus_connection_ref( connection );
-        pthread_mutex_unlock( &ctx->lock );
-
-        return DBUS_HANDLER_RESULT_HANDLED;
+        return bluez_auth_agent_queue_request( ctx, connection, message, prealloc_send, device_path, method,
+                                               passkey );
     }
     if (p_dbus_message_is_method_call( message, BLUEZ_INTERFACE_AGENT, "AuthorizeService" ))
         /* Services are handled by BlueZ and other services, so we can just allow them here, as
@@ -1456,12 +1573,11 @@ static DBusHandlerResult bluez_auth_agent_vtable_message_handler( DBusConnection
         if (ctx->status == BLUEZ_PAIRING_SESSION_INCOMING || ctx->status == BLUEZ_PAIRING_SESSION_PENDING_REPLY)
         {
             TRACE( "Cancelling authentication request from device %s\n", debugstr_a( ctx->device->str ) );
+            bluez_auth_agent_ctx_end_session( ctx, NULL );
             ctx->status = BLUEZ_PAIRING_SESSION_CANCELLED;
-            unix_name_free( ctx->device );
-            p_dbus_message_unref( ctx->auth_request );
-            p_dbus_connection_free_preallocated_send( ctx->connection, ctx->preallocate_send );
-            p_dbus_connection_unref( ctx->connection );
         }
+        else if (ctx->status == BLUEZ_PAIRING_SESSION_NOTIFY_INCOMING || ctx->status == BLUEZ_PAIRING_SESSION_NOTIFIED)
+            bluez_auth_agent_ctx_end_session( ctx, NULL );
         pthread_mutex_unlock( &ctx->lock );
         reply = p_dbus_message_new_method_return( message );
     }
@@ -1471,6 +1587,7 @@ static DBusHandlerResult bluez_auth_agent_vtable_message_handler( DBusConnection
         reply = p_dbus_message_new_error( message, "org.bluez.Error.Rejected", "" );
     }
 
+send_reply:
     if (!reply)
     {
         p_dbus_connection_free_preallocated_send( connection, prealloc_send );
@@ -1595,14 +1712,25 @@ NTSTATUS bluez_auth_agent_request_default( void *connection )
     return STATUS_SUCCESS;
 }
 
+/* A PIN code BlueZ can take: 1 to 16 printable ASCII characters (a D-Bus string must be UTF-8). */
+static BOOL bluez_pin_is_valid( const char *pin )
+{
+    size_t len = strlen( pin ), i;
+
+    if (!len || len > BTH_MAX_PIN_SIZE) return FALSE;
+    for (i = 0; i < len; i++)
+        if (pin[i] < 0x20 || pin[i] > 0x7e) return FALSE;
+    return TRUE;
+}
+
 NTSTATUS bluez_auth_agent_send_response( void *auth_agent, struct unix_name *device,
                                          BLUETOOTH_AUTHENTICATION_METHOD method, UINT32 numeric_or_passkey,
-                                         BOOL negative, BOOL *authenticated )
+                                         const char *pin, BOOL negative, BOOL *authenticated )
 {
     struct bluez_auth_agent_ctx *ctx = auth_agent;
     NTSTATUS ret;
 
-    TRACE( "auth_agent=%p device=%s negative=%d\n", auth_agent, debugstr_a( device->str ), negative );
+    TRACE( "auth_agent=%p device=%s method=%d negative=%d\n", auth_agent, debugstr_a( device->str ), method, negative );
 
     pthread_mutex_lock( &ctx->lock );
     switch (ctx->status)
@@ -1610,31 +1738,56 @@ NTSTATUS bluez_auth_agent_send_response( void *auth_agent, struct unix_name *dev
     case BLUEZ_PAIRING_SESSION_PENDING_REPLY:
     {
         DBusMessage *reply;
+        dbus_bool_t success = TRUE;
+
         if (device != ctx->device)
         {
             ret = STATUS_DEVICE_NOT_CONNECTED;
             goto done;
         }
-        if (numeric_or_passkey != ctx->passkey || method != ctx->method)
+        if (method != ctx->method)
+            negative = TRUE;
+        else if (method == BLUETOOTH_AUTHENTICATION_METHOD_NUMERIC_COMPARISON && numeric_or_passkey != ctx->passkey)
+            negative = TRUE;
+        else if (method == BLUETOOTH_AUTHENTICATION_METHOD_LEGACY && !bluez_pin_is_valid( pin ))
+            negative = TRUE;
+        else if (method == BLUETOOTH_AUTHENTICATION_METHOD_PASSKEY && numeric_or_passkey > 999999)
             negative = TRUE;
 
-        reply = negative ? p_dbus_message_new_error( ctx->auth_request, "org.bluez.Rejected", "" )
+        reply = negative ? p_dbus_message_new_error( ctx->auth_request, "org.bluez.Error.Rejected", "" )
                          : p_dbus_message_new_method_return( ctx->auth_request );
-        if (!reply)
+        if (reply && !negative && method == BLUETOOTH_AUTHENTICATION_METHOD_LEGACY)
+            success = p_dbus_message_append_args( reply, DBUS_TYPE_STRING, &pin, DBUS_TYPE_INVALID );
+        else if (reply && !negative && method == BLUETOOTH_AUTHENTICATION_METHOD_PASSKEY)
+            success = p_dbus_message_append_args( reply, DBUS_TYPE_UINT32, &numeric_or_passkey, DBUS_TYPE_INVALID );
+        if (!reply || !success)
         {
+            if (reply) p_dbus_message_unref( reply );
             ret = STATUS_NO_MEMORY;
             goto done;
         }
         p_dbus_connection_send_preallocated( ctx->connection, ctx->preallocate_send, reply, NULL );
+        p_dbus_message_unref( reply );
 
         unix_name_free( ctx->device );
         p_dbus_message_unref( ctx->auth_request );
         p_dbus_connection_unref( ctx->connection );
         ctx->status = BLUEZ_PAIRING_SESSION_NONE;
+        ctx->device = NULL;
         *authenticated = !negative;
         ret = STATUS_SUCCESS;
         break;
     }
+    case BLUEZ_PAIRING_SESSION_NOTIFIED:
+        /* BlueZ had its reply when it asked to show the passkey; the device decides. */
+        if (device != ctx->device)
+        {
+            ret = STATUS_DEVICE_NOT_CONNECTED;
+            goto done;
+        }
+        *authenticated = !negative && method == ctx->method;
+        ret = STATUS_SUCCESS;
+        break;
     case BLUEZ_PAIRING_SESSION_CANCELLED:
         ret = STATUS_CANCELLED;
         break;
@@ -2731,13 +2884,14 @@ static BOOL bluez_auth_agent_ctx_have_event( struct bluez_auth_agent_ctx *ctx,
     BOOL have_event = FALSE;
 
     pthread_mutex_lock( &ctx->lock );
-    if (ctx->status == BLUEZ_PAIRING_SESSION_INCOMING)
+    if (ctx->status == BLUEZ_PAIRING_SESSION_INCOMING || ctx->status == BLUEZ_PAIRING_SESSION_NOTIFY_INCOMING)
     {
         event->device.handle = (UINT_PTR)unix_name_dup( ctx->device );
         event->method = ctx->method;
         event->numeric_value_or_passkey = ctx->passkey;
 
-        ctx->status = BLUEZ_PAIRING_SESSION_PENDING_REPLY;
+        ctx->status = ctx->status == BLUEZ_PAIRING_SESSION_INCOMING ? BLUEZ_PAIRING_SESSION_PENDING_REPLY
+                                                                    : BLUEZ_PAIRING_SESSION_NOTIFIED;
         have_event = TRUE;
     }
     pthread_mutex_unlock( &ctx->lock );

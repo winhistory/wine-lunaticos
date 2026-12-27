@@ -242,7 +242,8 @@ static NTSTATUS bluetooth_auth_send_response( void *args )
 
     if (!dbus_connection) return STATUS_NOT_SUPPORTED;
     return bluez_auth_agent_send_response( bluetooth_auth_agent, params->device, params->method,
-                                           params->numeric_or_passkey, params->negative, params->authenticated );
+                                           params->numeric_or_passkey, params->pin, params->negative,
+                                           params->authenticated );
 }
 
 static NTSTATUS bluetooth_device_disconnect( void *args )

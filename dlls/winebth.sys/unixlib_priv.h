@@ -57,7 +57,7 @@ extern NTSTATUS bluez_auth_agent_start( void *connection, void **ctx );
 extern NTSTATUS bluez_auth_agent_stop( void *connection, void *ctx );
 extern NTSTATUS bluez_auth_agent_send_response( void *auth_agent, struct unix_name *device,
                                                 BLUETOOTH_AUTHENTICATION_METHOD method, UINT32 numeric_or_passkey,
-                                                BOOL negative, BOOL *authenticated );
+                                                const char *pin, BOOL negative, BOOL *authenticated );
 extern NTSTATUS bluez_device_disconnect( void *connection, const char *device_path );
 extern NTSTATUS bluez_device_set_service_state( void *connection, const char *device_path, const GUID *service,
                                                 BOOL enable );

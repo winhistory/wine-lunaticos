@@ -626,7 +626,8 @@ static NTSTATUS bluetooth_radio_dispatch( DEVICE_OBJECT *device, struct bluetoot
             {
                 BOOL authenticated = FALSE;
                 status = winebluetooth_auth_send_response( device->device, params->method,
-                                                           params->numeric_value_or_passkey, params->negative,
+                                                           params->numeric_value_or_passkey, params->pin,
+                                                           params->pin_length, params->negative,
                                                            &authenticated );
                 params->authenticated = !!authenticated;
                 break;

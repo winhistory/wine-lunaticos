@@ -189,7 +189,8 @@ void winebluetooth_device_properties_to_info( winebluetooth_device_props_mask_t 
 }
 
 NTSTATUS winebluetooth_auth_send_response( winebluetooth_device_t device, BLUETOOTH_AUTHENTICATION_METHOD method,
-                                           UINT32 numeric_or_passkey, BOOL negative, BOOL *authenticated )
+                                           UINT32 numeric_or_passkey, const UCHAR *pin, UCHAR pin_length,
+                                           BOOL negative, BOOL *authenticated )
 {
     struct bluetooth_auth_send_response_params args = {0};
 
@@ -198,6 +199,9 @@ NTSTATUS winebluetooth_auth_send_response( winebluetooth_device_t device, BLUETO
     args.device = device.handle;
     args.method = method;
     args.numeric_or_passkey = numeric_or_passkey;
+    if (pin_length > BTH_MAX_PIN_SIZE) return STATUS_INVALID_PARAMETER;
+    memcpy( args.pin, pin, pin_length );
+    args.pin[pin_length] = 0;
     args.negative = negative;
     args.authenticated = authenticated;
     return UNIX_BLUETOOTH_CALL( bluetooth_auth_send_response, &args );

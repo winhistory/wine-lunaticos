@@ -1010,11 +1010,18 @@ DWORD WINAPI BluetoothSendAuthenticationResponseEx( HANDLE handle_radio, BLUETOO
     switch (auth_response->authMethod)
     {
     case BLUETOOTH_AUTHENTICATION_METHOD_NUMERIC_COMPARISON:
+    case BLUETOOTH_AUTHENTICATION_METHOD_PASSKEY_NOTIFICATION:
         break;
     case BLUETOOTH_AUTHENTICATION_METHOD_LEGACY:
-    case BLUETOOTH_AUTHENTICATION_METHOD_OOB:
-    case BLUETOOTH_AUTHENTICATION_METHOD_PASSKEY_NOTIFICATION:
+        if (!auth_response->negativeResponse &&
+            (!auth_response->pinInfo.pinLength || auth_response->pinInfo.pinLength > BTH_MAX_PIN_SIZE))
+            return ERROR_INVALID_PARAMETER;
+        break;
     case BLUETOOTH_AUTHENTICATION_METHOD_PASSKEY:
+        if (!auth_response->negativeResponse && auth_response->passkeyInfo.passkey > 999999)
+            return ERROR_INVALID_PARAMETER;
+        break;
+    case BLUETOOTH_AUTHENTICATION_METHOD_OOB:
         FIXME( "Unsupported authMethod: %d\n", auth_response->authMethod );
         return ERROR_CALL_NOT_IMPLEMENTED;
     default:
@@ -1055,6 +1062,13 @@ DWORD WINAPI BluetoothSendAuthenticationResponseEx( HANDLE handle_radio, BLUETOO
     params.address = RtlUlonglongByteSwap( auth_response->bthAddressRemote.ullLong ) >> 16;
     params.method = auth_response->authMethod;
     params.numeric_value_or_passkey = auth_response->numericCompInfo.NumericValue;
+    if (auth_response->authMethod == BLUETOOTH_AUTHENTICATION_METHOD_PASSKEY)
+        params.numeric_value_or_passkey = auth_response->passkeyInfo.passkey;
+    else if (auth_response->authMethod == BLUETOOTH_AUTHENTICATION_METHOD_LEGACY && !auth_response->negativeResponse)
+    {
+        params.pin_length = auth_response->pinInfo.pinLength;
+        memcpy( params.pin, auth_response->pinInfo.pin, params.pin_length );
+    }
     params.negative = !!auth_response->negativeResponse;
 
     if (!DeviceIoControl( handle_radio, IOCTL_WINEBTH_RADIO_SEND_AUTH_RESPONSE, &params, sizeof( params ),
