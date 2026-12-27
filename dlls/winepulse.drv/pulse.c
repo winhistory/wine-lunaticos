@@ -2528,6 +2528,183 @@ static NTSTATUS pulse_midi_get_driver(void *args)
     return STATUS_SUCCESS;
 }
 
+/* win4wine: IAudioEndpointVolume as the system's volume. With WIN4WINE_SETTINGS
+ * (the session), the device's volume and mute are those of its PulseAudio or
+ * PipeWire sink or source (the default one for the default device), and a
+ * change made elsewhere is reported (wait_endpoint_change). The level is
+ * PulseAudio's slider position (its volume over the normal volume, at most 1). */
+struct endpoint_state
+{
+    pa_cvolume volume;
+    int mute;
+    BOOL found;
+};
+
+static void endpoint_sink_cb(pa_context *c, const pa_sink_info *info, int eol, void *user)
+{
+    struct endpoint_state *state = user;
+
+    if (!eol && info)
+    {
+        state->volume = info->volume;
+        state->mute = info->mute;
+        state->found = TRUE;
+    }
+    pulse_broadcast();
+}
+
+static void endpoint_source_cb(pa_context *c, const pa_source_info *info, int eol, void *user)
+{
+    struct endpoint_state *state = user;
+
+    if (!eol && info)
+    {
+        state->volume = info->volume;
+        state->mute = info->mute;
+        state->found = TRUE;
+    }
+    pulse_broadcast();
+}
+
+static void endpoint_success_cb(pa_context *c, int success, void *user)
+{
+    *(int *)user = success;
+    pulse_broadcast();
+}
+
+static BOOL endpoint_volume_wanted(void)
+{
+    return getenv("WIN4WINE_SETTINGS") != NULL;
+}
+
+/* Connected to the server, with the lock held; FALSE when it is not there. */
+static BOOL endpoint_connect(const WCHAR *app)
+{
+    char *name;
+    HRESULT hr;
+
+    if (!pulse_ml) return FALSE;
+    name = wstr_to_str(app);
+    hr = pulse_connect(name && *name ? name : "Wine");
+    free(name);
+    return SUCCEEDED(hr);
+}
+
+static NTSTATUS pulse_endpoint_volume(void *args)
+{
+    struct endpoint_volume_params *params = args;
+    struct endpoint_state state = { 0 };
+    const char *name;
+    BOOL render = params->flow == eRender;
+    int done = 0;
+
+    TRACE("(%s, %u, %#x)\n", debugstr_a(params->device), params->flow, params->set);
+    if (!endpoint_volume_wanted())
+    {
+        params->result = E_NOTIMPL;
+        return STATUS_SUCCESS;
+    }
+    params->device[sizeof(params->device) - 1] = 0;
+    name = params->device[0] ? params->device : render ? "@DEFAULT_SINK@" : "@DEFAULT_SOURCE@";
+
+    pulse_lock();
+    if (!endpoint_connect(params->name))
+    {
+        pulse_unlock();
+        params->result = E_FAIL;
+        return STATUS_SUCCESS;
+    }
+    if (render)
+        wait_pa_operation_complete(pa_context_get_sink_info_by_name(pulse_ctx, name, endpoint_sink_cb, &state));
+    else
+        wait_pa_operation_complete(pa_context_get_source_info_by_name(pulse_ctx, name, endpoint_source_cb, &state));
+    if (!state.found)
+    {
+        pulse_unlock();
+        params->result = E_FAIL;
+        return STATUS_SUCCESS;
+    }
+    if (params->set & ENDPOINT_VOLUME_LEVEL)
+    {
+        float level = params->level < 0.0f ? 0.0f : params->level > 1.0f ? 1.0f : params->level;
+        pa_volume_t volume = (pa_volume_t)(level * PA_VOLUME_NORM + 0.5f);
+        pa_volume_t highest = pa_cvolume_max(&state.volume);
+
+        /* Each channel keeps its share: the balance stays. */
+        if (!state.volume.channels) pa_cvolume_set(&state.volume, 2, volume);
+        else if (!highest) pa_cvolume_set(&state.volume, state.volume.channels, volume);
+        else pa_cvolume_scale(&state.volume, volume);
+        if (render)
+            wait_pa_operation_complete(pa_context_set_sink_volume_by_name(pulse_ctx, name, &state.volume,
+                                                                          endpoint_success_cb, &done));
+        else
+            wait_pa_operation_complete(pa_context_set_source_volume_by_name(pulse_ctx, name, &state.volume,
+                                                                            endpoint_success_cb, &done));
+    }
+    if (params->set & ENDPOINT_VOLUME_MUTE)
+    {
+        state.mute = !!params->mute;
+        if (render)
+            wait_pa_operation_complete(pa_context_set_sink_mute_by_name(pulse_ctx, name, state.mute,
+                                                                        endpoint_success_cb, &done));
+        else
+            wait_pa_operation_complete(pa_context_set_source_mute_by_name(pulse_ctx, name, state.mute,
+                                                                          endpoint_success_cb, &done));
+    }
+    pulse_unlock();
+
+    params->level = (float)pa_cvolume_max(&state.volume) / PA_VOLUME_NORM;
+    if (params->level > 1.0f) params->level = 1.0f;
+    params->mute = state.mute;
+    params->result = S_OK;
+    return STATUS_SUCCESS;
+}
+
+static UINT64 endpoint_serial;
+static pa_context *endpoint_subscribed;
+
+static void endpoint_event_cb(pa_context *c, pa_subscription_event_type_t type, uint32_t index, void *user)
+{
+    endpoint_serial++;
+    pulse_broadcast();
+}
+
+static NTSTATUS pulse_wait_endpoint_change(void *args)
+{
+    static const WCHAR wine[] = {'W','i','n','e',0};
+    struct wait_endpoint_change_params *params = args;
+    pa_operation *o;
+
+    if (!endpoint_volume_wanted())
+    {
+        params->result = E_NOTIMPL;
+        return STATUS_SUCCESS;
+    }
+    pulse_lock();
+    if (!endpoint_connect(wine))
+    {
+        pulse_unlock();
+        params->result = E_FAIL;
+        return STATUS_SUCCESS;
+    }
+    if (endpoint_subscribed != pulse_ctx)
+    {
+        pa_context_set_subscribe_callback(pulse_ctx, endpoint_event_cb, NULL);
+        if ((o = pa_context_subscribe(pulse_ctx, PA_SUBSCRIPTION_MASK_SINK | PA_SUBSCRIPTION_MASK_SOURCE |
+                                      PA_SUBSCRIPTION_MASK_SERVER, NULL, NULL)))
+            pa_operation_unref(o);
+        endpoint_subscribed = pulse_ctx;
+    }
+    /* Until a change, the end of the main loop or another connection. */
+    while (pulse_ml && endpoint_serial == params->serial && endpoint_subscribed == pulse_ctx &&
+           PA_CONTEXT_IS_GOOD(pa_context_get_state(pulse_ctx)))
+        pulse_cond_wait();
+    params->result = endpoint_serial != params->serial ? S_OK : E_FAIL;
+    params->serial = endpoint_serial;
+    pulse_unlock();
+    return STATUS_SUCCESS;
+}
+
 const unixlib_entry_t __wine_unix_call_funcs[] =
 {
     pulse_process_attach,
@@ -2567,6 +2744,8 @@ const unixlib_entry_t __wine_unix_call_funcs[] =
     pulse_not_implemented,
     pulse_not_implemented,
     pulse_not_implemented,
+    pulse_endpoint_volume,
+    pulse_wait_endpoint_change,
 };
 
 C_ASSERT(ARRAYSIZE(__wine_unix_call_funcs) == funcs_count);
@@ -3059,6 +3238,8 @@ const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
     pulse_not_implemented,
     pulse_not_implemented,
     pulse_not_implemented,
+    pulse_endpoint_volume,
+    pulse_wait_endpoint_change,
 };
 
 C_ASSERT(ARRAYSIZE(__wine_unix_call_wow64_funcs) == funcs_count);

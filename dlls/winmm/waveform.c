@@ -42,6 +42,8 @@
 #include "mmdeviceapi.h"
 #include "audioclient.h"
 #include "audiopolicy.h"
+#include "endpointvolume.h"
+#include "wine/win4wine.h"
 
 #include "wine/debug.h"
 
@@ -118,6 +120,11 @@ struct _WINMM_MMDevice {
     EDataFlow dataflow;
 
     ISimpleAudioVolume *volume;
+
+    /* win4wine: in the XP and ReactOS shells the mixer's master volume and
+     * mute are the device's own (the system's, mmdevapi), as on XP */
+    IAudioEndpointVolume *endpoint;
+    IAudioEndpointVolumeCallback endpoint_notify;
 
     GUID session;
 
@@ -1951,6 +1958,110 @@ static WINMM_MMDevice *WINMM_GetMixerMMDevice(HMIXEROBJ hmix, DWORD flags,
     return NULL;
 }
 
+/* win4wine: the open mixers that asked for callbacks, for MM_MIXM_CONTROL_CHANGE */
+struct mixer_client
+{
+    HMIXER hmix;
+    WINMM_MMDevice *mmdevice;
+    DWORD_PTR callback, instance;
+    DWORD flags;
+};
+
+static struct mixer_client *mixer_clients;
+static UINT mixer_client_count, mixer_client_size;
+static CRITICAL_SECTION mixer_clients_lock;
+static CRITICAL_SECTION_DEBUG mixer_clients_lock_debug =
+{
+    0, 0, &mixer_clients_lock,
+    { &mixer_clients_lock_debug.ProcessLocksList, &mixer_clients_lock_debug.ProcessLocksList },
+      0, 0, { (DWORD_PTR)(__FILE__ ": mixer_clients_lock") }
+};
+static CRITICAL_SECTION mixer_clients_lock = { &mixer_clients_lock_debug, -1, 0, 0, 0, 0 };
+
+static WINMM_MMDevice *impl_from_IAudioEndpointVolumeCallback(IAudioEndpointVolumeCallback *iface)
+{
+    return CONTAINING_RECORD(iface, WINMM_MMDevice, endpoint_notify);
+}
+
+static HRESULT WINAPI endpoint_notify_QueryInterface(IAudioEndpointVolumeCallback *iface, REFIID riid, void **ppv)
+{
+    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IAudioEndpointVolumeCallback))
+    {
+        *ppv = iface;
+        return S_OK;
+    }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+}
+
+/* It lives as long as its device: the process. */
+static ULONG WINAPI endpoint_notify_AddRef(IAudioEndpointVolumeCallback *iface)
+{
+    return 2;
+}
+
+static ULONG WINAPI endpoint_notify_Release(IAudioEndpointVolumeCallback *iface)
+{
+    return 1;
+}
+
+/* The volume or the mute changed (here or elsewhere): the mixers' line
+ * controls 0 (volume) and 1 (mute) of this device. */
+static HRESULT WINAPI endpoint_notify_OnNotify(IAudioEndpointVolumeCallback *iface, AUDIO_VOLUME_NOTIFICATION_DATA *data)
+{
+    WINMM_MMDevice *mmdevice = impl_from_IAudioEndpointVolumeCallback(iface);
+    struct mixer_client *clients;
+    UINT i, count = 0;
+
+    EnterCriticalSection(&mixer_clients_lock);
+    if ((clients = malloc(max(mixer_client_count, 1) * sizeof(*clients))))
+        for (i = 0; i < mixer_client_count; i++)
+            if (mixer_clients[i].mmdevice == mmdevice)
+                clients[count++] = mixer_clients[i];
+    LeaveCriticalSection(&mixer_clients_lock);
+    /* Outside the lock: the callback may call the mixer. */
+    for (i = 0; i < count; i++)
+    {
+        DriverCallback(clients[i].callback, clients[i].flags, (HDRVR)clients[i].hmix, MM_MIXM_CONTROL_CHANGE,
+                       clients[i].instance, 0, 0);
+        DriverCallback(clients[i].callback, clients[i].flags, (HDRVR)clients[i].hmix, MM_MIXM_CONTROL_CHANGE,
+                       clients[i].instance, 1, 0);
+    }
+    free(clients);
+    return S_OK;
+}
+
+static const IAudioEndpointVolumeCallbackVtbl endpoint_notify_vtbl =
+{
+    endpoint_notify_QueryInterface,
+    endpoint_notify_AddRef,
+    endpoint_notify_Release,
+    endpoint_notify_OnNotify,
+};
+
+static void WINMM_SetupMMDeviceEndpoint(WINMM_MMDevice *mmdevice, IMMDevice *device)
+{
+    enum win4wine_shell shell = win4wine_shell();
+    IAudioEndpointVolume *endpoint;
+    DWORD mask = 0;
+
+    if (shell != WIN4WINE_SHELL_XP && shell != WIN4WINE_SHELL_REACTOS)
+        return;
+    if (FAILED(IMMDevice_Activate(device, &IID_IAudioEndpointVolume, CLSCTX_INPROC_SERVER, NULL,
+                                  (void **)&endpoint)))
+        return;
+    /* Only where the system's mixer has the volume (winepulse, with the session's settings) */
+    if (FAILED(IAudioEndpointVolume_QueryHardwareSupport(endpoint, &mask)) ||
+        !(mask & ENDPOINT_HARDWARE_SUPPORT_VOLUME))
+    {
+        IAudioEndpointVolume_Release(endpoint);
+        return;
+    }
+    mmdevice->endpoint_notify.lpVtbl = &endpoint_notify_vtbl;
+    IAudioEndpointVolume_RegisterControlChangeNotify(endpoint, &mmdevice->endpoint_notify);
+    mmdevice->endpoint = endpoint;
+}
+
 static MMRESULT WINMM_SetupMMDeviceVolume(WINMM_MMDevice *mmdevice)
 {
     IAudioSessionManager *sesman;
@@ -1973,6 +2084,7 @@ static MMRESULT WINMM_SetupMMDeviceVolume(WINMM_MMDevice *mmdevice)
         return MMSYSERR_ERROR;
     }
 
+    WINMM_SetupMMDeviceEndpoint(mmdevice, device);
     IMMDevice_Release(device);
 
     hr = IAudioSessionManager_GetSimpleAudioVolume(sesman, &mmdevice->session,
@@ -1984,6 +2096,37 @@ static MMRESULT WINMM_SetupMMDeviceVolume(WINMM_MMDevice *mmdevice)
     }
 
     return MMSYSERR_NOERROR;
+}
+
+/* win4wine: whether the mixer's master line is the system's volume (the XP
+ * and ReactOS shells, with winepulse). It then has no source line: Wine's
+ * would be the process's own volume, beside the master in XP's Volume Control. */
+#define WINMM_MXDM_SYSTEMVOLUME (MXDM_USER + 0x100)
+
+static BOOL WINMM_StartDevicesThread(void);
+
+static BOOL WINMM_MixerSystemVolume(WINMM_MMDevice *mmdevice)
+{
+    enum win4wine_shell shell = win4wine_shell();
+
+    if(shell != WIN4WINE_SHELL_XP && shell != WIN4WINE_SHELL_REACTOS)
+        return FALSE;
+    /* The device thread has the device enumerator. */
+    if(!WINMM_StartDevicesThread())
+        return FALSE;
+    return SendMessageW(g_devices_hwnd, WINMM_MXDM_SYSTEMVOLUME, (WPARAM)mmdevice, 0);
+}
+
+static BOOL MXD_SystemVolume(WINMM_MMDevice *mmdevice)
+{
+    BOOL ret;
+
+    EnterCriticalSection(&mmdevice->lock);
+    if(!mmdevice->volume)
+        WINMM_SetupMMDeviceVolume(mmdevice);
+    ret = mmdevice->endpoint != NULL;
+    LeaveCriticalSection(&mmdevice->lock);
+    return ret;
 }
 
 static LRESULT MXD_GetControlDetails(WINMM_ControlDetails *details)
@@ -2020,7 +2163,10 @@ static LRESULT MXD_GetControlDetails(WINMM_ControlDetails *details)
             return MMSYSERR_INVALPARAM;
         }
 
-        hr = ISimpleAudioVolume_GetMasterVolume(mmdevice->volume, &vol);
+        if(mmdevice->endpoint)
+            hr = IAudioEndpointVolume_GetMasterVolumeLevelScalar(mmdevice->endpoint, &vol);
+        else
+            hr = ISimpleAudioVolume_GetMasterVolume(mmdevice->volume, &vol);
         if(FAILED(hr)){
             WARN("GetMasterVolume failed: %08lx\n", hr);
             LeaveCriticalSection(&mmdevice->lock);
@@ -2029,6 +2175,12 @@ static LRESULT MXD_GetControlDetails(WINMM_ControlDetails *details)
 
         udet = (MIXERCONTROLDETAILS_UNSIGNED*)control->paDetails;
         udet->dwValue = vol * ((unsigned int)0xFFFF);
+        /* A uniform control, but XP's Volume Control asks for each channel. */
+        if(mmdevice->endpoint){
+            DWORD i;
+            for(i = 1; i < control->cChannels; i++)
+                udet[i].dwValue = udet->dwValue;
+        }
     }else if(control->dwControlID == 1){
         BOOL mute;
         MIXERCONTROLDETAILS_BOOLEAN *bdet;
@@ -2039,7 +2191,10 @@ static LRESULT MXD_GetControlDetails(WINMM_ControlDetails *details)
             return MMSYSERR_INVALPARAM;
         }
 
-        hr = ISimpleAudioVolume_GetMute(mmdevice->volume, &mute);
+        if(mmdevice->endpoint)
+            hr = IAudioEndpointVolume_GetMute(mmdevice->endpoint, &mute);
+        else
+            hr = ISimpleAudioVolume_GetMute(mmdevice->volume, &mute);
         if(FAILED(hr)){
             WARN("GetMute failed: %08lx\n", hr);
             LeaveCriticalSection(&mmdevice->lock);
@@ -2048,7 +2203,12 @@ static LRESULT MXD_GetControlDetails(WINMM_ControlDetails *details)
 
         bdet = (MIXERCONTROLDETAILS_BOOLEAN*)control->paDetails;
         bdet->fValue = mute;
-    }else if(control->dwControlID == 2 || control->dwControlID == 3){
+        if(mmdevice->endpoint){
+            DWORD i;
+            for(i = 1; i < control->cChannels; i++)
+                bdet[i].fValue = mute;
+        }
+    }else if((control->dwControlID == 2 || control->dwControlID == 3) && !mmdevice->endpoint){
         FIXME("What should the sw-side mixer controls map to?\n");
     }else{
         LeaveCriticalSection(&mmdevice->lock);
@@ -2102,8 +2262,18 @@ static LRESULT MXD_SetControlDetails(WINMM_ControlDetails *details)
         }
 
         vol = udet->dwValue / 65535.f;
+        /* The system's mixer keeps its balance: the loudest channel's level. */
+        if(mmdevice->endpoint){
+            DWORD i;
+            for(i = 1; i < control->cChannels; i++)
+                if(udet[i].dwValue <= 65535)
+                    vol = max(vol, udet[i].dwValue / 65535.f);
+        }
 
-        hr = ISimpleAudioVolume_SetMasterVolume(mmdevice->volume, vol, NULL);
+        if(mmdevice->endpoint)
+            hr = IAudioEndpointVolume_SetMasterVolumeLevelScalar(mmdevice->endpoint, vol, NULL);
+        else
+            hr = ISimpleAudioVolume_SetMasterVolume(mmdevice->volume, vol, NULL);
         if(FAILED(hr)){
             WARN("SetMasterVolume failed: %08lx\n", hr);
             LeaveCriticalSection(&mmdevice->lock);
@@ -2122,13 +2292,16 @@ static LRESULT MXD_SetControlDetails(WINMM_ControlDetails *details)
         bdet = (MIXERCONTROLDETAILS_BOOLEAN*)control->paDetails;
         mute = bdet->fValue;
 
-        hr = ISimpleAudioVolume_SetMute(mmdevice->volume, mute, NULL);
+        if(mmdevice->endpoint)
+            hr = IAudioEndpointVolume_SetMute(mmdevice->endpoint, mute, NULL);
+        else
+            hr = ISimpleAudioVolume_SetMute(mmdevice->volume, mute, NULL);
         if(FAILED(hr)){
             WARN("SetMute failed: %08lx\n", hr);
             LeaveCriticalSection(&mmdevice->lock);
             return MMSYSERR_ERROR;
         }
-    }else if(control->dwControlID == 2 || control->dwControlID == 3){
+    }else if((control->dwControlID == 2 || control->dwControlID == 3) && !mmdevice->endpoint){
         FIXME("What should the sw-side mixer controls map to?\n");
     }else{
         LeaveCriticalSection(&mmdevice->lock);
@@ -2242,6 +2415,8 @@ static LRESULT CALLBACK WINMM_DevicesMsgProc(HWND hwnd, UINT msg, WPARAM wparam,
         return MXD_GetControlDetails((WINMM_ControlDetails*)wparam);
     case MXDM_SETCONTROLDETAILS:
         return MXD_SetControlDetails((WINMM_ControlDetails*)wparam);
+    case WINMM_MXDM_SYSTEMVOLUME:
+        return MXD_SystemVolume((WINMM_MMDevice*)wparam);
     case DRV_QUERYDEVICEINTERFACESIZE:
     case DRV_QUERYDEVICEINTERFACE:
         return DRV_QueryDeviceInterface((WINMM_QueryInterfaceInfo*)wparam);
@@ -3676,6 +3851,27 @@ UINT WINAPI mixerOpen(LPHMIXER lphMix, UINT uDeviceID, DWORD_PTR dwCallback,
 
     ++mmdevice->mixer_count;
 
+    if((fdwOpen & CALLBACK_TYPEMASK) != CALLBACK_NULL && win4wine_shell() != WIN4WINE_SHELL_NONE){
+        EnterCriticalSection(&mixer_clients_lock);
+        if(mixer_client_count == mixer_client_size){
+            UINT size = max(8, mixer_client_size * 2);
+            struct mixer_client *clients = realloc(mixer_clients, size * sizeof(*clients));
+            if(clients){
+                mixer_clients = clients;
+                mixer_client_size = size;
+            }
+        }
+        if(mixer_client_count < mixer_client_size){
+            struct mixer_client *client = &mixer_clients[mixer_client_count++];
+            client->hmix = *lphMix;
+            client->mmdevice = mmdevice;
+            client->callback = dwCallback;
+            client->instance = dwInstance;
+            client->flags = HIWORD(fdwOpen & CALLBACK_TYPEMASK);
+        }
+        LeaveCriticalSection(&mixer_clients_lock);
+    }
+
     return MMSYSERR_NOERROR;
 }
 
@@ -3684,7 +3880,17 @@ UINT WINAPI mixerOpen(LPHMIXER lphMix, UINT uDeviceID, DWORD_PTR dwCallback,
  */
 UINT WINAPI mixerClose(HMIXER hMix)
 {
+    UINT i;
+
     TRACE("(%p)\n", hMix);
+
+    EnterCriticalSection(&mixer_clients_lock);
+    for(i = 0; i < mixer_client_count; i++)
+        if(mixer_clients[i].hmix == hMix){
+            mixer_clients[i] = mixer_clients[--mixer_client_count];
+            break;
+        }
+    LeaveCriticalSection(&mixer_clients_lock);
 
     return MMSYSERR_NOERROR;
 }
@@ -3937,7 +4143,8 @@ UINT WINAPI mixerGetLineControlsW(HMIXEROBJ hmix, LPMIXERLINECONTROLSW lpmlcW,
             return MMSYSERR_INVALPARAM;
         if(lpmlcW->cbmxctrl < sizeof(MIXERCONTROLW))
             return MMSYSERR_INVALPARAM;
-        if(lpmlcW->dwLineID != 0 && lpmlcW->dwLineID != 0xFFFF0000)
+        if((lpmlcW->dwLineID != 0 && lpmlcW->dwLineID != 0xFFFF0000) ||
+                (lpmlcW->dwLineID == 0 && WINMM_MixerSystemVolume(mmdevice)))
             return MIXERR_INVALLINE;
         WINMM_GetVolumeLineControl(mmdevice, lpmlcW->dwLineID,
                 &lpmlcW->pamxctrl[0], fdwControls);
@@ -3949,6 +4156,13 @@ UINT WINAPI mixerGetLineControlsW(HMIXEROBJ hmix, LPMIXERLINECONTROLSW lpmlcW,
             return MMSYSERR_INVALPARAM;
         if(lpmlcW->cbmxctrl < sizeof(MIXERCONTROLW))
             return MMSYSERR_INVALPARAM;
+        /* win4wine: the control says the line, which comes back in dwLineID
+         * (XP's Volume Control leaves it unset). */
+        if(win4wine_shell() != WIN4WINE_SHELL_NONE && lpmlcW->dwControlID <= 3){
+            lpmlcW->dwLineID = lpmlcW->dwControlID < 2 ? 0xFFFF0000 : 0;
+            if(lpmlcW->dwLineID == 0 && WINMM_MixerSystemVolume(mmdevice))
+                return MIXERR_INVALCONTROL;
+        }
         if(lpmlcW->dwLineID != 0 && lpmlcW->dwLineID != 0xFFFF0000)
             return MIXERR_INVALLINE;
         if(lpmlcW->dwControlID == 0)
@@ -3963,7 +4177,8 @@ UINT WINAPI mixerGetLineControlsW(HMIXEROBJ hmix, LPMIXERLINECONTROLSW lpmlcW,
             return MMSYSERR_INVALPARAM;
         if(lpmlcW->cbmxctrl < sizeof(MIXERCONTROLW))
             return MMSYSERR_INVALPARAM;
-        if(lpmlcW->dwLineID != 0 && lpmlcW->dwLineID != 0xFFFF0000)
+        if((lpmlcW->dwLineID != 0 && lpmlcW->dwLineID != 0xFFFF0000) ||
+                (lpmlcW->dwLineID == 0 && WINMM_MixerSystemVolume(mmdevice)))
             return MIXERR_INVALLINE;
         if(lpmlcW->dwControlType == MIXERCONTROL_CONTROLTYPE_VOLUME)
             return WINMM_GetVolumeLineControl(mmdevice, lpmlcW->dwLineID,
@@ -3984,7 +4199,7 @@ static UINT WINMM_GetSourceLineInfo(WINMM_MMDevice *mmdevice, UINT mmdev_index,
     if(mmdevice->in_caps.szPname[0] != '\0')
         is_out = FALSE;
 
-    if(info->dwSource != 0)
+    if(info->dwSource != 0 || WINMM_MixerSystemVolume(mmdevice))
         return MIXERR_INVALLINE;
 
     info->dwDestination = 0;
@@ -4029,7 +4244,7 @@ static UINT WINMM_GetDestinationLineInfo(WINMM_MMDevice *mmdevice,
     info->dwSource = 0xFFFFFFFF;
     info->dwLineID = 0xFFFF0000;
     info->fdwLine = MIXERLINE_LINEF_ACTIVE;
-    info->cConnections = 1;
+    info->cConnections = WINMM_MixerSystemVolume(mmdevice) ? 0 : 1;
     info->cControls = 2;
 
     LoadStringW(hWinMM32Instance, IDS_VOLUME, info->szShortName, MIXER_SHORT_NAME_CHARS);
@@ -4052,6 +4267,11 @@ static UINT WINMM_GetDestinationLineInfo(WINMM_MMDevice *mmdevice,
         memcpy(info->Target.szPname, mmdevice->in_caps.szPname,
                 sizeof(info->Target.szPname));
     }
+
+    /* win4wine: one level for all channels, the system's balance stays as it
+     * is (XP's Volume Control shows a balance for two). */
+    if(!info->cConnections)
+        info->cChannels = 1;
 
     return MMSYSERR_NOERROR;
 }

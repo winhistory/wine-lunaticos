@@ -319,6 +319,29 @@ struct aux_message_params
     UINT *err;
 };
 
+/* win4wine: the device's own volume (IAudioEndpointVolume), the system's
+ * mixer where the driver has one: PulseAudio's or PipeWire's sink or source.
+ * No pointers: the same layout for 32-bit and 64-bit callers. */
+#define ENDPOINT_VOLUME_LEVEL 0x1
+#define ENDPOINT_VOLUME_MUTE  0x2
+
+struct endpoint_volume_params
+{
+    WCHAR name[64];      /* the application, for a new connection to the server */
+    char device[512];    /* the driver's device name; "" for the default */
+    EDataFlow flow;
+    UINT set;            /* what to change, ENDPOINT_VOLUME_*; 0 to read */
+    float level;         /* 0 to 1, as the system's mixer shows it */
+    BOOL mute;
+    HRESULT result;      /* E_NOTIMPL: the driver has no system volume */
+};
+
+struct wait_endpoint_change_params
+{
+    UINT64 serial;       /* in: the change the caller has seen; out: the newer one */
+    HRESULT result;
+};
+
 enum unix_funcs
 {
     process_attach,
@@ -358,5 +381,7 @@ enum unix_funcs
     midi_in_message,
     midi_notify_wait,
     aux_message,
+    endpoint_volume,
+    wait_endpoint_change,
     funcs_count
 };
