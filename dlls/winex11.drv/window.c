@@ -431,6 +431,24 @@ static struct x11drv_win_data *alloc_win_data( Display *display, HWND hwnd )
 }
 
 
+/* Windows 7's Start button (WIN4WINE_SHELL is win7): a layered window owned by the
+ * taskbar. It grows to show its hover glow; unmanaged, it is resized together with
+ * its new image instead of after a window manager round trip, which showed black
+ * for a moment. */
+BOOL is_windows7_tray_layered( HWND hwnd )
+{
+    static const WCHAR trayW[] = {'S','h','e','l','l','_','T','r','a','y','W','n','d'};
+    WCHAR buffer[64];
+    UNICODE_STRING name = { 0, sizeof(buffer), buffer };
+    HWND owner;
+
+    if (win4wine_shell() != WIN4WINE_SHELL_WIN7) return FALSE;
+    if (!(NtUserGetWindowLongW( hwnd, GWL_EXSTYLE ) & WS_EX_LAYERED)) return FALSE;
+    if (!(owner = NtUserGetWindowRelative( hwnd, GW_OWNER ))) return FALSE;
+    name.Length = NtUserGetClassName( owner, FALSE, &name ) * sizeof(WCHAR);
+    return name.Length == sizeof(trayW) && !memcmp( buffer, trayW, sizeof(trayW) );
+}
+
 /***********************************************************************
  *		is_window_managed
  *
@@ -445,6 +463,7 @@ static BOOL is_window_managed( HWND hwnd, UINT swp_flags, BOOL fullscreen )
     /* child windows are not managed */
     style = NtUserGetWindowLongW( hwnd, GWL_STYLE );
     if ((style & (WS_CHILD|WS_POPUP)) == WS_CHILD) return FALSE;
+    if (is_windows7_tray_layered( hwnd )) return FALSE;
     /* activated windows are managed */
     if (!(swp_flags & (SWP_NOACTIVATE|SWP_HIDEWINDOW))) return TRUE;
     if (hwnd == get_active_window()) return TRUE;
@@ -1819,6 +1838,10 @@ static void window_set_config( struct x11drv_win_data *data, RECT rect, BOOL abo
     XReconfigureWMWindow( data->display, data->whole_window, data->vis.screen, mask, &changes );
 
     if (mask & (CWWidth | CWHeight)) window_clear_padding( data );
+    /* The new image of Windows 7's Start button goes through gdi_display: let the
+     * server apply the new geometry first, so that the image is not drawn in the old
+     * one and the new part does not stay black. */
+    if ((mask & (CWWidth | CWHeight)) && is_windows7_tray_layered( data->hwnd )) XSync( data->display, False );
 }
 
 /***********************************************************************

@@ -315,6 +315,8 @@ extern UINT get_window_dpi_awareness_context( HWND hwnd );
 extern MINMAXINFO get_min_max_info( HWND hwnd );
 extern HWND get_next_active_window( HWND hwnd, BOOL popups );
 extern HWND get_window_relative( HWND hwnd, UINT rel );
+extern BOOL have_shell_overlays(void);
+extern void blend_shell_overlays( struct window_surface *owner );
 extern DWORD get_window_thread( HWND hwnd, DWORD *process );
 extern HWND is_current_process_window( HWND hwnd );
 extern HWND is_current_thread_window( HWND hwnd );

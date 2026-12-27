@@ -2847,6 +2847,226 @@ BOOL WINAPI NtUserSetLayeredWindowAttributes( HWND hwnd, COLORREF key, BYTE alph
     return ret;
 }
 
+/* Windows 7's Start button and Start menu user picture (WIN4WINE_SHELL is win7) are
+ * layered windows with per-pixel alpha, owned by the taskbar or the Start menu and
+ * drawn over it. Without a compositing manager their surface shows the premultiplied
+ * colours over black, so the partly transparent edges are dark. Blend those pixels
+ * with what the owner shows under the window. A compositor (win4wine's Wayland
+ * session, WIN4WINE_COMPOSITED) blends the premultiplied image itself. */
+static HWND get_tray_owner( HWND hwnd )
+{
+    static const WCHAR trayW[] = {'S','h','e','l','l','_','T','r','a','y','W','n','d'};
+    static const WCHAR menuW[] = {'D','V','2','C','o','n','t','r','o','l','H','o','s','t'};
+    WCHAR nameW[MAX_ATOM_LEN + 1];
+    UNICODE_STRING name = RTL_CONSTANT_STRING(nameW);
+    HWND owner;
+
+    if (win4wine_shell() != WIN4WINE_SHELL_WIN7 || getenv( "WIN4WINE_COMPOSITED" )) return 0;
+    if (!(owner = get_window_relative( hwnd, GW_OWNER ))) return 0;
+    name.Length = NtUserGetClassName( owner, FALSE, &name ) * sizeof(WCHAR);
+    /* the taskbar (Start button) or the Start menu (user picture) */
+    if (name.Length == sizeof(trayW) && !memcmp( name.Buffer, trayW, sizeof(trayW) )) return owner;
+    if (name.Length == sizeof(menuW) && !memcmp( name.Buffer, menuW, sizeof(menuW) )) return owner;
+    return 0;
+}
+
+/* copy what the owner shows: its surface, where its children draw too; offset is the
+ * screen position of the copy */
+static DWORD *get_tray_background( HWND owner, POINT *offset, SIZE *size )
+{
+    char buffer[FIELD_OFFSET( BITMAPINFO, bmiColors[256] )];
+    BITMAPINFO *info = (BITMAPINFO *)buffer;
+    struct window_surface *surface = NULL;
+    struct window_rects rects;
+    DWORD *bits = NULL, *color;
+    int y, height;
+    WND *win;
+
+    if (!(win = get_win_ptr( owner )) || win == WND_DESKTOP || win == WND_OTHER_PROCESS) return NULL;
+    if ((surface = win->surface)) window_surface_add_ref( surface );
+    rects = win->rects;
+    release_win_ptr( win );
+    if (!surface) return NULL;
+    if (surface == &dummy_surface) goto done;
+
+    window_surface_lock( surface );
+    if ((color = window_surface_get_color( surface, info )) && info->bmiHeader.biBitCount == 32)
+    {
+        size->cx = info->bmiHeader.biWidth;
+        size->cy = height = abs( info->bmiHeader.biHeight );
+        offset->x = rects.visible.left + surface->rect.left;
+        offset->y = rects.visible.top + surface->rect.top;
+        if ((bits = malloc( size->cx * size->cy * sizeof(*bits) )))
+            for (y = 0; y < height; y++)
+                memcpy( bits + y * size->cx,
+                        color + (info->bmiHeader.biHeight < 0 ? y : height - 1 - y) * size->cx,
+                        size->cx * sizeof(*bits) );
+    }
+    window_surface_unlock( surface );
+done:
+    window_surface_release( surface );
+    return bits;
+}
+
+/* blend the partly transparent pixels of a premultiplied surface with the background;
+ * window is the window's screen position */
+static void blend_tray_background( struct window_surface *surface, const RECT *rect, const RECT *window,
+                                   POINT offset, SIZE size, const DWORD *background )
+{
+    char buffer[FIELD_OFFSET( BITMAPINFO, bmiColors[256] )];
+    BITMAPINFO *info = (BITMAPINFO *)buffer;
+    DWORD *color, *row, alpha, pixel, under;
+    int x, y, bx, by, stride;
+
+    if (!(color = window_surface_get_color( surface, info ))) return;
+    if (info->bmiHeader.biBitCount != 32) return;
+    stride = info->bmiHeader.biWidth;
+    for (y = rect->top; y < rect->bottom; y++)
+    {
+        by = window->top + y - offset.y;
+        row = color + (info->bmiHeader.biHeight < 0 ? y : info->bmiHeader.biHeight - 1 - y) * stride;
+        for (x = rect->left; x < rect->right; x++)
+        {
+            bx = window->left + x - offset.x;
+            pixel = row[x];
+            alpha = pixel >> 24;
+            if (!alpha || alpha == 0xff) continue;
+            if (!background || by < 0 || by >= size.cy || bx < 0 || bx >= size.cx || !background[by * size.cx + bx])
+            {
+                /* Outside the owner, or where it has not drawn yet, what is underneath
+                 * is unknown: leave out the mostly transparent pixels and show the
+                 * others unpremultiplied. */
+                if (alpha < 0x80) row[x] = 0;
+                else row[x] = (pixel & 0xff000000) |
+                              min( 255, ((pixel >> 16) & 0xff) * 255 / alpha ) << 16 |
+                              min( 255, ((pixel >> 8) & 0xff) * 255 / alpha ) << 8 |
+                              min( 255, (pixel & 0xff) * 255 / alpha );
+                continue;
+            }
+            under = background[by * size.cx + bx];
+            row[x] = (pixel & 0xff000000) |
+                     (((pixel >> 16) & 0xff) + ((under >> 16) & 0xff) * (255 - alpha) / 255) << 16 |
+                     (((pixel >> 8) & 0xff) + ((under >> 8) & 0xff) * (255 - alpha) / 255) << 8 |
+                     ((pixel & 0xff) + (under & 0xff) * (255 - alpha) / 255);
+        }
+    }
+}
+
+/* The premultiplied images of those windows, to blend them again when their owner
+ * shows new pixels: the Start menu's user picture is made before the menu draws. */
+struct shell_overlay
+{
+    struct list entry;
+    HWND owner;
+    struct window_surface *surface;  /* the overlay's surface, referenced */
+    RECT rect;     /* in the window */
+    RECT window;   /* the window on the screen */
+    DWORD *bits;   /* rect's pixels, top-down */
+};
+static struct list shell_overlays = LIST_INIT( shell_overlays );
+static pthread_mutex_t shell_overlays_lock = PTHREAD_MUTEX_INITIALIZER;
+
+/* copy rect of a 32 bpp surface, top-down; the surface is locked */
+static DWORD *copy_surface_rect( struct window_surface *surface, const RECT *rect )
+{
+    char buffer[FIELD_OFFSET( BITMAPINFO, bmiColors[256] )];
+    BITMAPINFO *info = (BITMAPINFO *)buffer;
+    int y, width = rect->right - rect->left;
+    DWORD *color, *bits;
+
+    if (!(color = window_surface_get_color( surface, info )) || info->bmiHeader.biBitCount != 32) return NULL;
+    if (!(bits = malloc( width * (rect->bottom - rect->top) * sizeof(*bits) ))) return NULL;
+    for (y = rect->top; y < rect->bottom; y++)
+        memcpy( bits + (y - rect->top) * width,
+                color + (info->bmiHeader.biHeight < 0 ? y : info->bmiHeader.biHeight - 1 - y) * info->bmiHeader.biWidth
+                      + rect->left, width * sizeof(*bits) );
+    return bits;
+}
+
+static void restore_surface_rect( struct window_surface *surface, const RECT *rect, const DWORD *bits )
+{
+    char buffer[FIELD_OFFSET( BITMAPINFO, bmiColors[256] )];
+    BITMAPINFO *info = (BITMAPINFO *)buffer;
+    int y, width = rect->right - rect->left;
+    DWORD *color;
+
+    if (!(color = window_surface_get_color( surface, info )) || info->bmiHeader.biBitCount != 32) return;
+    for (y = rect->top; y < rect->bottom; y++)
+        memcpy( color + (info->bmiHeader.biHeight < 0 ? y : info->bmiHeader.biHeight - 1 - y) * info->bmiHeader.biWidth
+                      + rect->left, bits + (y - rect->top) * width, width * sizeof(*bits) );
+}
+
+static void save_shell_overlay( HWND owner, struct window_surface *surface, const RECT *rect, const RECT *window,
+                                DWORD *bits )
+{
+    struct shell_overlay *overlay;
+
+    pthread_mutex_lock( &shell_overlays_lock );
+    LIST_FOR_EACH_ENTRY( overlay, &shell_overlays, struct shell_overlay, entry )
+        if (overlay->surface->hwnd == surface->hwnd) break;
+    if (&overlay->entry == &shell_overlays)
+    {
+        if (!(overlay = calloc( 1, sizeof(*overlay) )))
+        {
+            pthread_mutex_unlock( &shell_overlays_lock );
+            free( bits );
+            return;
+        }
+        list_add_tail( &shell_overlays, &overlay->entry );
+    }
+    else window_surface_release( overlay->surface );
+    free( overlay->bits );
+    window_surface_add_ref( surface );
+    overlay->owner = owner;
+    overlay->surface = surface;
+    overlay->rect = *rect;
+    overlay->window = *window;
+    overlay->bits = bits;
+    pthread_mutex_unlock( &shell_overlays_lock );
+}
+
+/* OWNER flushed new pixels: blend its overlays again with them */
+void blend_shell_overlays( struct window_surface *owner )
+{
+    struct window_surface *flush[8];
+    struct shell_overlay *overlay;
+    DWORD *background = NULL;
+    POINT offset = {0};
+    SIZE size = {0};
+    unsigned int i, count = 0;
+
+    if (owner == &dummy_surface) return;
+    pthread_mutex_lock( &shell_overlays_lock );
+    LIST_FOR_EACH_ENTRY( overlay, &shell_overlays, struct shell_overlay, entry )
+    {
+        if (overlay->owner != owner->hwnd || overlay->surface == owner || count == ARRAY_SIZE(flush)) continue;
+        if (!background && !(background = get_tray_background( owner->hwnd, &offset, &size ))) break;
+        window_surface_lock( overlay->surface );
+        restore_surface_rect( overlay->surface, &overlay->rect, overlay->bits );
+        blend_tray_background( overlay->surface, &overlay->rect, &overlay->window, offset, size, background );
+        add_bounds_rect( &overlay->surface->bounds, &overlay->rect );
+        window_surface_unlock( overlay->surface );
+        window_surface_add_ref( overlay->surface );
+        flush[count++] = overlay->surface;
+    }
+    pthread_mutex_unlock( &shell_overlays_lock );
+    free( background );
+    for (i = 0; i < count; i++)
+    {
+        window_surface_flush( flush[i] );
+        window_surface_release( flush[i] );
+    }
+}
+
+BOOL have_shell_overlays(void)
+{
+    BOOL ret;
+    pthread_mutex_lock( &shell_overlays_lock );
+    ret = !list_empty( &shell_overlays );
+    pthread_mutex_unlock( &shell_overlays_lock );
+    return ret;
+}
+
 /*****************************************************************************
  *           UpdateLayeredWindow (win32u.@)
  */
@@ -2860,6 +3080,8 @@ BOOL WINAPI NtUserUpdateLayeredWindow( HWND hwnd, HDC hdc_dst, const POINT *pts_
     struct window_surface *surface;
     RECT surface_rect;
     SIZE offset;
+    BOOL deferred = FALSE;
+    HWND tray = 0;
     BOOL ret = FALSE;
 
     TRACE( "hwnd %p hdc_dst %p pts_dst %s size %s hdc_src %p pts_src %s key %#x blend %p flags %#x dirty %s\n", hwnd,
@@ -2911,7 +3133,12 @@ BOOL WINAPI NtUserUpdateLayeredWindow( HWND hwnd, HDC hdc_dst, const POINT *pts_
     TRACE( "window %p new_rects %s\n", hwnd, debugstr_window_rects( &new_rects ) );
 
     surface = get_window_surface( hwnd, swp_flags, TRUE, &new_rects, &surface_rect );
-    apply_window_pos( hwnd, 0, swp_flags, surface, &new_rects, NULL );
+    /* Windows 7's Start button: draw the new image before the window moves or grows,
+     * so that it does not show the old image and black for a moment. */
+    if ((tray = get_tray_owner( hwnd )) && hdc_src && surface && surface != &dummy_surface)
+        deferred = TRUE;
+    else
+        apply_window_pos( hwnd, 0, swp_flags, surface, &new_rects, NULL );
     if (!surface) return FALSE;
 
     if (!hdc_src || surface == &dummy_surface || NtUserWindowFromDC( hdc_src ) == hwnd)
@@ -2923,16 +3150,26 @@ BOOL WINAPI NtUserUpdateLayeredWindow( HWND hwnd, HDC hdc_dst, const POINT *pts_
     {
         BLENDFUNCTION src_blend = { AC_SRC_OVER, 0, 255, 0 };
         RECT rect = new_rects.window, src_rect;
+        DWORD *background, *overlay_bits = NULL;
+        POINT background_offset;
+        SIZE background_size;
         HDC hdc = NULL;
 
         OffsetRect( &rect, -rect.left, -rect.top );
         intersect_rect( &rect, &rect, &surface_rect );
+        if (dirty) intersect_rect( &rect, &rect, dirty );
+        background = tray ? get_tray_background( tray, &background_offset, &background_size ) : NULL;
+        if (!background) background_offset.x = background_offset.y = background_size.cx = background_size.cy = 0;
 
-        if (!(hdc = NtGdiCreateCompatibleDC( 0 ))) goto done;
+        if (!(hdc = NtGdiCreateCompatibleDC( 0 )))
+        {
+            free( background );
+            if (deferred) apply_window_pos( hwnd, 0, swp_flags, surface, &new_rects, NULL );
+            goto done;
+        }
         window_surface_lock( surface );
         NtGdiSelectBitmap( hdc, surface->color_bitmap );
 
-        if (dirty) intersect_rect( &rect, &rect, dirty );
         NtGdiPatBlt( hdc, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, BLACKNESS );
 
         src_rect = rect;
@@ -2942,10 +3179,30 @@ BOOL WINAPI NtUserUpdateLayeredWindow( HWND hwnd, HDC hdc_dst, const POINT *pts_
         ret = NtGdiAlphaBlend( hdc, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
                                hdc_src, src_rect.left, src_rect.top, src_rect.right - src_rect.left, src_rect.bottom - src_rect.top,
                                *(DWORD *)&src_blend, 0 );
-        if (ret) add_bounds_rect( &surface->bounds, &rect );
+        /* deferred: apply_window_pos flushes the surface before the window has its new
+         * geometry; mark the image to be flushed only after that */
+        if (ret && !deferred) add_bounds_rect( &surface->bounds, &rect );
 
         NtGdiDeleteObjectApp( hdc );
+        if (ret && tray)
+        {
+            overlay_bits = copy_surface_rect( surface, &rect );
+            blend_tray_background( surface, &rect, &new_rects.window, background_offset, background_size,
+                                   background );
+        }
         window_surface_unlock( surface );
+        if (overlay_bits) save_shell_overlay( tray, surface, &rect, &new_rects.window, overlay_bits );
+        free( background );
+        if (deferred)
+        {
+            apply_window_pos( hwnd, 0, swp_flags, surface, &new_rects, NULL );
+            if (ret)
+            {
+                window_surface_lock( surface );
+                add_bounds_rect( &surface->bounds, &rect );
+                window_surface_unlock( surface );
+            }
+        }
 
         if (!(flags & ULW_COLORKEY)) key = CLR_INVALID;
         window_surface_set_layered( surface, key, -1, 0xff000000 );

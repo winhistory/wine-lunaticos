@@ -622,6 +622,7 @@ void window_surface_flush( struct window_surface *surface )
     BITMAPINFO *color_info = (BITMAPINFO *)color_buf;
     BITMAPINFO *shape_info = (BITMAPINFO *)shape_buf;
     RECT dirty = surface->rect, bounds;
+    BOOL flushed = FALSE;
     void *color_bits;
 
     window_surface_lock( surface );
@@ -645,9 +646,12 @@ void window_surface_flush( struct window_surface *surface )
         if (surface->funcs->flush( surface, &surface->rect, &dirty, color_info, color_bits,
                                    shape_changed, shape_info, shape_bits ))
             reset_bounds( &surface->bounds );
+        flushed = TRUE;
     }
 
     window_surface_unlock( surface );
+    /* Windows 7's shell: layered windows over this one blend with its new pixels */
+    if (flushed && have_shell_overlays()) blend_shell_overlays( surface );
 }
 
 void window_surface_set_layered( struct window_surface *surface, COLORREF color_key, UINT alpha_bits, UINT alpha_mask )

@@ -240,9 +240,18 @@ static inline BOOL button_centers_text( LONG window_style )
     return type <= BS_DEFPUSHBUTTON || type == BS_SPLITBUTTON || type == BS_DEFSPLITBUTTON;
 }
 
+/* Windows 7's Start button is a layered window that explorer draws with
+ * UpdateLayeredWindow; drawing on its DC would overwrite that image (on Windows
+ * it has no effect). */
+static BOOL layered_start_button( const BUTTON_INFO *info )
+{
+    return info->start_button && (GetWindowLongW( info->hwnd, GWL_EXSTYLE ) & WS_EX_LAYERED);
+}
+
 /* paint a button of any type */
 static inline void paint_button( BUTTON_INFO *infoPtr, LONG style, UINT action )
 {
+    if (layered_start_button( infoPtr )) return;
     if (btnPaintFunc[style] && IsWindowVisible(infoPtr->hwnd))
     {
         HDC hdc = GetDC( infoPtr->hwnd );
@@ -541,6 +550,7 @@ static LRESULT CALLBACK BUTTON_WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, L
         return COMCTL32_ThemeChanged( hWnd, WC_BUTTONW, TRUE, TRUE );
 
     case WM_ERASEBKGND:
+        if (layered_start_button( infoPtr )) return 1;
         if (btn_type == BS_OWNERDRAW)
         {
             HDC hdc = (HDC)wParam;
@@ -563,6 +573,15 @@ static LRESULT CALLBACK BUTTON_WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, L
         PAINTSTRUCT ps;
         HDC hdc;
 
+        if (layered_start_button( infoPtr ))
+        {
+            if (!wParam)
+            {
+                BeginPaint( hWnd, &ps );
+                EndPaint( hWnd, &ps );
+            }
+            break;
+        }
         theme = GetWindowTheme( hWnd );
         hdc = wParam ? (HDC)wParam : BeginPaint( hWnd, &ps );
 
@@ -715,7 +734,7 @@ static LRESULT CALLBACK BUTTON_WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, L
     case WM_SETTEXT:
     {
         /* Clear an old text here as Windows does */
-        if (IsWindowVisible(hWnd))
+        if (IsWindowVisible(hWnd) && !layered_start_button( infoPtr ))
         {
             HDC hdc = GetDC(hWnd);
             HBRUSH hbrush;
