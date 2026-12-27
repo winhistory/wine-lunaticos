@@ -620,6 +620,28 @@ NTSTATUS WINAPI wow64_NtQueryFullAttributesFile( UINT *args )
 
 
 /**********************************************************************
+ *           wow64_NtQueryInformationByName
+ */
+NTSTATUS WINAPI wow64_NtQueryInformationByName( UINT *args )
+{
+    OBJECT_ATTRIBUTES32 *attr32 = get_ptr( &args );
+    IO_STATUS_BLOCK32 *io32 = get_ptr( &args );
+    void *info = get_ptr( &args );
+    ULONG len = get_ulong( &args );
+    FILE_INFORMATION_CLASS class = get_ulong( &args );
+
+    struct object_attr64 attr;
+    IO_STATUS_BLOCK io;
+    NTSTATUS status;
+
+    status = NtQueryInformationByName( objattr_32to64_redirect( &attr, attr32 ),
+                                       iosb_32to64( &io, io32 ), info, len, class );
+    put_iosb( io32, &io );
+    return status;
+}
+
+
+/**********************************************************************
  *           wow64_NtQueryInformationFile
  */
 NTSTATUS WINAPI wow64_NtQueryInformationFile( UINT *args )
