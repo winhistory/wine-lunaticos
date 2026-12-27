@@ -419,7 +419,7 @@ static void udisks2_add_device( const char *udi, DBusMessageIter *dict, DBusMess
     enum device_type drive_type = DEVICE_UNKNOWN;
     struct hotplug_info hotplug = { NULL, NULL, "", NULL, NULL, NULL, NULL };
     dbus_uint64_t size = 0;
-    BOOL stick, has_filesystem = FALSE;
+    BOOL stick, floppy, has_filesystem = FALSE;
 
     while ((iface = udisks_next_dict_entry( block, &iter )))
     {
@@ -497,6 +497,9 @@ static void udisks2_add_device( const char *udi, DBusMessageIter *dict, DBusMess
     /* A removable drive that is neither optical nor a floppy drive: a USB stick
      * or the card in a reader, whatever file system it holds. */
     stick = removable && drive_type == DEVICE_UNKNOWN;
+    /* A floppy drive is a drive without a disk too: UDisks2 does not say whether
+     * there is one, only which file system it holds. */
+    floppy = removable && drive_type == DEVICE_FLOPPY;
 
     if (type)
     {
@@ -525,13 +528,13 @@ static void udisks2_add_device( const char *udi, DBusMessageIter *dict, DBusMess
             return;
         }
         if (drive_type == DEVICE_UNKNOWN) drive_type = DEVICE_HARDDISK;
-        hotplug.drive = drive;
-        hotplug.fs_type = type;
     }
+    hotplug.drive = drive;
+    hotplug.fs_type = type;
     if (device)
     {
         if (removable) queue_device_op( ADD_DOS_DEVICE, udi, device, mount_point, drive_type, guid_ptr, id, label,
-                                        NULL, stick ? &hotplug : NULL );
+                                        NULL, stick || floppy ? &hotplug : NULL );
         else if (guid_ptr) queue_device_op( ADD_VOLUME, udi, device, mount_point, DEVICE_HARDDISK_VOL, guid_ptr, id,
                                             label, NULL, NULL );
     }
