@@ -52,6 +52,7 @@ BOOL WINAPI Win4WineMenuTheme(UINT op, HWND hwnd, HDC hdc, INT part, INT state, 
     HTHEME theme;
     int i;
 
+    if (op == MENU_THEME_XP_STYLE) return IsThemeActive() && !MSSTYLES_ActiveThemeFormat4();
     if (!MSSTYLES_ActiveThemeFormat4()) return FALSE;
     if (!(theme = OpenThemeData(NULL, L"Menu"))) return FALSE;
     if (!IsThemePartDefined(theme, MENU_POPUPITEM, 0))

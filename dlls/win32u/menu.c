@@ -2054,6 +2054,13 @@ static BOOL xp_popup_menus(void)
 static struct menu_theme_metrics menu_theme;
 static BOOL menu_theme_active;
 
+/* XP fills the menu bar with COLOR_MENUBAR while a visual style is active,
+ * flat menus or not (the items' own rectangles stay COLOR_MENU without them);
+ * the classic look keeps COLOR_MENU (the reference XP machine with
+ * COLOR_MENUBAR set apart). Display Properties leave flat menus off when
+ * they apply "My Current Theme" after the classic look, there as here. */
+static BOOL xp_style_bar;
+
 /* refreshed where a menu is laid out or drawn as a whole */
 static void update_menu_theme(void)
 {
@@ -2062,6 +2069,11 @@ static void update_menu_theme(void)
     ULONG ret_len;
 
     if (!win4wine_external_shell()) return;
+    if (win4wine_shell() == WIN4WINE_SHELL_XP)
+    {
+        struct menu_theme_params xp = { MENU_THEME_XP_STYLE };
+        xp_style_bar = !KeUserModeCallback( NtUserMenuTheme, &xp, sizeof(xp), &ret_ptr, &ret_len );
+    }
     if (!KeUserModeCallback( NtUserMenuTheme, &params, sizeof(params), &ret_ptr, &ret_len ) &&
         ret_len == sizeof(menu_theme))
     {
@@ -2074,6 +2086,15 @@ static void update_menu_theme(void)
 static BOOL themed_menus(void)
 {
     return menu_theme_active;
+}
+
+/* XP's menu bar (the XP shell: no WIN4WINE_SHELL): the items fill the bar
+ * from its top, and its last row is the menu colour (white in Luna); text
+ * one pixel higher than with the border at the top. Measured with xpcmp.exe
+ * on the reference XP machine. */
+static BOOL xp_menu_bar(void)
+{
+    return win4wine_shell() == WIN4WINE_SHELL_XP && !themed_menus();
 }
 
 static void draw_menu_part( HWND hwnd, HDC hdc, int part, int state, const RECT *rect )
@@ -2399,7 +2420,7 @@ static void calc_menu_bar_size( HDC hdc, POINT pos, UINT width, struct menu *men
        This corresponds to the difference between SM_CYMENU and SM_CYMENUSIZE.
        Themed menu bars have it at the bottom instead (see themed_menus). */
     update_menu_theme();
-    SetRect( &menu->items_rect, 0, 0, width, themed_menus() ? 0 : 1 );
+    SetRect( &menu->items_rect, 0, 0, width, themed_menus() || xp_menu_bar() ? 0 : 1 );
     start = 0;
     help_pos = ~0u;
     menu->textOffset = 0;
@@ -2434,7 +2455,7 @@ static void calc_menu_bar_size( HDC hdc, POINT pos, UINT width, struct menu *men
     OffsetRect( &menu->items_rect, pos.x, pos.y );
     menu->Width = menu->items_rect.right - menu->items_rect.left;
     menu->Height = menu->items_rect.bottom - menu->items_rect.top;
-    if (themed_menus()) menu->Height++;
+    if (themed_menus() || xp_menu_bar()) menu->Height++;
 
     /* Flush right all items between the MF_RIGHTJUSTIFY and */
     /* the last item (if several lines, only move the last line) */
@@ -2789,6 +2810,7 @@ static void draw_menu_item( HWND hwnd, struct menu *menu, HWND owner, HDC hdc,
     UINT arrow_width = 0, arrow_height = 0;
     HRGN old_clip = NULL, clip;
     BOOL flat_menu = FALSE;
+    struct menu_item disabled;
     RECT rect, bmprc;
     int bkgnd;
 
@@ -2807,6 +2829,15 @@ static void draw_menu_item( HWND hwnd, struct menu *menu, HWND owner, HDC hdc,
         if (!is_iconic( hwnd ))
             draw_nc_sys_button( hwnd, hdc, item->fState & (MF_HILITE | MF_MOUSESELECT) );
         return;
+    }
+
+    /* XP grays a disabled window's menu bar, such as the owner of a message
+     * box (xpcmp.exe on the reference XP machine) */
+    if (menu_bar && xp_menu_bar() && !(item->fState & MF_GRAYED) && !is_window_enabled( hwnd ))
+    {
+        disabled = *item;
+        disabled.fState |= MF_GRAYED;
+        item = &disabled;
     }
 
     TRACE( "rect=%s\n", wine_dbgstr_rect( &item->rect ));
@@ -2917,15 +2948,28 @@ static void draw_menu_item( HWND hwnd, struct menu *menu, HWND owner, HDC hdc,
         else
         {
             if (menu_bar)
+            {
+                if (xp_style_bar)
+                    fill_rect( hdc, &rect, get_sys_color_brush( COLOR_MENU ));
                 draw_rect_edge( hdc, &rect, BDR_SUNKENOUTER, BF_RECT, 1 );
+            }
             else
                 fill_rect( hdc, &rect, get_sys_color_brush( COLOR_HIGHLIGHT ));
         }
+    }
+    else if (menu_bar && !flat_menu && xp_style_bar)
+    {
+        /* the bar's colour around the item, the menu's behind its text (see
+         * xp_style_bar) */
+        fill_rect( hdc, &rect, get_sys_color_brush( COLOR_MENUBAR ));
+        NtGdiGetAndSetDCDword( hdc, NtGdiSetBkMode, OPAQUE, NULL );
+        goto bk_mode_set;
     }
     else
         fill_rect( hdc, &rect, get_sys_color_brush(bkgnd) );
 
     NtGdiGetAndSetDCDword( hdc, NtGdiSetBkMode, TRANSPARENT, NULL );
+bk_mode_set:
 
     /* vertical separator */
     if (!menu_bar && (item->fType & MF_MENUBARBREAK))
@@ -3144,10 +3188,9 @@ done:
     if (old_clip) NtGdiDeleteObjectApp( old_clip );
 }
 
-/***********************************************************************
- *           NtUserDrawMenuBarTemp   (win32u.@)
- */
-DWORD WINAPI NtUserDrawMenuBarTemp( HWND hwnd, HDC hdc, RECT *rect, HMENU handle, HFONT font )
+/* The menu bar of a window's non-client area (app FALSE), or one drawn by a
+ * program with DrawMenuBarTemp (app TRUE), which keeps COLOR_MENU. */
+DWORD draw_menu_bar_temp( HWND hwnd, HDC hdc, RECT *rect, HMENU handle, HFONT font, BOOL app )
 {
     BOOL flat_menu = FALSE;
     HFONT prev_font = 0;
@@ -3175,11 +3218,16 @@ DWORD WINAPI NtUserDrawMenuBarTemp( HWND hwnd, HDC hdc, RECT *rect, HMENU handle
 
     rect->bottom = rect->top + menu->Height;
 
-    fill_rect( hdc, rect, get_sys_color_brush( flat_menu ? COLOR_MENUBAR : COLOR_MENU ));
+    fill_rect( hdc, rect, get_sys_color_brush( flat_menu || (xp_style_bar && !app) ? COLOR_MENUBAR : COLOR_MENU ));
     if (themed_menus())
         draw_menu_part( hwnd, hdc, MENU_BARBACKGROUND,
                         (win_get_flags( hwnd ) & WIN_NCACTIVATED) ? MB_ACTIVE : MB_INACTIVE, &menu->items_rect );
 
+    if (xp_menu_bar())
+    {
+        RECT line = { rect->left, rect->bottom - 1, rect->right, rect->bottom };
+        fill_rect( hdc, &line, get_sys_color_brush( COLOR_MENU ));
+    }
     NtGdiSelectPen( hdc, get_sys_color_pen( COLOR_3DFACE ));
     NtGdiMoveTo( hdc, rect->left, rect->bottom, NULL );
     NtGdiLineTo( hdc, rect->right, rect->bottom );
@@ -3198,6 +3246,14 @@ DWORD WINAPI NtUserDrawMenuBarTemp( HWND hwnd, HDC hdc, RECT *rect, HMENU handle
 
     if (prev_font) NtGdiSelectFont( hdc, prev_font );
     return retvalue;
+}
+
+/***********************************************************************
+ *           NtUserDrawMenuBarTemp   (win32u.@)
+ */
+DWORD WINAPI NtUserDrawMenuBarTemp( HWND hwnd, HDC hdc, RECT *rect, HMENU handle, HFONT font )
+{
+    return draw_menu_bar_temp( hwnd, hdc, rect, handle, font, TRUE );
 }
 
 static UINT get_scroll_arrow_height( const struct menu *menu )

@@ -1925,7 +1925,7 @@ static void nc_paint( HWND hwnd, HRGN clip, HDC target )
 
         menu = get_menu( hwnd );
         if (!is_menu( menu )) rect.top += get_system_metrics( SM_CYMENU );
-        else rect.top += NtUserDrawMenuBarTemp( hwnd, hdc, &r, menu, NULL );
+        else rect.top += draw_menu_bar_temp( hwnd, hdc, &r, menu, NULL, FALSE );
     }
 
     TRACE( "rect after menu %s\n", wine_dbgstr_rect( &rect ));

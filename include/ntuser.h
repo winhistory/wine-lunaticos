@@ -596,6 +596,7 @@ enum menu_theme_op
 {
     MENU_THEME_METRICS,
     MENU_THEME_DRAW,
+    MENU_THEME_XP_STYLE,   /* whether an XP visual style is active */
 };
 
 struct menu_theme_params
