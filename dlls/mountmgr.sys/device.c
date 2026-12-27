@@ -744,7 +744,7 @@ static void set_hotplug_info( struct disk_device *device, const struct hotplug_i
     if (!info) return;
     device->hotplug.drive = info->drive ? strdup( info->drive ) : NULL;
     device->hotplug.backing = info->backing ? strdup( info->backing ) : NULL;
-    device->hotplug.bus = strdup( info->bus );
+    device->hotplug.bus = info->bus ? strdup( info->bus ) : NULL;
     device->hotplug.vendor = info->vendor ? strdup( info->vendor ) : NULL;
     device->hotplug.product = info->product ? strdup( info->product ) : NULL;
     device->hotplug.fs_type = info->fs_type ? strdup( info->fs_type ) : NULL;
@@ -1451,9 +1451,9 @@ found:
             event = DBT_DEVICEREMOVECOMPLETE;
             flags = DBTF_MEDIA;
         }
-        else if (!mount_point && type == DEVICE_FLOPPY && !drive->announced)
+        else if (!mount_point && type == DEVICE_FLOPPY && hotplug && hotplug->bus && !drive->announced)
         {
-            /* a floppy drive is there before a disk is */
+            /* a floppy drive is there before a disk is; an image's comes with it */
             event = DBT_DEVICEARRIVAL;
             drive->announced = TRUE;
         }
@@ -1704,11 +1704,12 @@ static DWORD add_property_string( void *base, char **end, const char *string )
     return offset;
 }
 
-/* A disc image: a loop device that UDisks2 follows as a CD or DVD drive (0164). */
+/* A disc image: a loop device that UDisks2 follows as a CD or DVD drive (0164)
+ * or as a floppy drive. */
 static BOOL is_disc_image( const struct disk_device *dev )
 {
-    return (dev->type == DEVICE_CDROM || dev->type == DEVICE_DVD) && dev->unix_device &&
-           !strncmp( dev->unix_device, "/dev/loop", 9 );
+    return (dev->type == DEVICE_CDROM || dev->type == DEVICE_DVD || dev->type == DEVICE_FLOPPY) &&
+           dev->unix_device && !strncmp( dev->unix_device, "/dev/loop", 9 );
 }
 
 static NTSTATUS query_property( struct disk_device *device, IRP *irp )
@@ -1763,7 +1764,7 @@ static NTSTATUS query_property( struct disk_device *device, IRP *irp )
             descriptor->Size = len;
             descriptor->DeviceType = FILE_DEVICE_DISK;
             descriptor->DeviceTypeModifier = 0;
-            descriptor->RemovableMedia = device->hotplug.bus != NULL;
+            descriptor->RemovableMedia = device->hotplug.bus || device->type == DEVICE_FLOPPY;
             descriptor->CommandQueueing = FALSE;
             descriptor->ProductRevisionOffset = 0;
             /* A disc image's drive is a file's, as a mounted image is on Windows. */
@@ -2030,7 +2031,7 @@ done:
     return status;
 }
 
-/* Eject a disc image: a loop device that UDisks2 follows as a CD or DVD drive.
+/* Eject a disc image: a loop device that UDisks2 follows as a CD, DVD or floppy drive.
  * Unmount it and delete the loop device, with UDisks2, which lets the user of
  * the session do both without a password; the drive goes with the device.
  * Anything else is left as it is. */
@@ -2044,8 +2045,7 @@ static NTSTATUS eject_disc_image( struct disk_device *dev )
     NTSTATUS status = STATUS_NOT_SUPPORTED;
 
     EnterCriticalSection( &device_section );
-    if ((dev->type == DEVICE_CDROM || dev->type == DEVICE_DVD) && dev->unix_device &&
-        !strncmp( dev->unix_device, "/dev/loop", 9 ))
+    if (is_disc_image( dev ))
     {
         device = strdup( dev->unix_device );
         mounted = dev->volume && dev->volume->unix_mount;

@@ -403,6 +403,14 @@ static BOOL udisks2_get_backing_info( const char *backing_name, DBusMessageIter 
     return FALSE;
 }
 
+/* A floppy disk's image: a loop device, which belongs to no drive, with a FAT
+ * file system on no more than the largest floppy disk (2.88 MB). */
+static BOOL udisks2_is_floppy_image( const char *device, const char *drive, const char *type, dbus_uint64_t size )
+{
+    return device && !strncmp( device, "/dev/loop", 9 ) && (!drive || !strcmp( drive, "/" )) &&
+           type && !strcmp( type, "vfat" ) && size && size <= 2880 * 1024;
+}
+
 static void udisks2_add_device( const char *udi, DBusMessageIter *dict, DBusMessageIter *block )
 {
     DBusMessageIter iter, variant, paths, string;
@@ -419,7 +427,7 @@ static void udisks2_add_device( const char *udi, DBusMessageIter *dict, DBusMess
     enum device_type drive_type = DEVICE_UNKNOWN;
     struct hotplug_info hotplug = { NULL, NULL, "", NULL, NULL, NULL, NULL };
     dbus_uint64_t size = 0;
-    BOOL stick, floppy, has_filesystem = FALSE;
+    BOOL stick, floppy, image, has_filesystem = FALSE;
 
     while ((iface = udisks_next_dict_entry( block, &iter )))
     {
@@ -531,10 +539,16 @@ static void udisks2_add_device( const char *udi, DBusMessageIter *dict, DBusMess
     }
     hotplug.drive = drive;
     hotplug.fs_type = type;
+    if ((image = !hint_ignore && udisks2_is_floppy_image( device, drive, type, size )))
+    {
+        removable = TRUE;
+        drive_type = DEVICE_FLOPPY;
+        hotplug.drive = hotplug.bus = NULL;  /* it is on none */
+    }
     if (device)
     {
         if (removable) queue_device_op( ADD_DOS_DEVICE, udi, device, mount_point, drive_type, guid_ptr, id, label,
-                                        NULL, stick || floppy ? &hotplug : NULL );
+                                        NULL, stick || floppy || image ? &hotplug : NULL );
         else if (guid_ptr) queue_device_op( ADD_VOLUME, udi, device, mount_point, DEVICE_HARDDISK_VOL, guid_ptr, id,
                                             label, NULL, NULL );
     }
