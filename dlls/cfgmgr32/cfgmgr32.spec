@@ -160,7 +160,7 @@
 @ stub CM_Install_DevNode_ExW
 @ stub CM_Intersect_Range_List
 @ stub CM_Invert_Range_List
-@ stub CM_Is_Dock_Station_Present
+@ stdcall CM_Is_Dock_Station_Present(ptr)
 @ stub CM_Is_Dock_Station_Present_Ex
 @ stub CM_Is_Version_Available
 @ stub CM_Is_Version_Available_Ex

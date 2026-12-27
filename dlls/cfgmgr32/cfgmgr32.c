@@ -2201,3 +2201,13 @@ WORD WINAPI CM_Get_Version( void )
     TRACE( "\n" );
     return 0x0400;
 }
+
+/***********************************************************************
+ *           CM_Is_Dock_Station_Present (cfgmgr32.@)
+ */
+CONFIGRET WINAPI CM_Is_Dock_Station_Present( BOOL *present )
+{
+    if (!present) return CR_INVALID_POINTER;
+    *present = FALSE;
+    return CR_SUCCESS;
+}
