@@ -2197,8 +2197,27 @@ BOOL X11DRV_GetWindowStateUpdates( HWND hwnd, UINT *state_cmd, UINT *swp_flags, 
         !window_has_pending_wm_state( old_foreground, NormalState ) && !window_is_reparenting( old_foreground ) &&
         !thread_data->net_active_window_serial)
     {
-        *foreground = hwnd_from_window( thread_data->display, thread_data->current_state.net_active_window );
-        if (*foreground == old_foreground) *foreground = 0;
+        Window active = thread_data->current_state.net_active_window;
+        /* win4wine: the WM activated a window that is not Wine's (a Linux
+         * window, for which the session's proxy has a frame); the proxy makes
+         * that frame the foreground window. Handing the foreground to the
+         * desktop took it from the frame again when the proxy had been first:
+         * no window was active in Win32, and the taskbar did not minimize the
+         * Linux window. The search for its HWND asks every top-level window;
+         * once is enough while it stays the active window. */
+        BOOL external = win4wine_external_shell() && active;
+
+        if (!external || active != thread_data->foreign_active_window)
+        {
+            *foreground = hwnd_from_window( thread_data->display, active );
+            if (*foreground == old_foreground) *foreground = 0;
+            if (external && *foreground == NtUserGetDesktopWindow() && active != root_window &&
+                active != X11DRV_get_whole_window( *foreground ))
+            {
+                thread_data->foreign_active_window = active;
+                *foreground = 0;
+            }
+        }
     }
 
     if ((data = get_win_data( hwnd )))
@@ -2368,6 +2387,7 @@ void net_active_window_notify( unsigned long serial, Window value, Time time )
     const char *expected, *received;
     HWND current_hwnd, pending_hwnd;
 
+    data->foreign_active_window = 0;
     current_hwnd = hwnd_from_window( data->display, value );
     pending_hwnd = hwnd_from_window( data->display, *pending );
 
