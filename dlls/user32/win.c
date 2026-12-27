@@ -270,6 +270,24 @@ HWND WIN_CreateWindowEx( CREATESTRUCTW *cs, LPCWSTR className, HINSTANCE module,
     WCHAR name_buf[8];
     HMENU menu;
 
+    /* Keep native XP controls and their activation context unchanged. Only
+     * the taskbar Start button uses Wine's independently registered themed
+     * Button implementation. */
+    if (!IS_INTRESOURCE(className) && !wcsicmp(className, L"Button") && cs->hwndParent
+        && win4wine_external_shell())
+    {
+        WCHAR parent_class[64];
+        if (GetClassNameW(cs->hwndParent, parent_class, ARRAY_SIZE(parent_class))
+            && !wcsicmp(parent_class, L"Shell_TrayWnd"))
+        {
+            HMODULE controls = LoadLibraryW(L"win4wine-controls.dll");
+            BOOL (WINAPI *register_button)(void) = controls
+                ? (void *)GetProcAddress(controls, "Win4WineRegisterStartButton") : NULL;
+            if (register_button && register_button())
+                className = L"Win4WineStartButton";
+        }
+    }
+
     init_class_name( &class, className );
     get_class_version( &class, &version, TRUE );
 
