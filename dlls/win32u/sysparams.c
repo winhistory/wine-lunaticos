@@ -6294,6 +6294,56 @@ void reload_desk_wallpaper( HWND hwnd )
     NtUserRedrawWindow( hwnd, NULL, 0, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN );
 }
 
+/* win4wine: Windows refits the frames of all open windows, in every process,
+ * when SPI_SETNONCLIENTMETRICS changes the sizes: a window keeps its position
+ * and its client size (the reference Windows 7, XP and 2000, tests/ncm-frames.c;
+ * also without SPIF_SENDCHANGE and for a window that keeps WM_SETTINGCHANGE
+ * from DefWindowProc). XP's visual styles set their sizes this way, so a new
+ * style changes the open windows' captions too. Each process keeps the
+ * metrics it read first, so each window's thread reloads them before it
+ * refits the window. */
+static void notify_nc_metrics(void)
+{
+    HWND *list;
+    int i;
+
+    if (!(list = list_window_children( get_desktop_window() ))) return;
+    for (i = 0; list[i]; i++) send_notify_message( list[i], WM_WINE_NCMETRICS, 0, 0, FALSE );
+    free( list );
+}
+
+/* WM_WINE_NCMETRICS, in the window's thread */
+void reload_nc_metrics( HWND hwnd )
+{
+    static union sysparam_all_entry * const entries[] =
+    {
+        &entry_BORDER, &entry_PADDEDBORDERWIDTH, &entry_SCROLLWIDTH, &entry_SCROLLHEIGHT,
+        &entry_CAPTIONWIDTH, &entry_CAPTIONHEIGHT, &entry_SMCAPTIONWIDTH, &entry_SMCAPTIONHEIGHT,
+        &entry_MENUWIDTH, &entry_MENUHEIGHT, &entry_MENULOGFONT, &entry_CAPTIONLOGFONT,
+        &entry_SMCAPTIONLOGFONT, &entry_STATUSLOGFONT, &entry_MESSAGELOGFONT,
+    };
+    DWORD style = get_window_long( hwnd, GWL_STYLE );
+    UINT dpi = get_thread_dpi(), i;
+    RECT window, client, now;
+    int dx, dy;
+
+    for (i = 0; i < ARRAY_SIZE(entries); i++) entries[i]->hdr.loaded = FALSE;
+    reset_menu_fonts();
+
+    if (!(style & (WS_BORDER | WS_DLGFRAME | WS_THICKFRAME))) return;
+    get_window_rect( hwnd, &window, dpi );
+    get_client_rect( hwnd, &client, dpi );
+    NtUserSetWindowPos( hwnd, 0, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE |
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER );
+    if (style & (WS_MINIMIZE | WS_MAXIMIZE)) return;
+    get_client_rect( hwnd, &now, dpi );
+    dx = (client.right - client.left) - (now.right - now.left);
+    dy = (client.bottom - client.top) - (now.bottom - now.top);
+    if (dx || dy)
+        NtUserSetWindowPos( hwnd, 0, 0, 0, window.right - window.left + dx, window.bottom - window.top + dy,
+                            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER );
+}
+
 /***********************************************************************
  *	     NtUserSystemParametersInfoForDpi   (win32u.@)
  */
@@ -6592,6 +6642,8 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
                   set_entry( &entry_SMCAPTIONLOGFONT, 0, &nm->lfSmCaptionFont, winini ) &&
                   set_entry( &entry_STATUSLOGFONT, 0, &nm->lfStatusFont, winini ) &&
                   set_entry( &entry_MESSAGELOGFONT, 0, &nm->lfMessageFont, winini );
+            if (ret && win4wine_shell() != WIN4WINE_SHELL_NONE && win4wine_shell() != WIN4WINE_SHELL_OTHER)
+                notify_nc_metrics();
         }
         break;
     }

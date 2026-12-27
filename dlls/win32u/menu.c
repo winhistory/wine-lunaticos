@@ -1984,9 +1984,18 @@ INT WINAPI NtUserTranslateAccelerator( HWND hwnd, HACCEL accel, MSG *msg )
     return (i < count);
 }
 
+static HFONT menu_font, menu_font_bold;
+
+/* win4wine: the menu font changed (WM_WINE_NCMETRICS); the old fonts may
+ * still be selected into a DC, so they are left alone. */
+void reset_menu_fonts(void)
+{
+    InterlockedExchangePointer( (void **)&menu_font, NULL );
+    InterlockedExchangePointer( (void **)&menu_font_bold, NULL );
+}
+
 static HFONT get_menu_font( BOOL bold )
 {
-    static HFONT menu_font, menu_font_bold;
 
     HFONT ret = bold ? menu_font_bold : menu_font;
 
