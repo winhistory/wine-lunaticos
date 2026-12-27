@@ -551,6 +551,9 @@ static int get_window_attributes( struct x11drv_win_data *data, XSetWindowAttrib
     /* for transparent windows, exclude mouse events to allow mouse pass-through */
     if (!(ex_style & WS_EX_TRANSPARENT)) attr->event_mask |= (PointerMotionMask | ButtonPressMask |
                                                               ButtonReleaseMask | EnterWindowMask);
+    /* win4wine: the pointer leaving for a Linux window (X11DRV_LeaveNotify) */
+    if (!(ex_style & WS_EX_TRANSPARENT) && win4wine_shell() != WIN4WINE_SHELL_NONE)
+        attr->event_mask |= LeaveWindowMask;
 
     return (CWSaveUnder | CWColormap | CWBorderPixel |
             (data->preserve_no_redraw || data->show_through ? CWBackPixmap : 0) |

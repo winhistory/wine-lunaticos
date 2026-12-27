@@ -2296,7 +2296,10 @@ static int queue_mouse_message( struct desktop *desktop, user_handle_t win, cons
             x = desktop_shm->cursor.x + input->mouse.x;
             y = desktop_shm->cursor.y + input->mouse.y;
         }
-        if (x == desktop_shm->cursor.x && y == desktop_shm->cursor.y)
+        /* win4wine: the same place, but the cursor came to another window there
+         * (the window left had told it first): that window gets the move too */
+        if (x == desktop_shm->cursor.x && y == desktop_shm->cursor.y &&
+            !(win4wine_external_shell() && win && get_user_full_handle( win ) != desktop->cursor_win))
             flags &= ~MOUSEEVENTF_MOVE;
     }
     else
