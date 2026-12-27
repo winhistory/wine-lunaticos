@@ -45,8 +45,10 @@
 #include "dsrole.h"
 #include "dsgetdc.h"
 #include "davclnt.h"
+#include "winreg.h"
 #include "wine/debug.h"
 #include "wine/list.h"
+#include "wine/win4wine.h"
 #include "initguid.h"
 
 #include "unixlib.h"
@@ -68,6 +70,26 @@ static BOOL WINAPI load_samba( INIT_ONCE *once, void *param, void **context )
 static BOOL samba_init(void)
 {
     return __wine_unixlib_handle && InitOnceExecuteOnce( &init_once, load_samba, NULL, NULL );
+}
+
+/* A function of the provider of this computer's shares, with which the XP
+ * shell's folder sharing works: in the XP shell's processes, the DLL that
+ * ShareProvider of HKLM\Software\win4wine names. */
+static void *get_share_provider_proc( const char *name )
+{
+    static HMODULE provider;
+    WCHAR path[MAX_PATH];
+    DWORD size = sizeof(path);
+    HMODULE module;
+
+    if (!win4wine_external_shell()) return NULL;
+    if (!provider)
+    {
+        if (RegGetValueW( HKEY_LOCAL_MACHINE, L"Software\\win4wine", L"ShareProvider", RRF_RT_REG_SZ, NULL,
+                          path, &size ) || !(module = LoadLibraryW( path ))) return NULL;
+        if (InterlockedCompareExchangePointer( (void **)&provider, module, NULL )) FreeLibrary( module );
+    }
+    return (void *)GetProcAddress( provider, name );
 }
 
 /************************************************************
@@ -388,6 +410,15 @@ NET_API_STATUS WINAPI NetSessionEnum(LMSTR servername, LMSTR UncClientName,
 NET_API_STATUS WINAPI NetShareEnum( LMSTR servername, DWORD level, LPBYTE* bufptr,
     DWORD prefmaxlen, LPDWORD entriesread, LPDWORD totalentries, LPDWORD resume_handle)
 {
+    NET_API_STATUS (WINAPI *enum_shares)( DWORD, LPBYTE *, DWORD, LPDWORD, LPDWORD, LPDWORD );
+
+    if (NETAPI_IsLocalComputer( servername ) && (enum_shares = get_share_provider_proc( "ShareProviderEnum" )))
+    {
+        TRACE("%s %ld %p %ld %p %p %p\n", debugstr_w(servername), level, bufptr, prefmaxlen, entriesread,
+              totalentries, resume_handle);
+        return enum_shares( level, bufptr, prefmaxlen, entriesread, totalentries, resume_handle );
+    }
+
     FIXME("Stub (%s %ld %p %ld %p %p %p)\n", debugstr_w(servername), level, bufptr,
         prefmaxlen, entriesread, totalentries, resume_handle);
 
@@ -400,8 +431,12 @@ NET_API_STATUS WINAPI NetShareEnum( LMSTR servername, DWORD level, LPBYTE* bufpt
 NET_API_STATUS WINAPI NetShareDel(LMSTR servername, LMSTR netname, DWORD reserved)
 {
     BOOL local = NETAPI_IsLocalComputer( servername );
+    NET_API_STATUS (WINAPI *delete_share)( const WCHAR *, DWORD );
 
     TRACE("%s %s %ld\n", debugstr_w(servername), debugstr_w(netname), reserved);
+
+    if (local && (delete_share = get_share_provider_proc( "ShareProviderDel" )))
+        return delete_share( netname, reserved );
 
     if (!local)
     {
@@ -424,8 +459,14 @@ NET_API_STATUS WINAPI NetShareGetInfo(LMSTR servername, LMSTR netname,
     DWORD level, LPBYTE *bufptr)
 {
     BOOL local = NETAPI_IsLocalComputer( servername );
+    NET_API_STATUS (WINAPI *get_info)( const WCHAR *, DWORD, LPBYTE * );
 
     if (!bufptr) return ERROR_INVALID_PARAMETER;
+    if (local && (get_info = get_share_provider_proc( "ShareProviderGetInfo" )))
+    {
+        TRACE("%s %s %ld %p\n", debugstr_w(servername), debugstr_w(netname), level, bufptr);
+        return get_info( netname, level, bufptr );
+    }
     if (!local && samba_init())
     {
         ULONG size = 1024;
@@ -455,8 +496,12 @@ NET_API_STATUS WINAPI NetShareAdd(LMSTR servername,
     DWORD level, LPBYTE buf, LPDWORD parm_err)
 {
     BOOL local = NETAPI_IsLocalComputer( servername );
+    NET_API_STATUS (WINAPI *add_share)( DWORD, LPBYTE, LPDWORD );
 
     TRACE("%s %ld %p %p\n", debugstr_w(servername), level, buf, parm_err);
+
+    if (local && (add_share = get_share_provider_proc( "ShareProviderAdd" )))
+        return add_share( level, buf, parm_err );
 
     if (!local)
     {
@@ -469,6 +514,44 @@ NET_API_STATUS WINAPI NetShareAdd(LMSTR servername,
     }
 
     FIXME("%s %ld %p %p\n", debugstr_w(servername), level, buf, parm_err);
+    return ERROR_NOT_SUPPORTED;
+}
+
+/************************************************************
+ * NetShareSetInfo  (NETAPI32.@)
+ */
+NET_API_STATUS WINAPI NetShareSetInfo(LMSTR servername, LMSTR netname,
+    DWORD level, LPBYTE buf, LPDWORD parm_err)
+{
+    NET_API_STATUS (WINAPI *set_info)( const WCHAR *, DWORD, LPBYTE, LPDWORD );
+
+    TRACE("%s %s %ld %p %p\n", debugstr_w(servername), debugstr_w(netname), level, buf, parm_err);
+
+    if (NETAPI_IsLocalComputer( servername ) && (set_info = get_share_provider_proc( "ShareProviderSetInfo" )))
+        return set_info( netname, level, buf, parm_err );
+
+    FIXME("%s %s %ld %p %p: stub\n", debugstr_w(servername), debugstr_w(netname), level, buf, parm_err);
+    return ERROR_NOT_SUPPORTED;
+}
+
+/************************************************************
+ * NetConnectionEnum  (NETAPI32.@)
+ */
+NET_API_STATUS WINAPI NetConnectionEnum(LMSTR servername, LMSTR qualifier, DWORD level, LPBYTE *bufptr,
+    DWORD prefmaxlen, LPDWORD entriesread, LPDWORD totalentries, LPDWORD resume_handle)
+{
+    NET_API_STATUS (WINAPI *enum_connections)( const WCHAR *, DWORD, LPBYTE *, DWORD, LPDWORD, LPDWORD,
+                                               LPDWORD );
+
+    TRACE("%s %s %ld %p %ld %p %p %p\n", debugstr_w(servername), debugstr_w(qualifier), level, bufptr,
+          prefmaxlen, entriesread, totalentries, resume_handle);
+
+    if (NETAPI_IsLocalComputer( servername ) &&
+        (enum_connections = get_share_provider_proc( "ShareProviderConnectionEnum" )))
+        return enum_connections( qualifier, level, bufptr, prefmaxlen, entriesread, totalentries,
+                                 resume_handle );
+
+    FIXME("%s %s %ld: stub\n", debugstr_w(servername), debugstr_w(qualifier), level);
     return ERROR_NOT_SUPPORTED;
 }
 
@@ -903,9 +986,23 @@ NET_API_STATUS WINAPI I_NetNameCompare(LPVOID p1, LPWSTR wkgrp, LPWSTR comp,
     return ERROR_INVALID_PARAMETER;
 }
 
+/* The kind of name that I_NetNameValidate is asked about (icanon.h). */
+#define NAMETYPE_SHARE 9
+
 NET_API_STATUS WINAPI I_NetNameValidate(LPVOID p1, LPWSTR wkgrp, LPVOID p3,
  LPVOID p4)
 {
+    const WCHAR *name = wkgrp, *p;
+
+    if (PtrToUlong(p3) == NAMETYPE_SHARE)
+    {
+        TRACE("(%p %s %p %p)\n", p1, debugstr_w(name), p3, p4);
+        if (!name || !name[0] || lstrlenW(name) > NNLEN || wcspbrk(name, L"\"/\\[]:|<>+=;,?*"))
+            return ERROR_INVALID_NAME;
+        for (p = name; *p; p++)
+            if (*p < ' ') return ERROR_INVALID_NAME;
+        return NERR_Success;
+    }
     FIXME("(%p %s %p %p): stub\n", p1, debugstr_w(wkgrp), p3, p4);
     return ERROR_INVALID_PARAMETER;
 }

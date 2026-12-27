@@ -78,7 +78,7 @@
 @ stub NetConfigGet
 @ stub NetConfigGetAll
 @ stub NetConfigSet
-@ stub NetConnectionEnum
+@ stdcall NetConnectionEnum(wstr wstr long ptr long ptr ptr ptr)
 @ stub NetDfsAdd
 @ stub NetDfsEnum
 @ stub NetDfsGetInfo
@@ -201,7 +201,7 @@
 @ stdcall NetShareEnum(wstr long ptr long ptr ptr ptr)
 @ stub NetShareEnumSticky
 @ stdcall NetShareGetInfo(wstr wstr long ptr)
-@ stub NetShareSetInfo
+@ stdcall NetShareSetInfo(wstr wstr long ptr ptr)
 @ stdcall NetStatisticsGet(wstr wstr long long ptr)
 @ stdcall NetUseAdd(wstr long ptr ptr) wkscli.NetUseAdd
 @ stdcall NetUseDel(wstr wstr long) wkscli.NetUseDel
