@@ -930,6 +930,7 @@ NTSTATUS WINAPI RtlGetNativeSystemInformation( SYSTEM_INFORMATION_CLASS class,
  */
 BOOLEAN WINAPI RtlIsProcessorFeaturePresent( UINT feature )
 {
+    if (emulate_cpu && (feature == PF_SSE4_1_INSTRUCTIONS_AVAILABLE || feature == PF_SSE4_2_INSTRUCTIONS_AVAILABLE)) return TRUE;
     return feature < PROCESSOR_FEATURE_MAX && user_shared_data->ProcessorFeatures[feature];
 }
 

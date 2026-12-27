@@ -86,8 +86,10 @@ extern void _thread_set_tsd_base(uint64_t);
 
 WINE_DEFAULT_DEBUG_CHANNEL(unwind);
 WINE_DECLARE_DEBUG_CHANNEL(seh);
+WINE_DECLARE_DEBUG_CHANNEL(cpuemu);
 
 #include "dwarf.h"
+#include "emulate_v2.h"
 
 static USHORT cs32_sel;  /* selector for %cs in 32-bit mode */
 static USHORT cs64_sel;  /* selector for %cs in 64-bit mode */
@@ -2271,6 +2273,185 @@ static inline BOOL check_invalid_gsbase( struct thread_data *data, ucontext_t *u
 }
 
 
+/* The instructions that this processor lacks and emulate_v2.c knows, for programs that asked
+ * for them, and the CPUIDs that cpuid.c replaced. */
+
+struct cpuid_block
+{
+    struct cpuid_block *next;
+    unsigned int        count;
+    ULONG64             addrs[62];
+};
+
+static BOOL cpu_emulation;
+static struct cpuid_block *cpuid_blocks;
+
+/* Copies to or from the program's memory in a signal handler. A fault in it ends the copy (see
+ * segv_handler); returns how many bytes are missing. */
+extern size_t emulation_copy( void *to, const void *from, size_t size );
+extern const char emulation_copy_insn[], emulation_copy_end[];
+__ASM_GLOBAL_FUNC( emulation_copy,
+                   "movq %rdx,%rcx\n"
+                   __ASM_GLOBL("emulation_copy_insn") "\n\t"
+                   "rep; movsb\n"
+                   __ASM_GLOBL("emulation_copy_end") "\n\t"
+                   "movq %rcx,%rax\n\t"
+                   "ret" )
+
+static int emulation_read( void *to, uint64_t from, unsigned int size, uint64_t *fault )
+{
+    size_t missing = emulation_copy( to, (const void *)from, size );
+
+    *fault = from + size - missing;
+    return !missing;
+}
+
+static int emulation_write( uint64_t to, const void *from, unsigned int size, uint64_t *fault )
+{
+    size_t missing = emulation_copy( (void *)to, from, size );
+
+    *fault = to + size - missing;
+    return !missing;
+}
+
+/***********************************************************************
+ *           set_cpu_emulation
+ *
+ * Called with the loader lock held, or before there is a second thread.
+ */
+NTSTATUS set_cpu_emulation( void **addrs, ULONG count )
+{
+    struct cpuid_block *block = cpuid_blocks;
+    ULONG i;
+
+    for (i = 0; i < count; i++)
+    {
+        if (!block || block->count == ARRAY_SIZE(block->addrs))
+        {
+            if (!(block = calloc( 1, sizeof(*block) ))) return STATUS_NO_MEMORY;
+            block->next = cpuid_blocks;
+            __atomic_store_n( &cpuid_blocks, block, __ATOMIC_RELEASE );
+        }
+        block->addrs[block->count] = (ULONG64)addrs[i];
+        __atomic_store_n( &block->count, block->count + 1, __ATOMIC_RELEASE );
+    }
+    cpu_emulation = TRUE;
+    return STATUS_SUCCESS;
+}
+
+static BOOL emulate_cpuid( ucontext_t *sigcontext )
+{
+    const struct cpuid_block *block;
+    unsigned int i, eax, ebx, ecx, edx, leaf = RAX_sig(sigcontext);
+
+    for (block = __atomic_load_n( &cpuid_blocks, __ATOMIC_ACQUIRE ); block; block = block->next)
+        for (i = 0; i < __atomic_load_n( &block->count, __ATOMIC_ACQUIRE ); i++)
+            if (block->addrs[i] == RIP_sig(sigcontext)) goto found;
+    return FALSE;
+
+found:
+    __asm__( "cpuid" : "=a" (eax), "=b" (ebx), "=c" (ecx), "=d" (edx) : "a" (leaf), "c" ((unsigned int)RCX_sig(sigcontext)) );
+    if (leaf == 1) ecx |= (1 << 19) | (1 << 20) | (1 << 23);  /* SSE4.1, SSE4.2, POPCNT */
+    TRACE_(cpuemu)( "%p: CPUID %x: %08x %08x %08x %08x\n", (void *)RIP_sig(sigcontext), leaf, eax, ebx, ecx, edx );
+    RAX_sig(sigcontext) = eax;
+    RBX_sig(sigcontext) = ebx;
+    RCX_sig(sigcontext) = ecx;
+    RDX_sig(sigcontext) = edx;
+    RIP_sig(sigcontext) += 2;
+    return TRUE;
+}
+
+/***********************************************************************
+ *           emulate_instruction
+ *
+ * Returns TRUE if the program goes on, FALSE for the exception in rec.
+ */
+static BOOL emulate_instruction( struct thread_data *data, ucontext_t *sigcontext, EXCEPTION_RECORD *rec )
+{
+    XMM_SAVE_AREA32 *fpu = FPU_sig(sigcontext);
+    struct emu_state state;
+
+    rec->ExceptionCode = EXCEPTION_ILLEGAL_INSTRUCTION;
+    if (CS_sig(sigcontext) != cs64_sel || is_inside_syscall( data, RSP_sig(sigcontext) ) || !fpu) return FALSE;
+    if (emulate_cpuid( sigcontext )) return TRUE;
+
+    state.gpr[0]  = RAX_sig(sigcontext);
+    state.gpr[1]  = RCX_sig(sigcontext);
+    state.gpr[2]  = RDX_sig(sigcontext);
+    state.gpr[3]  = RBX_sig(sigcontext);
+    state.gpr[4]  = RSP_sig(sigcontext);
+    state.gpr[5]  = RBP_sig(sigcontext);
+    state.gpr[6]  = RSI_sig(sigcontext);
+    state.gpr[7]  = RDI_sig(sigcontext);
+    state.gpr[8]  = R8_sig(sigcontext);
+    state.gpr[9]  = R9_sig(sigcontext);
+    state.gpr[10] = R10_sig(sigcontext);
+    state.gpr[11] = R11_sig(sigcontext);
+    state.gpr[12] = R12_sig(sigcontext);
+    state.gpr[13] = R13_sig(sigcontext);
+    state.gpr[14] = R14_sig(sigcontext);
+    state.gpr[15] = R15_sig(sigcontext);
+    state.rip     = RIP_sig(sigcontext);
+    state.eflags  = EFL_sig(sigcontext);
+    state.mxcsr   = fpu->MxCsr;
+    state.xmm     = (union emu_xmm *)fpu->XmmRegisters;
+    state.fs_base = 0;
+    state.gs_base = (ULONG64)data->teb;
+    state.code32  = 0;
+    state.read    = emulation_read;
+    state.write   = emulation_write;
+
+    switch (emulate_v2( &state ))
+    {
+    case EMU_DONE:
+        TRACE_(cpuemu)( "%p: %08x\n", (void *)RIP_sig(sigcontext),
+                        RtlUlongByteSwap( *(unsigned int *)RIP_sig(sigcontext) ));
+        break;
+    case EMU_FAULT:
+        rec->ExceptionCode = EXCEPTION_ACCESS_VIOLATION;
+        rec->NumberParameters = 2;
+        rec->ExceptionInformation[0] = state.fault_write ? EXCEPTION_WRITE_FAULT : EXCEPTION_READ_FAULT;
+        rec->ExceptionInformation[1] = state.fault;
+        if (state.fault >= 0x7fffffff0000)  /* not an address, as in a general protection fault */
+        {
+            rec->ExceptionInformation[0] = EXCEPTION_READ_FAULT;
+            rec->ExceptionInformation[1] = 0xffffffffffffffff;
+            return FALSE;
+        }
+        /* the page may only wait for its first use; then the instruction runs again */
+        return !virtual_handle_fault( data, rec, (void *)RSP_sig(sigcontext) );
+    case EMU_ALIGNMENT:
+        rec->ExceptionCode = EXCEPTION_ACCESS_VIOLATION;
+        rec->NumberParameters = 2;
+        rec->ExceptionInformation[0] = EXCEPTION_READ_FAULT;
+        rec->ExceptionInformation[1] = 0xffffffffffffffff;
+        return FALSE;
+    case EMU_UNKNOWN:
+        return FALSE;
+    }
+    RAX_sig(sigcontext) = state.gpr[0];
+    RCX_sig(sigcontext) = state.gpr[1];
+    RDX_sig(sigcontext) = state.gpr[2];
+    RBX_sig(sigcontext) = state.gpr[3];
+    RSP_sig(sigcontext) = state.gpr[4];
+    RBP_sig(sigcontext) = state.gpr[5];
+    RSI_sig(sigcontext) = state.gpr[6];
+    RDI_sig(sigcontext) = state.gpr[7];
+    R8_sig(sigcontext)  = state.gpr[8];
+    R9_sig(sigcontext)  = state.gpr[9];
+    R10_sig(sigcontext) = state.gpr[10];
+    R11_sig(sigcontext) = state.gpr[11];
+    R12_sig(sigcontext) = state.gpr[12];
+    R13_sig(sigcontext) = state.gpr[13];
+    R14_sig(sigcontext) = state.gpr[14];
+    R15_sig(sigcontext) = state.gpr[15];
+    RIP_sig(sigcontext) = state.rip;
+    EFL_sig(sigcontext) = state.eflags;
+    fpu->MxCsr = state.mxcsr;
+    return TRUE;
+}
+
+
 /**********************************************************************
  *		segv_handler
  *
@@ -2283,6 +2464,22 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *_sigcontext )
     struct xcontext context;
     EXCEPTION_RECORD rec = { .ExceptionAddress = (void *)RIP_sig(sigcontext) };
 
+    if (cpu_emulation)
+    {
+        if (RIP_sig(sigcontext) == (ULONG_PTR)emulation_copy_insn)
+        {
+            RIP_sig(sigcontext) = (ULONG_PTR)emulation_copy_end;  /* emulate_instruction sees to it */
+            return;
+        }
+        if (TRAP_sig(sigcontext) == TRAP_x86_PRIVINFLT)
+        {
+            if (emulate_instruction( data, sigcontext, &rec ))
+            {
+                leave_handler( data, sigcontext );
+                return;
+            }
+        }
+    }
     save_context( data, &context, sigcontext );
 
     switch(TRAP_sig(sigcontext))
@@ -2294,7 +2491,7 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *_sigcontext )
         rec.ExceptionCode = EXCEPTION_ARRAY_BOUNDS_EXCEEDED;
         break;
     case TRAP_x86_PRIVINFLT:   /* Invalid opcode exception */
-        rec.ExceptionCode = EXCEPTION_ILLEGAL_INSTRUCTION;
+        if (!rec.ExceptionCode) rec.ExceptionCode = EXCEPTION_ILLEGAL_INSTRUCTION;
         break;
     case TRAP_x86_STKFLT:  /* Stack fault */
         rec.ExceptionCode = EXCEPTION_STACK_OVERFLOW;

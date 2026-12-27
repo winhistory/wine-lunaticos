@@ -1861,6 +1861,14 @@ NTSTATUS WINAPI NtSetInformationProcess( HANDLE handle, PROCESSINFOCLASS class, 
         SERVER_END_REQ;
         break;
 
+    case ProcessWineEmulateCpu:
+#ifdef __x86_64__
+        if (handle != GetCurrentProcess()) return STATUS_INVALID_PARAMETER;
+        return set_cpu_emulation( info, size / sizeof(void *) );
+#else
+        return STATUS_NOT_SUPPORTED;
+#endif
+
     case ProcessPowerThrottlingState:
         FIXME( "ProcessPowerThrottlingState - stub\n" );
         return STATUS_SUCCESS;

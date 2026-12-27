@@ -587,6 +587,7 @@ static BOOL apply_layers( HANDLE user )
         while (*p && wcschr( L" \t!#~$", *p )) p++;  /* separators, and marks of later Windows */
         len = wcscspn( p, L" \t" );
         if (len == 6 && !wcsnicmp( L"ONECPU", p, len )) use_one_processor();
+        if (len == 6 && !wcsnicmp( L"CPU=v2", p, len )) enable_cpu_emulation();
         for (i = 0; !found && i < ARRAY_SIZE(version_layers); i++)
         {
             if (wcslen( version_layers[i].name ) != len || wcsnicmp( version_layers[i].name, p, len )) continue;

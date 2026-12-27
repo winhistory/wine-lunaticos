@@ -15,6 +15,7 @@ SOURCES = \
 	actctx.c \
 	alpc.c \
 	atom.c \
+	cpuid.c \
 	crypt.c \
 	debugbuffer.c \
 	env.c \
@@ -49,6 +50,7 @@ SOURCES = \
 	time.c \
 	unix/alpc.c \
 	unix/debug.c \
+	unix/emulate_v2.c \
 	unix/env.c \
 	unix/file.c \
 	unix/loader.c \

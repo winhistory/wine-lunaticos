@@ -2013,6 +2013,7 @@ typedef enum _PROCESSINFOCLASS {
 #ifdef __WINESRC__
     ProcessWineMakeProcessSystem = 1000,
     ProcessWineGrantAdminToken = 1002,
+    ProcessWineEmulateCpu = 1003,  /* win4wine: addresses of replaced CPUIDs, or nothing to turn it on */
 #endif
 } PROCESSINFOCLASS;
 
