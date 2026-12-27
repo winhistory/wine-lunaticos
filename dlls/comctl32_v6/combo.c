@@ -78,6 +78,11 @@ static UINT	CBitHeight, CBitWidth;
 static void CBCalcPlacement(HEADCOMBO *combo);
 static void CBResetPos(HEADCOMBO *combo);
 
+static BOOL is_external_alias(void)
+{
+    return COMCTL32_IsExternalAlias();
+}
+
 /***********************************************************************
  *           COMBO_Init
  *
@@ -337,6 +342,16 @@ static void CBCalcPlacement(HEADCOMBO *combo)
          */
         combo->buttonRect.left = combo->buttonRect.right - GetSystemMetrics(SM_CXVSCROLL);
         combo->textRect.right = combo->buttonRect.left;
+
+        /* XP's themed ComboBox insets its button only by the one pixel frame
+         * and lets it fill the client height; measured on the folder address bar. */
+        if (is_external_alias() && GetWindowTheme(combo->self))
+        {
+            RECT client;
+            GetClientRect(combo->self, &client);
+            SetRect(&combo->buttonRect, client.right - 1 - GetSystemMetrics(SM_CXVSCROLL), client.top + 1,
+                    client.right - 1, client.bottom - 1);
+        }
     }
 
     /* In the case of a dropdown, there is an additional spacing between the text area and the button. */
@@ -1475,6 +1490,7 @@ static LRESULT COMBO_SetItemHeight( LPHEADCOMBO lphc, INT index, INT height )
        if( height < 32768 )
        {
            lphc->item_height = height + 2;  /* Is the 2 for 2*EDIT_CONTROL_PADDING? */
+           lphc->text_height_set = is_external_alias();
 
 	 /*
 	  * Redo the layout of the control.
@@ -1965,6 +1981,8 @@ static LRESULT CALLBACK COMBO_WindowProc( HWND hwnd, UINT message, WPARAM wParam
     case CB_GETITEMHEIGHT:
         if ((INT)wParam >= 0) /* listbox item */
             return SendMessageW(lphc->hWndLBox, LB_GETITEMHEIGHT, wParam, 0);
+        /* Windows returns the height that was set; ComboBoxEx sizes itself from it. */
+        if (lphc->text_height_set) return CBGetTextAreaHeight(lphc, FALSE) - 2;
         return CBGetTextAreaHeight(lphc, FALSE);
 
     case CB_RESETCONTENT:
@@ -2112,7 +2130,7 @@ static LRESULT CALLBACK COMBO_WindowProc( HWND hwnd, UINT message, WPARAM wParam
     return DefWindowProcW(hwnd, message, wParam, lParam);
 }
 
-void COMBO_Register(void)
+void COMBO_Register_Name(const WCHAR *name)
 {
     WNDCLASSW wndClass;
 
@@ -2123,6 +2141,11 @@ void COMBO_Register(void)
     wndClass.cbWndExtra = sizeof(HEADCOMBO *);
     wndClass.hCursor = LoadCursorW(0, (LPWSTR)IDC_ARROW);
     wndClass.hbrBackground = NULL;
-    wndClass.lpszClassName = WC_COMBOBOXW;
+    wndClass.lpszClassName = name;
     RegisterClassW(&wndClass);
+}
+
+void COMBO_Register(void)
+{
+    COMBO_Register_Name(WC_COMBOBOXW);
 }

@@ -5010,7 +5010,7 @@ static LRESULT CALLBACK EDIT_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
     return result;
 }
 
-void EDIT_Register(void)
+void EDIT_Register_Name(const WCHAR *name)
 {
     WNDCLASSW wndClass;
 
@@ -5025,6 +5025,11 @@ void EDIT_Register(void)
 #endif
     wndClass.hCursor = LoadCursorW(0, (LPWSTR)IDC_IBEAM);
     wndClass.hbrBackground = NULL;
-    wndClass.lpszClassName = WC_EDITW;
+    wndClass.lpszClassName = name;
     RegisterClassW(&wndClass);
+}
+
+void EDIT_Register(void)
+{
+    EDIT_Register_Name(WC_EDITW);
 }

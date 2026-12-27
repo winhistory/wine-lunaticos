@@ -930,7 +930,7 @@ static void STATIC_PaintEtchedfn( HWND hwnd, HDC hdc, HBRUSH hbrush, DWORD style
     DrawEdge(hdc, &rc, EDGE_ETCHED, BF_RECT);
 }
 
-void STATIC_Register(void)
+void STATIC_Register_Name(const WCHAR *name)
 {
     WNDCLASSW wndClass;
 
@@ -941,6 +941,11 @@ void STATIC_Register(void)
     wndClass.cbWndExtra = sizeof(struct static_extra_info *);
     wndClass.hCursor = LoadCursorW(0, (LPWSTR)IDC_ARROW);
     wndClass.hbrBackground = NULL;
-    wndClass.lpszClassName = WC_STATICW;
+    wndClass.lpszClassName = name;
     RegisterClassW(&wndClass);
+}
+
+void STATIC_Register(void)
+{
+    STATIC_Register_Name(WC_STATICW);
 }

@@ -154,4 +154,6 @@ extern INT_PTR DIALOG_DoDialogBox( HWND hwnd, HWND owner );
 
 HRGN set_control_clipping( HDC hdc, const RECT *rect );
 
+extern const WCHAR *external_shell_control_class( const WCHAR *name );
+
 #endif  /* __WINE_CONTROLS_H */

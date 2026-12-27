@@ -3128,7 +3128,7 @@ static LRESULT CALLBACK LISTBOX_WindowProc( HWND hwnd, UINT msg, WPARAM wParam, 
     return DefWindowProcW( hwnd, msg, wParam, lParam );
 }
 
-void LISTBOX_Register(void)
+void LISTBOX_Register_Name(const WCHAR *name)
 {
     WNDCLASSW wndClass;
 
@@ -3139,11 +3139,16 @@ void LISTBOX_Register(void)
     wndClass.cbWndExtra = sizeof(LB_DESCR *);
     wndClass.hCursor = LoadCursorW(0, (LPWSTR)IDC_ARROW);
     wndClass.hbrBackground = NULL;
-    wndClass.lpszClassName = WC_LISTBOXW;
+    wndClass.lpszClassName = name;
     RegisterClassW(&wndClass);
 }
 
-void COMBOLBOX_Register(void)
+void LISTBOX_Register(void)
+{
+    LISTBOX_Register_Name(WC_LISTBOXW);
+}
+
+void COMBOLBOX_RegisterAlias(const WCHAR *name)
 {
     WNDCLASSW wndClass;
 
@@ -3154,6 +3159,11 @@ void COMBOLBOX_Register(void)
     wndClass.cbWndExtra = sizeof(LB_DESCR *);
     wndClass.hCursor = LoadCursorW(0, (LPWSTR)IDC_ARROW);
     wndClass.hbrBackground = NULL;
-    wndClass.lpszClassName = L"ComboLBox";
+    wndClass.lpszClassName = name;
     RegisterClassW(&wndClass);
+}
+
+void COMBOLBOX_Register(void)
+{
+    COMBOLBOX_RegisterAlias(L"ComboLBox");
 }

@@ -3305,7 +3305,7 @@ static void CL_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, in
     }
 }
 
-static void register_button_class(const WCHAR *name)
+void BUTTON_Register_Name(const WCHAR *name)
 {
     WNDCLASSW wndClass;
 
@@ -3322,13 +3322,13 @@ static void register_button_class(const WCHAR *name)
 
 void BUTTON_Register(void)
 {
-    register_button_class(WC_BUTTONW);
+    BUTTON_Register_Name(WC_BUTTONW);
 }
 
 BOOL WINAPI Win4WineRegisterStartButton(void)
 {
     WNDCLASSW wc;
     if (GetClassInfoW(COMCTL32_hModule, L"Win4WineStartButton", &wc)) return TRUE;
-    register_button_class(L"Win4WineStartButton");
+    BUTTON_Register_Name(L"Win4WineStartButton");
     return GetClassInfoW(COMCTL32_hModule, L"Win4WineStartButton", &wc);
 }

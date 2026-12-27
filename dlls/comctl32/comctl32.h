@@ -161,6 +161,7 @@ typedef struct
    INT            droppedWidth;   /* not used unless set explicitly */
    INT            item_height;
    INT            visibleItems;
+   BOOL           text_height_set; /* external shell alias: CB_SETITEMHEIGHT(-1) was used */
 } HEADCOMBO, *LPHEADCOMBO;
 
 extern BOOL COMBO_FlipListbox(HEADCOMBO *lphc, BOOL ok, BOOL bRedrawButton);
@@ -246,12 +247,19 @@ HRGN set_control_clipping(HDC hdc, const RECT *rect);
 
 #if __WINE_COMCTL32_VERSION == 6
 extern void BUTTON_Register(void);
+extern void BUTTON_Register_Name(const WCHAR *name);
 extern void COMBO_Register(void);
+extern void COMBO_Register_Name(const WCHAR *name);
 extern void COMBOLBOX_Register(void);
+extern void COMBOLBOX_RegisterAlias(const WCHAR *name);
 extern void EDIT_Register(void);
+extern void EDIT_Register_Name(const WCHAR *name);
 extern void LISTBOX_Register(void);
+extern void LISTBOX_Register_Name(const WCHAR *name);
 extern void SYSLINK_Register(void);
 extern void STATIC_Register(void);
+extern void STATIC_Register_Name(const WCHAR *name);
+extern BOOL COMCTL32_IsExternalAlias(void);
 #endif
 extern void ANIMATE_Register(void);
 extern void COMBOEX_Register(void);
