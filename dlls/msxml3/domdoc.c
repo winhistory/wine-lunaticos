@@ -1290,6 +1290,7 @@ static HRESULT WINAPI domdoc_load(IXMLDOMDocument3 *iface, VARIANT source, VARIA
             }
         }
         break;
+    case VT_DISPATCH: /* a DOMDocument passed as an object */
     case VT_UNKNOWN:
 
         if (!V_UNKNOWN(&source)) return E_INVALIDARG;
