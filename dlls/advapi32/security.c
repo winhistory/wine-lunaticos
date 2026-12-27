@@ -3132,6 +3132,34 @@ BOOL WINAPI SaferComputeTokenFromLevel(SAFER_LEVEL_HANDLE handle, HANDLE token, 
 }
 
 /******************************************************************************
+ * SaferiIsExecutableFileType [ADVAPI32.@]
+ *
+ * Whether PATH names a file of a type that runs code (Windows 7's
+ * ShellExecute asks before it runs a file). The types are those of the
+ * software restriction policies' ExecutableTypes when the registry has
+ * them, else Windows' default list.
+ */
+BOOL WINAPI SaferiIsExecutableFileType(const WCHAR *path, BOOLEAN shell_execute)
+{
+    static const WCHAR defaults[] =
+        L"ADE\0ADP\0BAS\0BAT\0CHM\0CMD\0COM\0CPL\0CRT\0EXE\0HLP\0HTA\0INF\0INS\0ISP\0LNK\0MDB\0"
+        L"MDE\0MSC\0MSI\0MSP\0MST\0OCX\0PCD\0PIF\0REG\0SCR\0SHS\0URL\0VB\0WSC\0";
+    WCHAR types[2048];
+    const WCHAR *ext, *type;
+    DWORD size = sizeof(types);
+
+    TRACE("(%s, %d)\n", debugstr_w(path), shell_execute);
+    if (!path || !(ext = wcsrchr(path, '.')) || wcschr(ext, '\\')) return FALSE;
+    ext++;
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"System\\CurrentControlSet\\Control\\Srp\\GP\\CodeIdentifiers",
+                     L"ExecutableTypes", RRF_RT_REG_MULTI_SZ, NULL, types, &size))
+        memcpy(types, defaults, sizeof(defaults));
+    for (type = types; *type; type += wcslen(type) + 1)
+        if (!wcsicmp(type, ext)) return TRUE;
+    return FALSE;
+}
+
+/******************************************************************************
  * SaferCloseLevel   [ADVAPI32.@]
  */
 BOOL WINAPI SaferCloseLevel(SAFER_LEVEL_HANDLE handle)
@@ -3197,15 +3225,6 @@ BOOL WINAPI SaferSetLevelInformation(SAFER_LEVEL_HANDLE handle, SAFER_OBJECT_INF
                                      LPVOID buffer, DWORD size)
 {
     FIXME("(%p %u %p %lu) stub\n", handle, infotype, buffer, size);
-    return FALSE;
-}
-
-/******************************************************************************
- * SaferiIsExecutableFileType   [ADVAPI32.@]
- */
-BOOL WINAPI SaferiIsExecutableFileType(const WCHAR *path, BOOLEAN shell_execute)
-{
-    FIXME("(%s, %u) stub\n", debugstr_w(path), shell_execute);
     return FALSE;
 }
 
