@@ -1421,8 +1421,12 @@ static void thread_input_destroy( struct object *obj )
     {
         if (desktop->foreground_input == input)
         {
+            /* The foreground thread ended without handing the foreground on, so
+             * nobody else releases its cursor clip: do it as set_foreground_input
+             * does, which also tells the desktop thread to undo the driver's grab. */
             desktop->foreground_input = NULL;
             desktop->foreground_pid = 0;
+            set_clip_rectangle( desktop, NULL, SET_CURSOR_NOCLIP, 1 );
         }
         release_object( desktop );
     }
