@@ -314,6 +314,8 @@ DECL_HANDLER(d3dkmt_mutex_release);
 DECL_HANDLER(d3dkmt_sync_wait);
 DECL_HANDLER(d3dkmt_sync_signal);
 DECL_HANDLER(alpc_create_port);
+DECL_HANDLER(set_shared_icon);
+DECL_HANDLER(get_shared_icon);
 
 typedef void (*req_handler)( const void *req, void *reply );
 static const req_handler req_handlers[REQ_NB_REQUESTS] =
@@ -625,6 +627,8 @@ static const req_handler req_handlers[REQ_NB_REQUESTS] =
     (req_handler)req_d3dkmt_sync_wait,
     (req_handler)req_d3dkmt_sync_signal,
     (req_handler)req_alpc_create_port,
+    (req_handler)req_set_shared_icon,
+    (req_handler)req_get_shared_icon,
 };
 
 C_ASSERT( sizeof(abstime_t) == 8 );
@@ -646,7 +650,7 @@ C_ASSERT( sizeof(object_id_t) == 8 );
 C_ASSERT( sizeof(process_id_t) == 4 );
 C_ASSERT( sizeof(short int) == 2 );
 C_ASSERT( sizeof(struct async_data) == 40 );
-C_ASSERT( sizeof(struct class_info) == 56 );
+C_ASSERT( sizeof(struct class_info) == 64 );
 C_ASSERT( sizeof(struct context_data) == 1712 );
 C_ASSERT( sizeof(struct cursor_pos) == 24 );
 C_ASSERT( sizeof(struct fd_desc) == 24 );
@@ -2386,3 +2390,10 @@ C_ASSERT( offsetof(struct alpc_create_port_request, max_msg_len) == 16 );
 C_ASSERT( sizeof(struct alpc_create_port_request) == 24 );
 C_ASSERT( offsetof(struct alpc_create_port_reply, handle) == 8 );
 C_ASSERT( sizeof(struct alpc_create_port_reply) == 16 );
+C_ASSERT( offsetof(struct set_shared_icon_request, handle) == 12 );
+C_ASSERT( sizeof(struct set_shared_icon_request) == 16 );
+C_ASSERT( offsetof(struct get_shared_icon_request, handle) == 12 );
+C_ASSERT( sizeof(struct get_shared_icon_request) == 16 );
+C_ASSERT( offsetof(struct get_shared_icon_reply, handle) == 8 );
+C_ASSERT( offsetof(struct get_shared_icon_reply, size) == 12 );
+C_ASSERT( sizeof(struct get_shared_icon_reply) == 16 );

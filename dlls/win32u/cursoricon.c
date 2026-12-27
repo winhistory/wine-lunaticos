@@ -33,6 +33,7 @@
 #include "ntuser_private.h"
 #include "wine/server.h"
 #include "wine/debug.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(cursor);
 WINE_DECLARE_DEBUG_CHANNEL(icon);
@@ -47,6 +48,10 @@ struct cursoricon_object
     HRSRC                   rsrc;       /* resource for shared icons */
     BOOL                    is_shared;  /* whether this object is shared */
     BOOL                    is_icon;    /* whether icon or cursor */
+    BOOL                    is_foreign; /* read-only imported frame, never a local USER object */
+    BOOL                    retired;
+    unsigned int            refs;
+    struct list             foreign_entry;
     BOOL                    is_ani;     /* whether this object is a static cursor or an animated cursor */
     UINT                    delay;      /* delay between this frame and the next (in jiffies) */
     union
@@ -62,6 +67,8 @@ struct cursoricon_object
 };
 
 static struct list icon_cache = LIST_INIT( icon_cache );
+static struct list foreign_icons = LIST_INIT( foreign_icons );
+static unsigned int foreign_count;
 
 static LONG has_set_cursor = 0;
 
@@ -74,6 +81,288 @@ static struct cursoricon_object *get_icon_ptr( HICON handle )
         obj = NULL;
     }
     return obj;
+}
+
+/* Runtime snapshots contain client pixels/metadata, no shared GDI handles.
+ * The server verifies owner, generation, dimensions and memory budgets. */
+static size_t shared_icon_size( const struct shared_icon_data *data )
+{
+    size_t size;
+    if (!data->width || !data->height || data->width > SHARED_ICON_MAX_DIM ||
+        data->height > SHARED_ICON_MAX_DIM ||
+        (data->flags & ~(SHARED_ICON_COLOR | SHARED_ICON_ALPHA | SHARED_ICON_RESOURCE)) ||
+        ((data->flags & SHARED_ICON_ALPHA) && !(data->flags & SHARED_ICON_COLOR)) ||
+        data->module_bytes > SHARED_ICON_MAX_STRING || data->name_bytes > SHARED_ICON_MAX_STRING ||
+        ((data->module_bytes | data->name_bytes) & 1) || data->name_id > 0xffff ||
+        (data->name_id && data->name_bytes)) return 0;
+    size = sizeof(*data) + ((data->width + 31) / 32 * 4) * data->height *
+           (data->flags & SHARED_ICON_COLOR ? 1 : 2);
+    if (data->flags & SHARED_ICON_COLOR) size += data->width * data->height * 4;
+    if (data->flags & SHARED_ICON_ALPHA) size += data->width * data->height * 4;
+    return size + data->module_bytes + data->name_bytes;
+}
+
+static void init_icon_bitmap_info( BITMAPINFO *info, UINT width, UINT height, UINT bpp )
+{
+    memset( info, 0, sizeof(BITMAPINFOHEADER) + 2 * sizeof(RGBQUAD) );
+    info->bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info->bmiHeader.biWidth = width;
+    info->bmiHeader.biHeight = -(LONG)height;
+    info->bmiHeader.biPlanes = 1;
+    info->bmiHeader.biBitCount = bpp;
+    info->bmiHeader.biCompression = BI_RGB;
+    if (bpp == 1)
+        info->bmiColors[1].rgbRed = info->bmiColors[1].rgbGreen = info->bmiColors[1].rgbBlue = 255;
+}
+
+static BOOL export_icon_bitmap( HDC dc, HBITMAP bitmap, UINT width, UINT height, UINT bpp, void *bits )
+{
+    char buffer[sizeof(BITMAPINFOHEADER) + 2 * sizeof(RGBQUAD)];
+    BITMAPINFO *info = (BITMAPINFO *)buffer;
+    UINT size = ((width * bpp + 31) / 32 * 4) * height;
+    init_icon_bitmap_info( info, width, height, bpp );
+    return NtGdiGetDIBitsInternal( dc, bitmap, 0, height, bits, info,
+                                 DIB_RGB_COLORS, size, sizeof(buffer) ) == height;
+}
+
+static HBITMAP import_icon_bitmap( UINT width, UINT height, UINT bpp, const void *pixels )
+{
+    char buffer[sizeof(BITMAPINFOHEADER) + 2 * sizeof(RGBQUAD)];
+    BITMAPINFO *info = (BITMAPINFO *)buffer;
+    HBITMAP bitmap;
+    void *bits;
+    init_icon_bitmap_info( info, width, height, bpp );
+    bitmap = NtGdiCreateDIBSection( NULL, NULL, 0, info, DIB_RGB_COLORS, 0, 0, 0, &bits );
+    if (bitmap) memcpy( bits, pixels, ((width * bpp + 31) / 32 * 4) * height );
+    return bitmap;
+}
+
+static void publish_icon( struct cursoricon_object *obj )
+{
+    struct shared_icon_data header, *data;
+    size_t size, mask_size, color_size;
+    BYTE *pixels;
+    HDC dc;
+    BOOL ok;
+    if (!win4wine_external_shell() || !obj->is_icon || obj->is_ani) return;
+    memset( &header, 0, sizeof(header) );
+    header.width = obj->frame.width;
+    header.height = obj->frame.height;
+    header.hotspot_x = obj->frame.hotspot.x;
+    header.hotspot_y = obj->frame.hotspot.y;
+    header.flags = (obj->frame.color ? SHARED_ICON_COLOR : 0) |
+                   (obj->frame.alpha ? SHARED_ICON_ALPHA : 0) |
+                   (obj->is_shared ? SHARED_ICON_RESOURCE : 0);
+    header.module_bytes = obj->module.Length;
+    if (IS_INTRESOURCE( obj->resname )) header.name_id = LOWORD(obj->resname);
+    else header.name_bytes = lstrlenW( obj->resname ) * sizeof(WCHAR);
+    if (!(size = shared_icon_size( &header )) || size > SHARED_ICON_MAX_BYTES ||
+        !(data = malloc( size ))) return;
+    *data = header;
+    mask_size = ((header.width + 31) / 32 * 4) * header.height * (obj->frame.color ? 1 : 2);
+    color_size = header.width * header.height * 4;
+    pixels = (BYTE *)(data + 1);
+    dc = NtGdiCreateCompatibleDC( 0 );
+    ok = dc && export_icon_bitmap( dc, obj->frame.mask, header.width,
+                                  header.height * (obj->frame.color ? 1 : 2), 1, pixels );
+    pixels += mask_size;
+    if (ok && obj->frame.color)
+    {
+        ok = export_icon_bitmap( dc, obj->frame.color, header.width, header.height, 32, pixels );
+        pixels += color_size;
+    }
+    if (ok && obj->frame.alpha)
+    {
+        ok = export_icon_bitmap( dc, obj->frame.alpha, header.width, header.height, 32, pixels );
+        pixels += color_size;
+    }
+    if (dc) NtGdiDeleteObjectApp( dc );
+    if (ok)
+    {
+        if (header.module_bytes) memcpy( pixels, obj->module.Buffer, header.module_bytes );
+        pixels += header.module_bytes;
+        if (header.name_bytes) memcpy( pixels, obj->resname, header.name_bytes );
+        SERVER_START_REQ( set_shared_icon )
+        {
+            req->handle = wine_server_user_handle( obj->handle );
+            wine_server_add_data( req, data, size );
+            wine_server_call( req );
+        }
+        SERVER_END_REQ;
+    }
+    free( data );
+}
+
+/* Owner USER objects stay untouched. Cache/list/ref operations hold USER lock;
+ * unpublished bitmap imports and cleanup can run outside it. */
+static void destroy_foreign_icon( struct cursoricon_object *obj )
+{
+    assert( obj->is_foreign && !obj->refs );
+    if (obj->frame.color) NtGdiDeleteObjectApp( obj->frame.color );
+    if (obj->frame.alpha) NtGdiDeleteObjectApp( obj->frame.alpha );
+    if (obj->frame.mask) NtGdiDeleteObjectApp( obj->frame.mask );
+    free( obj->module.Buffer );
+    if (!IS_INTRESOURCE( obj->resname )) free( obj->resname );
+    free( obj );
+}
+
+static void free_foreign_icon( struct cursoricon_object *obj )
+{
+    list_remove( &obj->foreign_entry );
+    --foreign_count;
+    destroy_foreign_icon( obj );
+}
+
+/* Called with USER lock for every released handle pointer; local objects
+ * are never in the foreign list. */
+void release_foreign_icon( void *ptr )
+{
+    struct cursoricon_object *obj;
+    if (!foreign_count) return;
+    LIST_FOR_EACH_ENTRY( obj, &foreign_icons, struct cursoricon_object, foreign_entry )
+        if (obj == ptr) break;
+    if (&obj->foreign_entry == &foreign_icons) return;
+    assert( obj->refs );
+    if (!--obj->refs && obj->retired) free_foreign_icon( obj );
+}
+
+static struct cursoricon_object *get_foreign_icon( HICON handle )
+{
+    struct cursoricon_object *obj, *next, *cached;
+    struct shared_icon_data *data;
+    HICON full = NULL;
+    unsigned int size = 0, received = 0;
+    BYTE *pixels;
+    size_t mask_size, color_size;
+    BOOL ok;
+    HDC dc;
+
+    SERVER_START_REQ( get_shared_icon )
+    {
+        req->handle = wine_server_user_handle( handle );
+        if (!wine_server_call( req ))
+        { full = wine_server_ptr_handle( reply->handle ); size = reply->size; }
+    }
+    SERVER_END_REQ;
+    user_lock();
+    if (!full || size < sizeof(*data) || size > SHARED_ICON_MAX_BYTES)
+    {
+        LIST_FOR_EACH_ENTRY_SAFE( obj, next, &foreign_icons, struct cursoricon_object, foreign_entry )
+            if (obj->handle == handle || (!HIWORD(handle) && LOWORD(obj->handle) == LOWORD(handle)))
+            {
+                obj->retired = TRUE;
+                if (!obj->refs) free_foreign_icon( obj );
+            }
+        user_unlock();
+        return NULL;
+    }
+    LIST_FOR_EACH_ENTRY( obj, &foreign_icons, struct cursoricon_object, foreign_entry )
+        if (obj->handle == full && !obj->retired)
+        {
+            ++obj->refs;
+            list_remove( &obj->foreign_entry );
+            list_add_head( &foreign_icons, &obj->foreign_entry );
+            return obj;
+        }
+    /* GDI imports can initialize the graphics driver and dispatch messages.
+     * Keep the unpublished temporary object outside USER lock, then validate
+     * owner liveness and generation again before publishing it to the cache. */
+    user_unlock();
+    /* GetIconInfo's copy_bitmap creates a DC under its borrowed object lock.
+     * Initialize the display driver here, before that lock can be held. */
+    if (!(dc = NtGdiCreateCompatibleDC( 0 ))) return NULL;
+    NtGdiDeleteObjectApp( dc );
+    if (!(data = malloc( size ))) return NULL;
+    SERVER_START_REQ( get_shared_icon )
+    {
+        req->handle = wine_server_user_handle( full );
+        wine_server_set_reply( req, data, size );
+        ok = !wine_server_call( req );
+        if (ok) received = wine_server_reply_size( reply );
+    }
+    SERVER_END_REQ;
+    if (!ok || received != size || shared_icon_size( data ) != size ||
+        !(obj = calloc( 1, sizeof(*obj) )))
+    { free( data ); return NULL; }
+    obj->handle = full;
+    obj->is_foreign = obj->is_icon = TRUE;
+    obj->is_shared = !!(data->flags & SHARED_ICON_RESOURCE);
+    obj->frame.width = data->width;
+    obj->frame.height = data->height;
+    obj->frame.hotspot.x = data->hotspot_x;
+    obj->frame.hotspot.y = data->hotspot_y;
+    pixels = (BYTE *)(data + 1);
+    mask_size = ((data->width + 31) / 32 * 4) * data->height * (data->flags & SHARED_ICON_COLOR ? 1 : 2);
+    color_size = data->width * data->height * 4;
+    obj->frame.mask = import_icon_bitmap( data->width, data->height * (data->flags & SHARED_ICON_COLOR ? 1 : 2), 1, pixels );
+    ok = !!obj->frame.mask;
+    pixels += mask_size;
+    if (data->flags & SHARED_ICON_COLOR)
+    {
+        obj->frame.color = import_icon_bitmap( data->width, data->height, 32, pixels );
+        ok = ok && !!obj->frame.color;
+        pixels += color_size;
+    }
+    if (data->flags & SHARED_ICON_ALPHA)
+    {
+        obj->frame.alpha = import_icon_bitmap( data->width, data->height, 32, pixels );
+        ok = ok && !!obj->frame.alpha;
+        pixels += color_size;
+    }
+    if (data->module_bytes)
+    {
+        obj->module.Buffer = malloc( data->module_bytes );
+        if (obj->module.Buffer) { memcpy( obj->module.Buffer, pixels, data->module_bytes ); obj->module.Length = data->module_bytes; }
+        else ok = FALSE;
+        pixels += data->module_bytes;
+    }
+    if (data->name_bytes)
+    {
+        obj->resname = malloc( data->name_bytes + sizeof(WCHAR) );
+        if (obj->resname) { memcpy( obj->resname, pixels, data->name_bytes ); obj->resname[data->name_bytes / sizeof(WCHAR)] = 0; }
+        else ok = FALSE;
+    }
+    else obj->resname = MAKEINTRESOURCEW(data->name_id);
+    free( data );
+    if (!ok) { destroy_foreign_icon( obj ); return NULL; }
+    user_lock();
+    SERVER_START_REQ( get_shared_icon )
+    {
+        req->handle = wine_server_user_handle( full );
+        ok = !wine_server_call( req ) && wine_server_ptr_handle( reply->handle ) == full &&
+             reply->size == size;
+    }
+    SERVER_END_REQ;
+    if (!ok) { user_unlock(); destroy_foreign_icon( obj ); return NULL; }
+    /* Another thread or a callback may have populated this handle meanwhile. */
+    LIST_FOR_EACH_ENTRY( cached, &foreign_icons, struct cursoricon_object, foreign_entry )
+        if (cached->handle == full && !cached->retired)
+        {
+            ++cached->refs;
+            list_remove( &cached->foreign_entry );
+            list_add_head( &foreign_icons, &cached->foreign_entry );
+            destroy_foreign_icon( obj );
+            return cached;
+        }
+    /* Evict only unpinned copies, preserving the bound after unlocked import. */
+    if (foreign_count >= 64)
+    {
+        LIST_FOR_EACH_ENTRY_REV( cached, &foreign_icons, struct cursoricon_object, foreign_entry )
+            if (!cached->refs) { free_foreign_icon( cached ); break; }
+        if (foreign_count >= 64) { user_unlock(); destroy_foreign_icon( obj ); return NULL; }
+    }
+    list_add_head( &foreign_icons, &obj->foreign_entry );
+    ++foreign_count;
+    obj->refs = 1;
+    return obj;
+}
+
+static struct cursoricon_object *get_icon_read_ptr( HICON handle )
+{
+    struct cursoricon_object *obj = get_user_handle_ptr( handle, NTUSER_OBJ_ICON );
+    if (obj != OBJ_OTHER_PROCESS) return obj;
+    if (!win4wine_external_shell()) return NULL;
+    return get_foreign_icon( handle );
 }
 
 BOOL process_wine_setcursor( HWND hwnd, HWND window, HCURSOR handle )
@@ -169,7 +458,7 @@ static struct cursoricon_object *get_icon_frame_ptr( HICON handle, UINT step )
 {
     struct cursoricon_object *obj, *ret;
 
-    if (!(obj = get_icon_ptr( handle ))) return NULL;
+    if (!(obj = get_icon_read_ptr( handle ))) return NULL;
     if (!obj->is_ani) return obj;
     if (step >= obj->ani.num_steps)
     {
@@ -348,6 +637,7 @@ BOOL WINAPI NtUserSetCursorIconData( HCURSOR cursor, UNICODE_STRING *module, UNI
         }
     }
 
+    publish_icon( obj );
     release_user_handle_ptr( obj );
     return TRUE;
 }
@@ -487,7 +777,7 @@ BOOL WINAPI NtUserGetIconInfo( HICON icon, ICONINFO *info, UNICODE_STRING *modul
     struct cursoricon_object *obj, *frame_obj;
     BOOL ret = TRUE;
 
-    if (!(obj = get_icon_ptr( icon )))
+    if (!(obj = get_icon_read_ptr( icon )))
     {
         RtlSetLastWin32Error( ERROR_INVALID_CURSOR_HANDLE );
         return FALSE;

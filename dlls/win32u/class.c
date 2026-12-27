@@ -31,6 +31,7 @@
 #include "ntuser_private.h"
 #include "wine/server.h"
 #include "wine/debug.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(class);
 WINE_DECLARE_DEBUG_CHANNEL(win);
@@ -637,6 +638,7 @@ ATOM WINAPI NtUserRegisterClassExWOW( const WNDCLASSEXW *wc, UNICODE_STRING *nam
             .instance   = wine_server_client_ptr( instance ),
             .wndproc    = wine_server_client_ptr( wndproc ),
             .menu_name  = wine_server_client_ptr( menu_name ),
+            .icon_internal = wine_server_user_handle( icon_internal ),
         };
         wine_server_add_data( req, &info, sizeof(info) );
         req->client_ptr = wine_server_client_ptr( class );
@@ -958,6 +960,12 @@ static ULONG_PTR set_class_long_size( HWND hwnd, INT offset, LONG_PTR newval, UI
 
         NtUserDestroyCursor( class->icon_internal, 0 );
         class->icon_internal = icon_small ? 0 : create_small_icon( icon );
+        if (win4wine_external_shell())
+        {
+            ULONG_PTR old;
+            server_set_class_info( hwnd, CLASS_ICON_INTERNAL, HandleToUlong( class->icon_internal ),
+                                   sizeof(LONG_PTR), &old, ansi );
+        }
     }
 
     release_class_ptr( class );
@@ -992,7 +1000,7 @@ static ULONG_PTR get_class_long_size( HWND hwnd, INT offset, UINT size, BOOL ans
 {
     struct object_lock lock = OBJECT_LOCK_INIT;
     const class_shm_t *class_shm;
-    ULONG_PTR ret = 0;
+    ULONG_PTR ret = 0, internal = 0;
     BOOL valid = TRUE;
     NTSTATUS status;
     CLASS *class;
@@ -1008,7 +1016,10 @@ static ULONG_PTR get_class_long_size( HWND hwnd, INT offset, UINT size, BOOL ans
         case GCL_CBWNDEXTRA:     ret = class_shm->info.win_extra; break;
         case GCLP_HMODULE:       ret = class_shm->info.instance; break;
         case GCLP_HICON:         ret = class_shm->info.icon; break;
-        case GCLP_HICONSM:       ret = class_shm->info.icon_small; break;
+        case GCLP_HICONSM:
+            ret = class_shm->info.icon_small;
+            internal = class_shm->info.icon_internal;
+            break;
         case GCLP_HCURSOR:       ret = class_shm->info.cursor; break;
         case GCLP_HBRBACKGROUND: ret = class_shm->info.background; break;
         case GCLP_MENUNAME:      ret = (ULONG_PTR)wine_server_get_ptr( class_shm->info.menu_name ); break;
@@ -1033,8 +1044,13 @@ static ULONG_PTR get_class_long_size( HWND hwnd, INT offset, UINT size, BOOL ans
     if (offset == GCLP_WNDPROC) return (ULONG_PTR)get_winproc( (WNDPROC)ret, ansi );
     if (offset == GCLP_HICONSM && !ret && (class = get_class_ptr( hwnd, FALSE )))
     {
-        ret = (UINT_PTR)class->icon_internal;
-        release_class_ptr( class );
+        if (class != OBJ_OTHER_PROCESS)
+        {
+            ret = (UINT_PTR)class->icon_internal;
+            release_class_ptr( class );
+        }
+        /* As on Windows, the XP taskbar gets the small icon that the owner made of the large one. */
+        else if (win4wine_external_shell()) ret = internal;
     }
     return ret;
 }

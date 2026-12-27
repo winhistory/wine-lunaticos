@@ -263,6 +263,7 @@ static void set_user_handle_ptr( HANDLE handle, void *ptr )
 void release_user_handle_ptr( void *ptr )
 {
     assert( ptr && ptr != OBJ_OTHER_PROCESS );
+    release_foreign_icon( ptr );
     user_unlock();
 }
 

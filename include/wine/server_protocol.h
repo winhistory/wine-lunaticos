@@ -58,6 +58,21 @@ struct request_max_size
 
 
 
+#define SHARED_ICON_COLOR 1
+#define SHARED_ICON_ALPHA 2
+#define SHARED_ICON_RESOURCE 4
+#define SHARED_ICON_MAX_DIM 256
+#define SHARED_ICON_MAX_STRING 2048
+struct shared_icon_data
+{
+    unsigned int width, height;
+    unsigned int hotspot_x, hotspot_y;
+    unsigned int flags;
+    unsigned int module_bytes, name_bytes, name_id;
+};
+#define SHARED_ICON_MAX_BYTES (sizeof(struct shared_icon_data) + 2 * 256 * 256 * 4 + 256 * 256 / 4 + 2 * SHARED_ICON_MAX_STRING)
+
+
 union debug_event_data
 {
     int code;
@@ -1057,7 +1072,10 @@ struct class_info
     mod_handle_t         instance;
     client_ptr_t         wndproc;
     client_ptr_t         menu_name;
+    user_handle_t        icon_internal;
+    int                  __pad;
 };
+#define CLASS_ICON_INTERNAL (-1000)
 
 typedef volatile struct
 {
@@ -6269,6 +6287,34 @@ struct alpc_create_port_reply
 };
 
 
+
+struct set_shared_icon_request
+{
+    struct request_header __header;
+    user_handle_t  handle;
+    /* VARARG(data,bytes); */
+};
+struct set_shared_icon_reply
+{
+    struct reply_header __header;
+};
+
+
+
+struct get_shared_icon_request
+{
+    struct request_header __header;
+    user_handle_t  handle;
+};
+struct get_shared_icon_reply
+{
+    struct reply_header __header;
+    user_handle_t  handle;
+    data_size_t    size;
+    /* VARARG(data,bytes); */
+};
+
+
 enum request
 {
     REQ_new_process,
@@ -6578,6 +6624,8 @@ enum request
     REQ_d3dkmt_sync_wait,
     REQ_d3dkmt_sync_signal,
     REQ_alpc_create_port,
+    REQ_set_shared_icon,
+    REQ_get_shared_icon,
     REQ_NB_REQUESTS
 };
 
@@ -6892,6 +6940,8 @@ union generic_request
     struct d3dkmt_sync_wait_request d3dkmt_sync_wait_request;
     struct d3dkmt_sync_signal_request d3dkmt_sync_signal_request;
     struct alpc_create_port_request alpc_create_port_request;
+    struct set_shared_icon_request set_shared_icon_request;
+    struct get_shared_icon_request get_shared_icon_request;
 };
 union generic_reply
 {
@@ -7204,8 +7254,10 @@ union generic_reply
     struct d3dkmt_sync_wait_reply d3dkmt_sync_wait_reply;
     struct d3dkmt_sync_signal_reply d3dkmt_sync_signal_reply;
     struct alpc_create_port_reply alpc_create_port_reply;
+    struct set_shared_icon_reply set_shared_icon_reply;
+    struct get_shared_icon_reply get_shared_icon_reply;
 };
 
-#define SERVER_PROTOCOL_VERSION 993
+#define SERVER_PROTOCOL_VERSION 994
 
 #endif /* __WINE_WINE_SERVER_PROTOCOL_H */

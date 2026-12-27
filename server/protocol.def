@@ -73,6 +73,21 @@ struct request_max_size
 #define LAST_USER_HANDLE  0xffef  /* last possible value for low word of user handle */
 
 
+/* Immutable, bounded static icon snapshots for opt-in cross-process reads. */
+#define SHARED_ICON_COLOR 1
+#define SHARED_ICON_ALPHA 2
+#define SHARED_ICON_RESOURCE 4
+#define SHARED_ICON_MAX_DIM 256
+#define SHARED_ICON_MAX_STRING 2048
+struct shared_icon_data
+{
+    unsigned int width, height;
+    unsigned int hotspot_x, hotspot_y;
+    unsigned int flags;
+    unsigned int module_bytes, name_bytes, name_id;
+};
+#define SHARED_ICON_MAX_BYTES (sizeof(struct shared_icon_data) + 2 * 256 * 256 * 4 + 256 * 256 / 4 + 2 * SHARED_ICON_MAX_STRING)
+
 /* debug event data */
 union debug_event_data
 {
@@ -1073,7 +1088,10 @@ struct class_info
     mod_handle_t         instance;           /* module instance */
     client_ptr_t         wndproc;            /* class window proc */
     client_ptr_t         menu_name;          /* pointer to menu name in client address space */
+    user_handle_t        icon_internal;      /* small icon that the owner derived from icon */
+    int                  __pad;
 };
+#define CLASS_ICON_INTERNAL (-1000)  /* offset of icon_internal in set_class_info, beside GCLP_* */
 
 typedef volatile struct
 {
@@ -4374,4 +4392,21 @@ struct fd_desc
     VARARG(obj_attr,object_attributes); /* object attributes */
 @REPLY
     obj_handle_t        handle;         /* handle to the ALPC port */
+@END
+
+
+/* Publish a static icon once; only its owning client may supply pixels. */
+@REQ(set_shared_icon)
+    user_handle_t  handle;
+    VARARG(data,bytes);
+@END
+
+
+/* Validate a global icon handle; optionally retrieve its immutable snapshot. */
+@REQ(get_shared_icon)
+    user_handle_t  handle;
+@REPLY
+    user_handle_t  handle;        /* full handle, including generation */
+    data_size_t    size;
+    VARARG(data,bytes);
 @END
