@@ -52,6 +52,7 @@
 
 #include "wine/debug.h"
 #include "wine/server.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(x11drv);
 WINE_DECLARE_DEBUG_CHANNEL(systray);
@@ -3358,8 +3359,11 @@ void X11DRV_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UIN
         return;
     }
 
-    /* don't change position if we are about to minimize or maximize a managed window */
-    if (!(data->managed && (swp_flags & SWP_STATECHANGED) && (new_style & (WS_MINIMIZE|WS_MAXIMIZE))))
+    /* Minimize remains WM-managed. The external shell allows the owner thread's
+     * maximized position/size, including application WM_GETMINMAXINFO limits. */
+    if (!(data->managed && (swp_flags & SWP_STATECHANGED) &&
+          ((new_style & WS_MINIMIZE) ||
+           ((new_style & WS_MAXIMIZE) && !win4wine_external_shell()))))
     {
         sync_window_position( data, swp_flags, &old_rects );
 #ifdef HAVE_LIBXSHAPE
