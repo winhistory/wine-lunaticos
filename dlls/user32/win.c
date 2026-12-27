@@ -21,10 +21,12 @@
 #include "ntstatus.h"
 #include "user_private.h"
 #include "controls.h"
+#include "commctrl.h"
 #include "winver.h"
 #include "wine/asm.h"
 #include "wine/exception.h"
 #include "wine/debug.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(win);
 
@@ -285,6 +287,14 @@ HWND WIN_CreateWindowEx( CREATESTRUCTW *cs, LPCWSTR className, HINSTANCE module,
           cs->dwExStyle, cs->style, cs->x, cs->y, cs->cx, cs->cy,
           cs->hwndParent, cs->hMenu, cs->hInstance, cs->lpCreateParams );
     if(TRACE_ON(win)) dump_window_styles( cs->style, cs->dwExStyle );
+
+    /* Native XP rebar initialization with unspecified alignment can move the
+     * control to its original bottom edge before adding CCS_TOP. Give it the
+     * documented default up front in the opt-in external shell. */
+    if (!IS_INTRESOURCE(className) && !wcsicmp(className, L"ReBarWindow32")
+        && (cs->style & WS_CHILD) && !(cs->style & (CCS_TOP | CCS_NOMOVEY))
+        && win4wine_external_shell())
+        cs->style |= CCS_TOP;
 
     /* Fix the styles for MDI children */
     if (cs->dwExStyle & WS_EX_MDICHILD)
