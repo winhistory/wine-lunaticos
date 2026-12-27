@@ -207,6 +207,48 @@ static ULONG_PTR get_menu_nameA( HWND hwnd )
     return (ULONG_PTR)menu_nameA( menu_name );
 }
 
+/* XP's comctl32 loaded from beside the program (Wine patch 0149) registers its
+ * classes without a version and has no RegisterClassNameW. As there, programs
+ * in the system directories are not beside it, nor is Wine's own file, and in
+ * the Windows directory only rundll32 is. */
+static BOOL shell_comctl32_beside_exe(void)
+{
+    static int beside = -1;
+    if (beside == -1)
+    {
+        static const char signature[] = "Wine builtin DLL";
+        WCHAR path[MAX_PATH], system[MAX_PATH], *slash;
+        DWORD length = GetModuleFileNameW( NULL, path, ARRAY_SIZE(path) - 13 );
+        beside = 0;
+        if (win4wine_shell() == WIN4WINE_SHELL_XP && length && length < ARRAY_SIZE(path) - 13 &&
+            (slash = wcsrchr( path, '\\' )))
+        {
+            char header[0x40 + sizeof(signature)];
+            DWORD read;
+            HANDLE file;
+            *slash = 0;
+            if (GetSystemDirectoryW( system, ARRAY_SIZE(system) ) && !wcsicmp( path, system )) return FALSE;
+            if ((length = GetWindowsDirectoryW( system, ARRAY_SIZE(system) - 10 )) && length < ARRAY_SIZE(system) - 10)
+            {
+                if (!wcsicmp( path, system ) && wcsicmp( slash + 1, L"rundll32.exe" )) return FALSE;
+                /* not GetSystemWow64Directory: it fails where WOW64 is hidden (0023, L0044) */
+                lstrcatW( system, L"\\syswow64" );
+                if (!wcsicmp( path, system )) return FALSE;
+            }
+            lstrcpyW( slash, L"\\comctl32.dll" );
+            file = CreateFileW( path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, 0 );
+            if (file != INVALID_HANDLE_VALUE)
+            {
+                if (ReadFile( file, header, sizeof(header), &read, NULL ) && read == sizeof(header) &&
+                    header[0] == 'M' && header[1] == 'Z')
+                    beside = memcmp( header + 0x40, signature, sizeof(signature) - 1 ) != 0;
+                CloseHandle( file );
+            }
+        }
+    }
+    return beside;
+}
+
 void get_class_version( UNICODE_STRING *name, UNICODE_STRING *version, BOOL load )
 {
     ACTCTX_SECTION_KEYED_DATA data = {.cbSize = sizeof(data)};
@@ -216,6 +258,9 @@ void get_class_version( UNICODE_STRING *name, UNICODE_STRING *version, BOOL load
     memset( version, 0, sizeof(*version) );
 
     if (IS_INTRESOURCE( name->Buffer ) || is_builtin_class( name->Buffer )) return;
+    /* A module's manifest would name Wine's versioned common controls, which
+     * XP's copy beside the program does not register: keep the plain name. */
+    if (is_comctl32_class( name->Buffer ) && shell_comctl32_beside_exe()) return;
 
     if (!RtlFindActivationContextSectionString( 0, NULL, ACTIVATION_CONTEXT_SECTION_WINDOW_CLASS_REDIRECTION, name, &data ))
     {
