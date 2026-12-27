@@ -31,14 +31,17 @@
 #include "commdlg.h"
 #include "cdlg.h"
 #include "filedlgbrowser.h"
+#include "navbar7.h"
 
 #include "wine/debug.h"
 #include "wine/list.h"
+#include "wine/win4wine.h"
 
 #define IDC_NAV_TOOLBAR      200
 #define IDC_NAVBACK          201
 #define IDC_NAVFORWARD       202
 #define IDC_NAVUP            203
+#define IDC_SIZEGRIP         204
 
 #include <initguid.h>
 /* This seems to be another version of IID_IFileDialogCustomize. If
@@ -147,6 +150,11 @@ typedef struct FileDialogImpl {
     GUID client_guid;
 
     HANDLE user_actctx;
+
+    /* win4wine: the Windows 7 shell's session (Windows 7's navigation bar and layout) */
+    BOOL win7;
+    HWND navbar;
+    HFONT hfont_win7;
 } FileDialogImpl;
 
 /**************************************************************************
@@ -1751,6 +1759,58 @@ static BOOL update_open_dropdown(FileDialogImpl *This)
     return show;
 }
 
+/* win4wine: the bottom of Windows 7's dialog (measured at 96 dpi): buttons 30 high, at
+ * least 86 wide, 15 apart, 17 from the right and 14 from the bottom; the name box 27
+ * high, 7 above them, its label ending at 193 */
+static int text_width(HWND hwnd)
+{
+    WCHAR text[256];
+    SIZE size = {0};
+    HFONT font;
+    HDC hdc;
+
+    GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
+    hdc = GetDC(hwnd);
+    font = SelectObject(hdc, (HFONT)SendMessageW(hwnd, WM_GETFONT, 0, 0));
+    GetTextExtentPoint32W(hdc, text, lstrlenW(text), &size);
+    SelectObject(hdc, font);
+    ReleaseDC(hwnd, hdc);
+    return size.cx;
+}
+
+static void win7_bottom_layout(FileDialogImpl *This, const RECT *dialog_rc, BOOL show_dropdown, RECT *open_rc,
+                               RECT *dropdown_rc, RECT *cancel_rc, RECT *filetype_rc, RECT *filename_rc,
+                               RECT *label_rc)
+{
+#define S(v) MulDiv((v), This->dpi_x, USER_DEFAULT_SCREEN_DPI)
+    int height = S(30), right = dialog_rc->right - S(17), bottom = dialog_rc->bottom - S(14), width;
+    HWND hwnd;
+
+    width = (hwnd = GetDlgItem(This->dlg_hwnd, IDCANCEL)) ? max(S(86), text_width(hwnd) + S(34)) : S(86);
+    SetRect(cancel_rc, right - width, bottom - height, right, bottom);
+    if(show_dropdown)
+        SetRect(dropdown_rc, cancel_rc->left - S(15) - S(17), cancel_rc->top, cancel_rc->left - S(15), bottom);
+    else
+        SetRect(dropdown_rc, cancel_rc->left - S(15), cancel_rc->top, cancel_rc->left - S(15), bottom);
+    width = (hwnd = GetDlgItem(This->dlg_hwnd, IDOK)) ? max(S(86), text_width(hwnd) + S(42)) : S(86);
+    SetRect(open_rc, dropdown_rc->left - width, cancel_rc->top, dropdown_rc->left, bottom);
+
+    bottom = cancel_rc->top - S(7);
+    if(This->filterspec_count && (hwnd = GetDlgItem(This->dlg_hwnd, IDC_FILETYPE)))
+    {
+        RECT rc;
+        GetWindowRect(hwnd, &rc);
+        width = rc.right - rc.left;
+        SetRect(filetype_rc, right - width, bottom - (rc.bottom - rc.top), right, bottom);
+        right = filetype_rc->left - S(7);
+    }
+    else
+        SetRect(filetype_rc, right, bottom, right, bottom);
+    SetRect(label_rc, S(8), bottom - S(27), S(193), bottom);
+    SetRect(filename_rc, S(200), bottom - S(27), max(right, S(260)), bottom);
+#undef S
+}
+
 static void update_layout(FileDialogImpl *This)
 {
     HDWP hdwp;
@@ -1886,11 +1946,17 @@ static void update_layout(FileDialogImpl *This)
     }
 
     hwnd = GetDlgItem(This->dlg_hwnd, IDC_NAV_TOOLBAR);
-    if(hwnd)
+    if(This->navbar)
+        SetRect(&toolbar_rc, 0, 0, dialog_rc.right, navbar7_height(This->dlg_hwnd));
+    else if(hwnd)
     {
         GetWindowRect(hwnd, &toolbar_rc);
         MapWindowPoints(NULL, This->dlg_hwnd, (POINT*)&toolbar_rc, 2);
     }
+
+    if(This->navbar)
+        win7_bottom_layout(This, &dialog_rc, show_dropdown, &open_rc, &dropdown_rc, &cancel_rc,
+                           &filetype_rc, &filename_rc, &filenamelabel_rc);
 
     /* The custom controls */
     customctrls_rc.left = dialog_rc.left + hspacing;
@@ -1904,13 +1970,30 @@ static void update_layout(FileDialogImpl *This)
     ebrowser_rc.top = toolbar_rc.bottom + vspacing;
     ebrowser_rc.right = dialog_rc.right - hspacing;
     ebrowser_rc.bottom = customctrls_rc.top - vspacing;
+    if(This->navbar)
+    {
+        /* Windows 7: the browser fills the width, right below the navigation bar */
+        ebrowser_rc.left = 0;
+        ebrowser_rc.right = dialog_rc.right;
+        ebrowser_rc.top = toolbar_rc.bottom;
+        ebrowser_rc.bottom = customctrls_rc.top - MulDiv(8, This->dpi_y, USER_DEFAULT_SCREEN_DPI);
+    }
 
     /****
      * Move everything to the right place.
      */
 
     /* FIXME: The Save Dialog uses a slightly different layout. */
-    hdwp = BeginDeferWindowPos(7);
+    hdwp = BeginDeferWindowPos(9);
+
+    if(hdwp && This->navbar && (hwnd = GetDlgItem(This->dlg_hwnd, IDC_SIZEGRIP)))
+        DeferWindowPos(hdwp, hwnd, NULL, dialog_rc.right - GetSystemMetrics(SM_CXVSCROLL),
+                       dialog_rc.bottom - GetSystemMetrics(SM_CYHSCROLL), 0, 0,
+                       SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
+    if(hdwp && This->navbar)
+        DeferWindowPos(hdwp, This->navbar, NULL, toolbar_rc.left, toolbar_rc.top,
+                       toolbar_rc.right - toolbar_rc.left, toolbar_rc.bottom - toolbar_rc.top,
+                       SWP_NOZORDER | SWP_NOACTIVATE);
 
     if(hdwp && This->peb)
         IExplorerBrowser_SetRect(This->peb, &hdwp, ebrowser_rc);
@@ -1932,20 +2015,22 @@ static void update_layout(FileDialogImpl *This)
                        SWP_NOZORDER | SWP_NOACTIVATE);
 
     if(hdwp && (hwnd = GetDlgItem(This->dlg_hwnd, IDC_FILENAMESTATIC)) )
-        DeferWindowPos(hdwp, hwnd, NULL, filenamelabel_rc.left, filenamelabel_rc.top, 0, 0,
-                       SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
+        DeferWindowPos(hdwp, hwnd, NULL, filenamelabel_rc.left, filenamelabel_rc.top,
+                       filenamelabel_rc.right - filenamelabel_rc.left, filenamelabel_rc.bottom - filenamelabel_rc.top,
+                       SWP_NOZORDER | SWP_NOACTIVATE | (This->navbar ? 0 : SWP_NOSIZE));
 
     if(hdwp && (hwnd = GetDlgItem(This->dlg_hwnd, IDOK)) )
-        DeferWindowPos(hdwp, hwnd, NULL, open_rc.left, open_rc.top, 0, 0,
-                       SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
+        DeferWindowPos(hdwp, hwnd, NULL, open_rc.left, open_rc.top, open_rc.right - open_rc.left, open_rc.bottom - open_rc.top,
+                       SWP_NOZORDER | SWP_NOACTIVATE | (This->navbar ? 0 : SWP_NOSIZE));
 
     if(hdwp && This->hmenu_opendropdown && (hwnd = GetDlgItem(This->dlg_hwnd, psh1)))
-        DeferWindowPos(hdwp, hwnd, NULL, dropdown_rc.left, dropdown_rc.top, 0, 0,
-                       SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
+        DeferWindowPos(hdwp, hwnd, NULL, dropdown_rc.left, dropdown_rc.top,
+                       dropdown_rc.right - dropdown_rc.left, dropdown_rc.bottom - dropdown_rc.top,
+                       SWP_NOZORDER | SWP_NOACTIVATE | (This->navbar ? 0 : SWP_NOSIZE));
 
     if(hdwp && (hwnd = GetDlgItem(This->dlg_hwnd, IDCANCEL)) )
-        DeferWindowPos(hdwp, hwnd, NULL, cancel_rc.left, cancel_rc.top, 0, 0,
-                       SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
+        DeferWindowPos(hdwp, hwnd, NULL, cancel_rc.left, cancel_rc.top, cancel_rc.right - cancel_rc.left, cancel_rc.bottom - cancel_rc.top,
+                       SWP_NOZORDER | SWP_NOACTIVATE | (This->navbar ? 0 : SWP_NOSIZE));
 
     if(hdwp)
         EndDeferWindowPos(hdwp);
@@ -2111,6 +2196,59 @@ static LRESULT CALLBACK dropdown_subclass_proc(HWND hwnd, UINT umessage, WPARAM 
     return CallWindowProcW((WNDPROC)GetPropW(hwnd, L"itemdlg_oldwndproc"), hwnd, umessage, wparam, lparam);
 }
 
+/* win4wine: Windows 7's dialog: its navigation bar, no Help button in the caption, and
+ * "Folder:" and Select Folder when folders are picked. */
+static void init_win7(FileDialogImpl *This)
+{
+    WCHAR text[64];
+    HWND hitem;
+    int width, height;
+    RECT rc;
+
+    SetWindowLongW(This->dlg_hwnd, GWL_EXSTYLE, GetWindowLongW(This->dlg_hwnd, GWL_EXSTYLE) & ~WS_EX_CONTEXTHELP);
+    SetWindowPos(This->dlg_hwnd, NULL, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+
+    /* Windows 7's dialog: the message font (Segoe UI or Meiryo UI 9pt), 640x478 */
+    if((This->hfont_win7 = navbar7_message_font(This->dpi_y)))
+    {
+        HWND child;
+        SendMessageW(This->dlg_hwnd, WM_SETFONT, (WPARAM)This->hfont_win7, FALSE);
+        for(child = GetWindow(This->dlg_hwnd, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT))
+            if(child != This->cctrls_hwnd && GetParent(child) == This->dlg_hwnd)
+                SendMessageW(child, WM_SETFONT, (WPARAM)This->hfont_win7, FALSE);
+    }
+    GetWindowRect(This->dlg_hwnd, &rc);
+    width = MulDiv(640, This->dpi_x, USER_DEFAULT_SCREEN_DPI);
+    height = MulDiv(478, This->dpi_y, USER_DEFAULT_SCREEN_DPI);
+    SetWindowPos(This->dlg_hwnd, NULL, (rc.left + rc.right - width) / 2, (rc.top + rc.bottom - height) / 2,
+                 width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+
+    if((hitem = GetDlgItem(This->dlg_hwnd, IDC_FILENAMESTATIC)))
+        SetWindowLongW(hitem, GWL_STYLE, GetWindowLongW(hitem, GWL_STYLE) | SS_CENTERIMAGE);
+    CreateWindowExW(0, L"ScrollBar", NULL, WS_CHILD | WS_VISIBLE | SBS_SIZEGRIP | SBS_SIZEBOXBOTTOMRIGHTALIGN,
+                    0, 0, GetSystemMetrics(SM_CXVSCROLL), GetSystemMetrics(SM_CYHSCROLL), This->dlg_hwnd,
+                    (HMENU)IDC_SIZEGRIP, COMDLG32_hInstance, NULL);
+
+    This->navbar = navbar7_create(This->dlg_hwnd, IDC_NAV_TOOLBAR, This->peb);
+    if(This->navbar && This->psi_folder)
+    {
+        PIDLIST_ABSOLUTE pidl;
+        if(SUCCEEDED(SHGetIDListFromObject((IUnknown*)This->psi_folder, &pidl)))
+        {
+            navbar7_set_folder(This->navbar, pidl);
+            ILFree(pidl);
+        }
+    }
+
+    if(!(This->options & FOS_PICKFOLDERS) || This->dlg_type != ITEMDLG_TYPE_OPEN)
+        return;
+    if(!This->custom_okbutton && LoadStringW(COMDLG32_hInstance, IDS_SELECT_FOLDER, text, ARRAY_SIZE(text)))
+        This->custom_okbutton = StrDupW(text);
+    if(!This->custom_filenamelabel && LoadStringW(COMDLG32_hInstance, IDS_FOLDER_LABEL, text, ARRAY_SIZE(text)))
+        This->custom_filenamelabel = StrDupW(text);
+}
+
 static LRESULT on_wm_initdialog(HWND hwnd, LPARAM lParam)
 {
     FileDialogImpl *This = (FileDialogImpl*)lParam;
@@ -2196,7 +2334,10 @@ static LRESULT on_wm_initdialog(HWND hwnd, LPARAM lParam)
 
     ctrl_container_reparent(This, This->dlg_hwnd);
     init_explorerbrowser(This);
-    init_toolbar(This, hwnd);
+    if(This->win7)
+        init_win7(This);
+    else
+        init_toolbar(This, hwnd);
     update_control_text(This);
     update_layout(This);
 
@@ -2240,6 +2381,9 @@ static LRESULT on_wm_destroy(FileDialogImpl *This)
 
     ctrl_container_reparent(This, NULL);
     This->dlg_hwnd = NULL;
+    This->navbar = NULL;
+    DeleteObject(This->hfont_win7);
+    This->hfont_win7 = NULL;
 
     DeleteObject(This->hfont_opendropdown);
     This->hfont_opendropdown = NULL;
@@ -3596,6 +3740,8 @@ static HRESULT WINAPI IExplorerBrowserEvents_fnOnNavigationComplete(IExplorerBro
         ERR("Failed to get the current folder.\n");
         This->psi_folder = NULL;
     }
+    if(This->navbar)
+        navbar7_set_folder(This->navbar, pidlFolder);
 
     events_OnFolderChange(This);
 
@@ -3650,6 +3796,39 @@ static ULONG WINAPI IServiceProvider_fnRelease(IServiceProvider *iface)
     return IFileDialog2_Release(&This->IFileDialog2_iface);
 }
 
+/* win4wine: Windows 7's dialog shows the navigation pane only (no details or preview pane,
+ * nor their buttons) */
+static HRESULT WINAPI pane_visibility_QueryInterface(IExplorerPaneVisibility *iface, REFIID riid, void **ppv)
+{
+    if(IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IExplorerPaneVisibility))
+    {
+        *ppv = iface;
+        return S_OK;
+    }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG WINAPI pane_visibility_AddRef(IExplorerPaneVisibility *iface) { return 2; }
+static ULONG WINAPI pane_visibility_Release(IExplorerPaneVisibility *iface) { return 1; }
+
+static HRESULT WINAPI pane_visibility_GetPaneState(IExplorerPaneVisibility *iface, REFEXPLORERPANE pane,
+                                                   EXPLORERPANESTATE *state)
+{
+    if(IsEqualGUID(pane, &EP_DetailsPane) || IsEqualGUID(pane, &EP_PreviewPane))
+        *state = EPS_DEFAULT_OFF | EPS_FORCE;
+    else
+        *state = EPS_DONTCARE;
+    return S_OK;
+}
+
+static const IExplorerPaneVisibilityVtbl vt_pane_visibility = {
+    pane_visibility_QueryInterface,
+    pane_visibility_AddRef,
+    pane_visibility_Release,
+    pane_visibility_GetPaneState
+};
+
 static HRESULT WINAPI IServiceProvider_fnQueryService(IServiceProvider *iface,
                                                       REFGUID guidService,
                                                       REFIID riid, void **ppv)
@@ -3663,6 +3842,13 @@ static HRESULT WINAPI IServiceProvider_fnQueryService(IServiceProvider *iface,
         hr = IExplorerBrowser_QueryInterface(This->peb, riid, ppv);
     else if(IsEqualGUID(guidService, &SID_SExplorerBrowserFrame))
         hr = IFileDialog2_QueryInterface(&This->IFileDialog2_iface, riid, ppv);
+    else if(IsEqualGUID(guidService, &SID_ExplorerPaneVisibility) && This->win7 &&
+            IsEqualIID(riid, &IID_IExplorerPaneVisibility))
+    {
+        static IExplorerPaneVisibility pane_visibility = { &vt_pane_visibility };
+        *ppv = &pane_visibility;
+        hr = S_OK;
+    }
     else if((IsEqualIID(riid, &IID_IFolderView) || IsEqualIID(riid, &IID_IFolderView2)) && This->peb)
     {
         hr = IExplorerBrowser_GetCurrentView(This->peb, riid, ppv);
@@ -4877,9 +5063,16 @@ static HRESULT FileDialog_constructor(IUnknown *pUnkOuter, REFIID riid, void **p
 
     /* FIXME: The default folder setting should be restored for the
      * application if it was previously set. */
-    SHGetDesktopFolder(&psf);
-    SHGetItemFromObject((IUnknown*)psf, &IID_IShellItem, (void**)&fdimpl->psi_defaultfolder);
-    IShellFolder_Release(psf);
+    /* win4wine: Windows 7 starts in the Documents library; its view needs Windows
+     * Search's folder, so here the Documents folder */
+    fdimpl->win7 = win4wine_shell() == WIN4WINE_SHELL_WIN7;
+    if(!fdimpl->win7 || FAILED(SHGetKnownFolderItem(&FOLDERID_Documents, 0, NULL, &IID_IShellItem,
+                                                    (void**)&fdimpl->psi_defaultfolder)))
+    {
+        SHGetDesktopFolder(&psf);
+        SHGetItemFromObject((IUnknown*)psf, &IID_IShellItem, (void**)&fdimpl->psi_defaultfolder);
+        IShellFolder_Release(psf);
+    }
 
     hr = init_custom_controls(fdimpl);
     if(FAILED(hr))
