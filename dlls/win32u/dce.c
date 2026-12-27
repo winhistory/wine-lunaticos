@@ -31,6 +31,7 @@
 #include "wine/opengl_driver.h"
 #include "wine/server.h"
 #include "wine/debug.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(win);
 
@@ -530,7 +531,7 @@ static BOOL update_surface_shape( struct window_surface *surface, const RECT *re
         return clear_surface_shape( surface );
 }
 
-static void *window_surface_get_color( struct window_surface *surface, BITMAPINFO *info )
+void *window_surface_get_color( struct window_surface *surface, BITMAPINFO *info )
 {
     struct bitblt_coords coords = {0};
     struct gdi_image_bits gdi_bits;
@@ -864,6 +865,24 @@ static void update_visible_region( struct dce *dce )
     } while (status == STATUS_BUFFER_OVERFLOW);
 
     if (status || !vis_rgn) return;
+
+    /* Windows reads the screen through the DC of a top-level window that is not shown
+     * yet, while its empty visible region keeps drawing out. Wine read the window's own
+     * unmapped X window (black). See also copy_screen_to_new_surface. */
+    if (win4wine_external_shell() && top_win && top_win != get_desktop_window() &&
+        !(get_window_long( top_win, GWL_STYLE ) & (WS_VISIBLE | WS_CHILD)))
+    {
+        UINT dpi = get_dpi_for_window( top_win );
+        RECT screen = map_rect_virt_to_raw( get_virtual_screen_rect( 0, MDT_DEFAULT ), dpi ), empty;
+        RECT window_rect = map_rect_virt_to_raw( win_rect, dpi );
+
+        user_driver->pGetDC( dce->hdc, dce->hwnd, get_desktop_window(), &window_rect, &screen, flags );
+        if (dce->clip_rgn) NtGdiCombineRgn( vis_rgn, vis_rgn, dce->clip_rgn,
+                                            (flags & DCX_INTERSECTRGN) ? RGN_AND : RGN_DIFF );
+        SetRectEmpty( &empty );
+        set_visible_region( dce->hdc, vis_rgn, &win_rect, &empty, NULL, dpi, get_win_monitor_scale( top_win ) );
+        return;
+    }
 
     if (dce->clip_rgn) NtGdiCombineRgn( vis_rgn, vis_rgn, dce->clip_rgn,
                                         (flags & DCX_INTERSECTRGN) ? RGN_AND : RGN_DIFF );
