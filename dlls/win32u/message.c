@@ -2315,6 +2315,9 @@ static LRESULT handle_internal_message( HWND hwnd, UINT msg, WPARAM wparam, LPAR
             set_foreground_window( hwnd, FALSE, TRUE );
         return ret;
     }
+    case WM_WINE_DESKWALLPAPER:
+        reload_desk_wallpaper( hwnd );
+        return 0;
     case WM_WINE_SETPIXELFORMAT:
         set_window_pixel_format( hwnd, wparam, lparam );
         return 0;

@@ -6221,11 +6221,39 @@ void sysparams_init(void)
     if (win4wine_external_shell()) NtUserSetProcessDpiAwarenessContext( NTUSER_DPI_SYSTEM_AWARE, 0 );
 }
 
+/* win4wine: raised whenever this process learns of a new wallpaper, so that
+ * PaintDesktop also loads a new WallpaperStyle with the same picture. */
+static LONG desk_wallpaper_serial;
+
 static BOOL update_desktop_wallpaper(void)
 {
     /* FIXME: move implementation from user32 */
     entry_DESKWALLPAPER.hdr.loaded = entry_DESKPATTERN.hdr.loaded = FALSE;
+    InterlockedIncrement( &desk_wallpaper_serial );
     return TRUE;
+}
+
+/* win4wine: the external shell paints the desktop in its own process
+ * (PaintDesktop), which keeps the wallpaper it read first; Windows keeps one
+ * wallpaper for the desktop and repaints the desktop when it is set. */
+static void notify_shell_wallpaper(void)
+{
+    HWND shell;
+
+    if (!win4wine_external_shell()) return;
+    if (!(shell = get_shell_window()) && !(shell = get_progman_window())) return;
+    send_notify_message( shell, WM_WINE_DESKWALLPAPER, 0, 0, FALSE );
+}
+
+/* WM_WINE_DESKWALLPAPER, in the shell window's thread. XP's shell paints the
+ * desktop itself: a wallpaper over no wallpaper shows only once it has had a
+ * WM_SETTINGCHANGE for it, which on Windows it gets from the program that set
+ * the wallpaper or never needs, as the desktop window paints the wallpaper. */
+void reload_desk_wallpaper( HWND hwnd )
+{
+    update_desktop_wallpaper();
+    send_message( hwnd, WM_SETTINGCHANGE, SPI_SETDESKWALLPAPER, 0 );
+    NtUserRedrawWindow( hwnd, NULL, 0, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN );
 }
 
 /***********************************************************************
@@ -6395,10 +6423,12 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
     case SPI_SETDESKWALLPAPER:
         if (!ptr || set_entry( &entry_DESKWALLPAPER, val, ptr, winini ))
             ret = update_desktop_wallpaper();
+        if (ret && ptr) notify_shell_wallpaper();
         break;
     case SPI_SETDESKPATTERN:
         if (!ptr || set_entry( &entry_DESKPATTERN, val, ptr, winini ))
             ret = update_desktop_wallpaper();
+        if (ret && ptr) notify_shell_wallpaper();
         break;
     case SPI_GETKEYBOARDDELAY:
         ret = get_entry( &entry_KEYBOARDDELAY, val, ptr );
@@ -7807,6 +7837,9 @@ ULONG_PTR WINAPI NtUserCallNoParam( ULONG code )
     case NtUserCallNoParam_DisplayModeChanged:
         display_mode_changed( FALSE );
         return TRUE;
+
+    case NtUserCallNoParam_GetDeskWallpaperSerial:
+        return ReadNoFence( &desk_wallpaper_serial );
 
     case NtUserCallNoParam_WorkAreaChanged:
     {
