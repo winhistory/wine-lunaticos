@@ -21,6 +21,7 @@
  */
 
 #include <stdarg.h>
+#include <stddef.h>
 
 #include "ntstatus.h"
 #include "windef.h"
@@ -42,6 +43,135 @@ static DWORD set_error_from_status( NTSTATUS status )
     return error;
 }
 
+/* the header of a stream without its name */
+#define STREAM_HEADER_SIZE offsetof( WIN32_STREAM_ID, cStreamName )
+
+#define BACKUP_SECURITY_INFO (OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION)
+
+enum backup_phase { PHASE_SECURITY, PHASE_DATA, PHASE_DONE };
+
+/* what BackupRead or BackupWrite keep between calls */
+struct backup_context
+{
+    BOOL                 writing;
+    enum backup_phase    phase;        /* reading: the stream that comes next */
+    WIN32_STREAM_ID      header;
+    DWORD                header_pos;   /* bytes of the header done; the name follows it */
+    ULONGLONG            pos;          /* bytes of the stream's data done */
+    ULONGLONG            offset;       /* where the stream's data starts in the file */
+    SECURITY_DESCRIPTOR *sd;
+    BYTE                 sparse[sizeof(LARGE_INTEGER)];
+};
+
+static void free_backup_context( void **context )
+{
+    struct backup_context *ctx = *context;
+
+    if (!ctx) return;
+    HeapFree( GetProcessHeap(), 0, ctx->sd );
+    HeapFree( GetProcessHeap(), 0, ctx );
+    *context = NULL;
+}
+
+static struct backup_context *get_backup_context( void **context, BOOL writing )
+{
+    struct backup_context *ctx = *context;
+
+    if (!ctx)
+    {
+        if (!(ctx = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*ctx) )))
+        {
+            SetLastError( ERROR_NOT_ENOUGH_MEMORY );
+            return NULL;
+        }
+        ctx->writing = writing;
+        /* a reader starts behind an empty stream, a writer with a header */
+        if (!writing) ctx->header_pos = STREAM_HEADER_SIZE;
+        *context = ctx;
+    }
+    if (ctx->writing != writing)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return NULL;
+    }
+    return ctx;
+}
+
+/* one transfer at an offset, for a handle of either kind */
+static BOOL transfer_at( HANDLE file, ULONGLONG offset, void *buffer, DWORD size, DWORD *done, BOOL write )
+{
+    OVERLAPPED ov = {0};
+    BOOL ret;
+
+    *done = 0;
+    ov.Offset = offset;
+    ov.OffsetHigh = offset >> 32;
+    if (!(ov.hEvent = CreateEventW( NULL, TRUE, FALSE, NULL ))) return FALSE;
+    if (write) ret = WriteFile( file, buffer, size, done, &ov );
+    else ret = ReadFile( file, buffer, size, done, &ov );
+    if (!ret && GetLastError() == ERROR_IO_PENDING) ret = GetOverlappedResult( file, &ov, done, TRUE );
+    if (!ret && !write && GetLastError() == ERROR_HANDLE_EOF) ret = TRUE;
+    CloseHandle( ov.hEvent );
+    return ret;
+}
+
+/* prepares the header of the next stream that the file has; FALSE with ERROR_SUCCESS after the last */
+static BOOL next_backup_stream( HANDLE file, struct backup_context *ctx, BOOL security )
+{
+    BY_HANDLE_FILE_INFORMATION info;
+    NTSTATUS status;
+    ULONG size = 0;
+
+    memset( &ctx->header, 0, sizeof(ctx->header) );
+    if (ctx->phase == PHASE_SECURITY)
+    {
+        ctx->phase = PHASE_DATA;
+        if (security)
+        {
+            HeapFree( GetProcessHeap(), 0, ctx->sd );
+            ctx->sd = NULL;
+            while ((status = NtQuerySecurityObject( file, BACKUP_SECURITY_INFO, ctx->sd, size, &size ))
+                   == STATUS_BUFFER_TOO_SMALL)
+            {
+                HeapFree( GetProcessHeap(), 0, ctx->sd );
+                if (!(ctx->sd = HeapAlloc( GetProcessHeap(), 0, size )))
+                {
+                    status = STATUS_NO_MEMORY;
+                    break;
+                }
+            }
+            if (status)
+            {
+                ctx->phase = PHASE_SECURITY;
+                set_error_from_status( status );
+                return FALSE;
+            }
+            ctx->header.dwStreamId = BACKUP_SECURITY_DATA;
+            ctx->header.dwStreamAttributes = STREAM_CONTAINS_SECURITY;
+            ctx->header.Size.QuadPart = RtlLengthSecurityDescriptor( ctx->sd );
+            ctx->header_pos = 0;
+            ctx->pos = 0;
+            return TRUE;
+        }
+    }
+    if (ctx->phase == PHASE_DATA)
+    {
+        if (!GetFileInformationByHandle( file, &info )) return FALSE;
+        ctx->phase = PHASE_DONE;
+        if (!(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && (info.nFileSizeHigh || info.nFileSizeLow))
+        {
+            ctx->header.dwStreamId = BACKUP_DATA;
+            ctx->header.Size.u.LowPart = info.nFileSizeLow;
+            ctx->header.Size.u.HighPart = info.nFileSizeHigh;
+            ctx->header_pos = 0;
+            ctx->pos = 0;
+            return TRUE;
+        }
+    }
+    SetLastError( ERROR_SUCCESS );
+    return FALSE;
+}
+
 /************************************************************************
  *		BackupRead  (KERNEL32.@)
  *
@@ -50,10 +180,63 @@ static DWORD set_error_from_status( NTSTATUS status )
 BOOL WINAPI BackupRead( HANDLE file, LPBYTE buffer, DWORD to_read,
     LPDWORD read, BOOL abort, BOOL security, LPVOID *context )
 {
-    FIXME( "(%p, %p, %ld, %p, %d, %d, %p)\n", file, buffer,
+    struct backup_context *ctx;
+    ULONGLONG left;
+    DWORD size;
+
+    TRACE( "(%p, %p, %ld, %p, %d, %d, %p)\n", file, buffer,
            to_read, read, abort, security, context );
-    SetLastError( ERROR_NOT_SUPPORTED );
-    return FALSE;
+
+    if (!context)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    if (abort)
+    {
+        free_backup_context( context );
+        return TRUE;
+    }
+    if (!read || (!buffer && to_read))
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    *read = 0;
+    if (!(ctx = get_backup_context( context, FALSE ))) return FALSE;
+
+    while (*read < to_read)
+    {
+        if (ctx->header_pos < STREAM_HEADER_SIZE)
+        {
+            size = min( to_read - *read, STREAM_HEADER_SIZE - ctx->header_pos );
+            memcpy( buffer + *read, (BYTE *)&ctx->header + ctx->header_pos, size );
+            ctx->header_pos += size;
+            *read += size;
+            continue;
+        }
+        if (!(left = ctx->header.Size.QuadPart - ctx->pos))
+        {
+            if (next_backup_stream( file, ctx, security )) continue;
+            return GetLastError() == ERROR_SUCCESS;
+        }
+        size = min( left, to_read - *read );
+        if (ctx->header.dwStreamId == BACKUP_SECURITY_DATA)
+            memcpy( buffer + *read, (BYTE *)ctx->sd + ctx->pos, size );
+        else
+        {
+            if (!transfer_at( file, ctx->pos, buffer + *read, size, &size, FALSE )) return FALSE;
+            if (!size)
+            {
+                /* shorter than its header says: somebody cut it meanwhile */
+                SetLastError( ERROR_HANDLE_EOF );
+                return FALSE;
+            }
+        }
+        ctx->pos += size;
+        *read += size;
+    }
+    return TRUE;
 }
 
 
@@ -65,12 +248,85 @@ BOOL WINAPI BackupRead( HANDLE file, LPBYTE buffer, DWORD to_read,
 BOOL WINAPI BackupSeek( HANDLE file, DWORD seek_low, DWORD seek_high,
     LPDWORD seeked_low, LPDWORD seeked_high, LPVOID *context )
 {
-    FIXME( "(%p, %ld, %ld, %p, %p, %p)\n", file, seek_low,
+    ULONGLONG left = 0, seek = ((ULONGLONG)seek_high << 32) | seek_low, seeked;
+    struct backup_context *ctx;
+
+    TRACE( "(%p, %ld, %ld, %p, %p, %p)\n", file, seek_low,
            seek_high, seeked_low, seeked_high, context );
-    SetLastError( ERROR_NOT_SUPPORTED );
+
+    if (!context || !(ctx = *context) || !seeked_low || !seeked_high || ctx->writing)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    /* only within the data of a stream, never over a header */
+    if (ctx->header_pos == STREAM_HEADER_SIZE) left = ctx->header.Size.QuadPart - ctx->pos;
+    seeked = min( seek, left );
+    ctx->pos += seeked;
+    *seeked_low = seeked;
+    *seeked_high = seeked >> 32;
+    if (seeked == seek) return TRUE;
+    SetLastError( ERROR_SEEK );
     return FALSE;
 }
 
+
+static BOOL valid_sid_at( const BYTE *base, ULONG size, ULONG offset )
+{
+    const SID *sid = (const SID *)(base + offset);
+
+    if (!offset) return TRUE;
+    if (offset > size || size - offset < offsetof( SID, SubAuthority )) return FALSE;
+    return sid->Revision == SID_REVISION && sid->SubAuthorityCount <= SID_MAX_SUB_AUTHORITIES &&
+           size - offset >= offsetof( SID, SubAuthority[sid->SubAuthorityCount] );
+}
+
+static BOOL valid_acl_at( const BYTE *base, ULONG size, ULONG offset )
+{
+    ACL *acl = (ACL *)(base + offset);
+
+    if (!offset) return TRUE;
+    if (offset > size || size - offset < sizeof(*acl) || acl->AclSize > size - offset) return FALSE;
+    return RtlValidAcl( acl );
+}
+
+/* a backup may be damaged: nothing in the descriptor may lead out of it */
+static BOOL valid_relative_sd( const void *data, ULONG size )
+{
+    const SECURITY_DESCRIPTOR_RELATIVE *sd = data;
+
+    return size >= sizeof(*sd) && sd->Revision == SECURITY_DESCRIPTOR_REVISION &&
+           (sd->Control & SE_SELF_RELATIVE) &&
+           valid_sid_at( data, size, sd->Owner ) && valid_sid_at( data, size, sd->Group ) &&
+           valid_acl_at( data, size, sd->Sacl ) && valid_acl_at( data, size, sd->Dacl );
+}
+
+static BOOL restore_security( HANDLE file, SECURITY_DESCRIPTOR *sd, ULONG size )
+{
+    BOOLEAN present, defaulted;
+    NTSTATUS status;
+    ACL *dacl;
+    PSID sid;
+
+    if (!valid_relative_sd( sd, size ))
+    {
+        SetLastError( ERROR_INVALID_SECURITY_DESCR );
+        return FALSE;
+    }
+    /* the owner and the group first: the list may take away the right to change them. Without the
+     * privilege to give a file away they stay as they are. */
+    if (!RtlGetOwnerSecurityDescriptor( sd, &sid, &defaulted ) && sid &&
+        (status = NtSetSecurityObject( file, OWNER_SECURITY_INFORMATION, sd )))
+        WARN( "owner not restored: %#lx\n", status );
+    if (!RtlGetGroupSecurityDescriptor( sd, &sid, &defaulted ) && sid &&
+        (status = NtSetSecurityObject( file, GROUP_SECURITY_INFORMATION, sd )))
+        WARN( "group not restored: %#lx\n", status );
+
+    if (RtlGetDaclSecurityDescriptor( sd, &present, &dacl, &defaulted ) || !present) return TRUE;
+    if (!(status = NtSetSecurityObject( file, DACL_SECURITY_INFORMATION, sd ))) return TRUE;
+    set_error_from_status( status );
+    return FALSE;
+}
 
 /************************************************************************
  *		BackupWrite  (KERNEL32.@)
@@ -80,10 +336,107 @@ BOOL WINAPI BackupSeek( HANDLE file, DWORD seek_low, DWORD seek_high,
 BOOL WINAPI BackupWrite( HANDLE file, LPBYTE buffer, DWORD to_write,
     LPDWORD written, BOOL abort, BOOL security, LPVOID *context )
 {
-    FIXME( "(%p, %p, %ld, %p, %d, %d, %p)\n", file, buffer,
+    struct backup_context *ctx;
+    ULONGLONG left;
+    DWORD size, id;
+
+    TRACE( "(%p, %p, %ld, %p, %d, %d, %p)\n", file, buffer,
            to_write, written, abort, security, context );
-    SetLastError( ERROR_NOT_SUPPORTED );
-    return FALSE;
+
+    if (!context)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    if (abort)
+    {
+        free_backup_context( context );
+        return TRUE;
+    }
+    if (!written || (!buffer && to_write))
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    *written = 0;
+    if (!(ctx = get_backup_context( context, TRUE ))) return FALSE;
+
+    while (*written < to_write)
+    {
+        if (ctx->header_pos < STREAM_HEADER_SIZE)
+        {
+            size = min( to_write - *written, STREAM_HEADER_SIZE - ctx->header_pos );
+            memcpy( (BYTE *)&ctx->header + ctx->header_pos, buffer + *written, size );
+            ctx->header_pos += size;
+            *written += size;
+            if (ctx->header_pos < STREAM_HEADER_SIZE) break;
+
+            id = ctx->header.dwStreamId;
+            ctx->pos = 0;
+            ctx->offset = 0;
+            if (id < BACKUP_DATA || id > BACKUP_SPARSE_BLOCK || ctx->header.Size.QuadPart < 0 ||
+                (id == BACKUP_SECURITY_DATA && ctx->header.Size.QuadPart > 0x100000))
+            {
+                SetLastError( ERROR_INVALID_DATA );
+                return FALSE;
+            }
+            if (id == BACKUP_SECURITY_DATA)
+            {
+                HeapFree( GetProcessHeap(), 0, ctx->sd );
+                if (!(ctx->sd = HeapAlloc( GetProcessHeap(), 0, ctx->header.Size.QuadPart + 1 )))
+                {
+                    SetLastError( ERROR_NOT_ENOUGH_MEMORY );
+                    return FALSE;
+                }
+            }
+            else if (id != BACKUP_DATA && id != BACKUP_SPARSE_BLOCK)
+                FIXME( "stream type %lu of %s bytes is not restored\n", id,
+                       wine_dbgstr_longlong( ctx->header.Size.QuadPart ));
+        }
+
+        /* the name of an alternate stream */
+        else if (ctx->header_pos < STREAM_HEADER_SIZE + ctx->header.dwStreamNameSize)
+        {
+            size = min( to_write - *written, STREAM_HEADER_SIZE + ctx->header.dwStreamNameSize - ctx->header_pos );
+            ctx->header_pos += size;
+            *written += size;
+        }
+
+        else if ((left = ctx->header.Size.QuadPart - ctx->pos))
+        {
+            size = min( left, to_write - *written );
+            switch (ctx->header.dwStreamId)
+            {
+            case BACKUP_SECURITY_DATA:
+                memcpy( (BYTE *)ctx->sd + ctx->pos, buffer + *written, size );
+                if (size == left && security && !restore_security( file, ctx->sd, ctx->header.Size.QuadPart ))
+                    return FALSE;
+                break;
+            case BACKUP_SPARSE_BLOCK:
+                /* the place of the block comes before its data */
+                if (ctx->pos < sizeof(ctx->sparse))
+                {
+                    size = min( size, sizeof(ctx->sparse) - ctx->pos );
+                    memcpy( ctx->sparse + ctx->pos, buffer + *written, size );
+                    if (ctx->pos + size == sizeof(ctx->sparse))
+                        ctx->offset = ((LARGE_INTEGER *)ctx->sparse)->QuadPart - sizeof(ctx->sparse);
+                    break;
+                }
+                /* fall through */
+            case BACKUP_DATA:
+                if (!transfer_at( file, ctx->offset + ctx->pos, buffer + *written, size, &size, TRUE )) return FALSE;
+                break;
+            }
+            ctx->pos += size;
+            *written += size;
+        }
+
+        if (ctx->header_pos >= STREAM_HEADER_SIZE &&
+            ctx->header_pos == STREAM_HEADER_SIZE + ctx->header.dwStreamNameSize &&
+            ctx->pos == ctx->header.Size.QuadPart)
+            ctx->header_pos = 0;  /* the next header */
+    }
+    return TRUE;
 }
 
 
