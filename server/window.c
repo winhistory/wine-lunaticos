@@ -2897,6 +2897,10 @@ DECL_HANDLER(set_window_pos)
     if (old_visible && is_visible( win ) && (memcmp( &old_client, &win->client_rect, sizeof(old_client) )
         || memcmp( &old_window, &win->window_rect, sizeof(old_window) )))
         update_cursor_pos( win->desktop );
+    /* a top-level window shown or hidden under the cursor changes the window it is
+     * over: that window gets WM_SETCURSOR, as on Windows, and the driver its cursor */
+    else if (is_visible( win ) != old_visible && win->parent && win->parent == win->desktop->top_window)
+        update_cursor_pos( win->desktop );
 
     reply->new_style = win->shared->info.style.ws;
     reply->new_ex_style = win->shared->info.style.ex;
