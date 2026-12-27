@@ -5043,6 +5043,32 @@ void update_window_state( HWND hwnd )
 }
 
 /***********************************************************************
+ *              refit_maximized_window
+ *
+ * A maximized window follows a changed work area, as on Windows (a
+ * taskbar that grows or shrinks resizes the maximized windows).
+ */
+void refit_maximized_window( HWND hwnd )
+{
+    MINMAXINFO minmax;
+    UINT context;
+    RECT rect;
+
+    if (!is_current_thread_window( hwnd )) return;
+    if ((get_window_long( hwnd, GWL_STYLE ) & (WS_MAXIMIZE | WS_MINIMIZE | WS_CHILD)) != WS_MAXIMIZE) return;
+
+    context = set_thread_dpi_awareness_context( get_window_dpi_awareness_context( hwnd ));
+    minmax = get_min_max_info( hwnd );
+    if (get_window_rect( hwnd, &rect, get_thread_dpi() ) &&
+        (rect.left != minmax.ptMaxPosition.x || rect.top != minmax.ptMaxPosition.y ||
+         rect.right - rect.left != minmax.ptMaxSize.x || rect.bottom - rect.top != minmax.ptMaxSize.y))
+        NtUserSetWindowPos( hwnd, 0, minmax.ptMaxPosition.x, minmax.ptMaxPosition.y,
+                            minmax.ptMaxSize.x, minmax.ptMaxSize.y,
+                            SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE );
+    set_thread_dpi_awareness_context( context );
+}
+
+/***********************************************************************
  *              show_window
  *
  * Implementation of ShowWindow and ShowWindowAsync.

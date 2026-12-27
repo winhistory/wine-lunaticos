@@ -44,6 +44,7 @@
 
 #include "wine/server.h"
 #include "wine/debug.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(event);
 WINE_DECLARE_DEBUG_CHANNEL(xdnd);
@@ -1213,6 +1214,61 @@ static void handle_net_active_window( XPropertyEvent *event )
     net_active_window_notify( event->serial, window, event->time );
 }
 
+/* Only the desktop owner publishes shared monitor state. Deduplicate
+ * property contents rather than X event serials: WMs may repeatedly write
+ * identical reservations, and a single update may change both properties. */
+static void handle_work_area_notify( HWND hwnd, XPropertyEvent *event )
+{
+    static struct work_area_property
+    {
+        Atom type;
+        int format;
+        unsigned long count;
+        unsigned char *data;
+        BOOL initialized;
+    } cached[2];
+    Atom atoms[2] = {x11drv_atom(_NET_WORKAREA), x11drv_atom(_GTK_WORKAREAS_D0)};
+    BOOL changed = FALSE;
+    unsigned int i;
+
+    if (!win4wine_external_shell() || event->window != root_window ||
+        hwnd != NtUserGetDesktopWindow() || NtUserGetWindowThread( hwnd, NULL ) != GetCurrentThreadId()) return;
+    for (i = 0; i < ARRAY_SIZE(atoms); i++)
+    {
+        Atom type;
+        int format;
+        unsigned long count, remaining;
+        unsigned char *data = NULL;
+        SIZE_T size;
+
+        if (XGetWindowProperty( event->display, root_window, atoms[i], 0, 4096, False,
+                                AnyPropertyType, &type, &format, &count, &remaining, &data )) continue;
+        /* A work area is a bounded CARDINAL32 array of rectangle tuples.
+         * Property deletion is valid and restores the driver's fallback. */
+        if (remaining || count > 4096 ||
+            (type != None && (type != XA_CARDINAL || format != 32 || count < 4 || count % 4)))
+        {
+            XFree( data );
+            continue;
+        }
+        size = count * sizeof(long);
+        if (!cached[i].initialized || cached[i].type != type || cached[i].format != format ||
+            cached[i].count != count || (size && memcmp( cached[i].data, data, size )))
+        {
+            XFree( cached[i].data );
+            cached[i].type = type;
+            cached[i].format = format;
+            cached[i].count = count;
+            cached[i].data = data;
+            cached[i].initialized = TRUE;
+            changed = TRUE;
+        }
+        else XFree( data );
+    }
+    if (changed && !NtUserCallNoParam( NtUserCallNoParam_WorkAreaChanged ))
+        for (i = 0; i < ARRAY_SIZE(cached); i++) cached[i].initialized = FALSE;
+}
+
 /***********************************************************************
  *           X11DRV_PropertyNotify
  */
@@ -1229,6 +1285,8 @@ static BOOL X11DRV_PropertyNotify( HWND hwnd, XEvent *xev )
     if (event->atom == x11drv_atom(WM_NORMAL_HINTS)) handle_wm_normal_hints_notify( hwnd, event );
     if (event->atom == x11drv_atom(_NET_SUPPORTED)) handle_net_supported_notify( event );
     if (event->atom == x11drv_atom(_NET_ACTIVE_WINDOW)) handle_net_active_window( event );
+    if (event->atom == x11drv_atom(_NET_WORKAREA) || event->atom == x11drv_atom(_GTK_WORKAREAS_D0))
+        handle_work_area_notify( hwnd, event );
 
     return TRUE;
 }

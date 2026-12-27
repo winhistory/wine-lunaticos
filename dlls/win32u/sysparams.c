@@ -35,6 +35,7 @@
 #include "d3dkmdt.h"
 #include "wine/wingdi16.h"
 #include "wine/server.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(system);
 
@@ -295,6 +296,7 @@ union sysparam_all_entry
 
 UINT system_dpi;
 static RECT work_area;
+static BOOL work_area_explicit;
 static DWORD process_layout = ~0u;
 
 static HDC display_dc;
@@ -6475,6 +6477,7 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
         if (!ptr) return FALSE;
         spi_idx = SPI_SETWORKAREA_IDX;
         work_area = *(RECT*)ptr;
+        work_area_explicit = TRUE;
         spi_loaded[spi_idx] = TRUE;
         ret = TRUE;
         break;
@@ -6487,7 +6490,8 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
         if (!ptr) return FALSE;
 
         spi_idx = SPI_SETWORKAREA_IDX;
-        if (!spi_loaded[spi_idx])
+        if (!spi_loaded[spi_idx] ||
+            (win4wine_external_shell() && !work_area_explicit))
         {
             struct monitor *monitor;
 
@@ -7650,6 +7654,29 @@ ULONG_PTR WINAPI NtUserCallNoParam( ULONG code )
     case NtUserCallNoParam_DisplayModeChanged:
         display_mode_changed( FALSE );
         return TRUE;
+
+    case NtUserCallNoParam_WorkAreaChanged:
+    {
+        static const WCHAR emptyW[1];
+        HWND *list;
+
+        if (!win4wine_external_shell() || !update_display_cache( TRUE )) return FALSE;
+        /* Each maximized window refits itself on its own thread. */
+        if ((list = list_window_children( 0 )))
+        {
+            int i;
+            for (i = 0; list[i]; i++)
+                if ((get_window_long( list[i], GWL_STYLE ) & (WS_MAXIMIZE | WS_MINIMIZE)) == WS_MAXIMIZE)
+                    NtUserPostMessage( list[i], WM_WINE_REFIT_MAXIMIZED, 0, 0 );
+            free( list );
+        }
+        /* The screen mode is unchanged. Notify applications only after the
+         * shared monitor work areas have been refreshed. Keep pointer data
+         * in a bounded synchronous call, as for SPIF_SENDCHANGE above. */
+        send_message_timeout( HWND_BROADCAST, WM_SETTINGCHANGE, SPI_SETWORKAREA,
+                              (LPARAM)emptyW, SMTO_ABORTIFHUNG, 200, FALSE );
+        return TRUE;
+    }
 
     /* temporary exports */
     case NtUserExitingThread:
