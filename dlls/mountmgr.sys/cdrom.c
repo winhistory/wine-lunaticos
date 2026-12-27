@@ -181,7 +181,15 @@ NTSTATUS cdrom_open( void *args )
     if ((cdrom->fd = open( params->unix_device, access | O_NONBLOCK )) < 0)
     {
         WARN( "failed to open %s: %s\n", params->unix_device, strerror(errno) );
-        return errno_to_status( errno );
+        /* The device of a disc image belongs to root. Its drive can be opened
+         * all the same, for what needs no device: its properties, ejecting it.
+         * The rest fails with EBADF. */
+        if (!params->unix_device || strncmp( params->unix_device, "/dev/loop", 9 ))
+        {
+            NTSTATUS status = errno_to_status( errno );
+            free( cdrom );
+            return status;
+        }
     }
 
     params->cdrom = cdrom;

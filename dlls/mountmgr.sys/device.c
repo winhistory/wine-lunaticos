@@ -1891,6 +1891,46 @@ done:
     return status;
 }
 
+/* Eject a disc image: a loop device that UDisks2 follows as a CD or DVD drive.
+ * Unmount it and delete the loop device, with UDisks2, which lets the user of
+ * the session do both without a password; the drive goes with the device.
+ * Anything else is left as it is. */
+static NTSTATUS eject_disc_image( struct disk_device *dev )
+{
+    static char udisksctl[] = "udisksctl", unmount[] = "unmount", loop_delete[] = "loop-delete",
+                no_questions[] = "--no-user-interaction", block_device[] = "-b";
+    char *argv[] = { udisksctl, unmount, no_questions, block_device, NULL, NULL };
+    char *device = NULL;
+    BOOL mounted = FALSE;
+    NTSTATUS status = STATUS_NOT_SUPPORTED;
+
+    EnterCriticalSection( &device_section );
+    if ((dev->type == DEVICE_CDROM || dev->type == DEVICE_DVD) && dev->unix_device &&
+        !strncmp( dev->unix_device, "/dev/loop", 9 ))
+    {
+        device = strdup( dev->unix_device );
+        mounted = dev->volume && dev->volume->unix_mount;
+    }
+    LeaveCriticalSection( &device_section );
+    if (!device) return status;
+
+    /* Not within device_section: mountmgr learns of the changes while we wait. */
+    argv[4] = device;
+    if (mounted && __wine_unix_spawnvp( argv, TRUE ))
+    {
+        WARN( "could not unmount %s\n", debugstr_a(device) );
+        status = STATUS_DEVICE_BUSY;
+    }
+    else
+    {
+        argv[1] = loop_delete;
+        status = __wine_unix_spawnvp( argv, TRUE ) ? STATUS_UNSUCCESSFUL : STATUS_SUCCESS;
+        if (status) WARN( "could not delete %s\n", debugstr_a(device) );
+    }
+    free( device );
+    return status;
+}
+
 static NTSTATUS WINAPI disk_ioctl( DEVICE_OBJECT *device, IRP *irp )
 {
     IO_STACK_LOCATION *irpsp = IoGetCurrentIrpStackLocation( irp );
@@ -1901,6 +1941,15 @@ static NTSTATUS WINAPI disk_ioctl( DEVICE_OBJECT *device, IRP *irp )
            irpsp->Parameters.DeviceIoControl.IoControlCode,
            irpsp->Parameters.DeviceIoControl.InputBufferLength,
            irpsp->Parameters.DeviceIoControl.OutputBufferLength );
+
+    if ((irpsp->Parameters.DeviceIoControl.IoControlCode == IOCTL_DISK_EJECT_MEDIA ||
+         irpsp->Parameters.DeviceIoControl.IoControlCode == IOCTL_STORAGE_EJECT_MEDIA) &&
+        (status = eject_disc_image( dev )) != STATUS_NOT_SUPPORTED)
+    {
+        irp->IoStatus.Status = status;
+        IoCompleteRequest( irp, IO_NO_INCREMENT );
+        return status;
+    }
 
     EnterCriticalSection( &device_section );
 
