@@ -502,8 +502,9 @@ NTSTATUS WINAPI RtlQueryRegistryValues(IN ULONG RelativeTo, IN PCWSTR Path,
         handle = topkey;
     }
 
-    /* Process query table entries */
-    for (; QueryTable->QueryRoutine != NULL || QueryTable->Name != NULL; ++QueryTable)
+    /* Process query table entries. The one at the end may have anything as its name. */
+    for (; QueryTable->QueryRoutine ||
+           (QueryTable->Flags & (RTL_QUERY_REGISTRY_SUBKEY | RTL_QUERY_REGISTRY_DIRECT)); ++QueryTable)
     {
         if (QueryTable->Flags &
             (RTL_QUERY_REGISTRY_SUBKEY | RTL_QUERY_REGISTRY_TOPKEY))

@@ -2718,6 +2718,11 @@ static struct query_reg_values_test query_reg_values_tests[] =
         STATUS_SUCCESS, 0
     },
     {
+        /* the table ends without a routine, whatever the name is */
+        {{ NULL, 0, (WCHAR*)L"WindowsDrive" }, { query_routine, 0, (WCHAR*)L"WindowsDrive" }},
+        STATUS_SUCCESS, 0
+    },
+    {
         {{ NULL, 0, (WCHAR*)L"I don't exist", NULL, REG_SZ, (WCHAR*)L"Some default" }},
         STATUS_SUCCESS, 0
     },
