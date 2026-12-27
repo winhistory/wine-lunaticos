@@ -5061,6 +5061,17 @@ static HWND get_root_owner( HWND hwnd )
     return hwnd;
 }
 
+/* win4wine: a window that takes over from a closed or minimized one before the tool
+ * windows do: the taskbar is the next one below a topmost window */
+static BOOL is_program_window( HWND hwnd )
+{
+    DWORD ex_style;
+
+    if (!can_activate_window( hwnd )) return FALSE;
+    ex_style = get_window_long( hwnd, GWL_EXSTYLE );
+    return (ex_style & WS_EX_APPWINDOW) || !(ex_style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE));
+}
+
 /* find a window to activate other than hwnd */
 HWND get_next_active_window( HWND hwnd, BOOL popups )
 {
@@ -5071,6 +5082,15 @@ HWND get_next_active_window( HWND hwnd, BOOL popups )
     {
         hwnd_to = NtUserGetAncestor( hwnd_to, GA_ROOT );
         if (can_activate_window( hwnd_to )) goto done;
+    }
+
+    if (win4wine_external_shell())
+    {
+        for (hwnd_to = hwnd; (hwnd_to = get_window_relative( hwnd_to, GW_HWNDNEXT )); )
+            if ((popups || get_root_owner( hwnd_to ) != hwnd) && is_program_window( hwnd_to )) goto done;
+        for (hwnd_to = get_window_relative( get_desktop_window(), GW_CHILD ); hwnd_to && hwnd_to != hwnd;
+             hwnd_to = get_window_relative( hwnd_to, GW_HWNDNEXT ))
+            if ((popups || get_root_owner( hwnd_to ) != hwnd) && is_program_window( hwnd_to )) goto done;
     }
 
     hwnd_to = hwnd;
