@@ -1345,6 +1345,29 @@ HRESULT WINAPI DrawNCPreview(HDC hdc, DWORD flags, RECT *preview, LPCWSTR file, 
 }
 
 /**********************************************************************
+ *      IsThemeActiveByPolicy                              (UXTHEME.73)
+ *
+ * Whether a group policy (SetVisualStyle) imposes the visual style, in which
+ * case Display Properties does not let the user choose one.
+ */
+BOOL WINAPI IsThemeActiveByPolicy(void)
+{
+    static const WCHAR policies[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System";
+    HKEY roots[] = {HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER};
+    WCHAR style[MAX_PATH];
+    DWORD size;
+    unsigned int i;
+
+    for (i = 0; i < ARRAY_SIZE(roots); i++)
+    {
+        size = sizeof(style);
+        if (!RegGetValueW(roots[i], policies, L"SetVisualStyle", RRF_RT_REG_SZ, NULL, style, &size))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/**********************************************************************
  *      QueryThemeServices                                 (UXTHEME.1)
  *
  * RETURNS

@@ -44,6 +44,7 @@
 62 stub -noname ServerClearStockObjects
 63 stub -noname MarkSelection
 65 stdcall -noname SetSystemVisualStyle(wstr wstr wstr long)
+73 stdcall -noname IsThemeActiveByPolicy()
 95 stdcall GetImmersiveColorFromColorSetEx(long long long long)
 96 stdcall -noname GetImmersiveColorTypeFromName(wstr)
 98 stdcall GetImmersiveUserColorSetPreference(long long)
