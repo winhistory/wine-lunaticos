@@ -36,6 +36,7 @@
 #include <utime.h>
 #endif
 #include <poll.h>
+#include <pwd.h>
 
 #include "ntstatus.h"
 #include "windef.h"
@@ -76,6 +77,37 @@ struct file
 static void file_dump( struct object *obj, int verbose );
 static struct fd *file_get_fd( struct object *obj );
 static struct security_descriptor *file_get_sd( struct object *obj );
+
+/* the SecurityInfo flags of the protection (not in Wine's headers; the Windows SDK values) */
+static int apply_unix_sd( int unix_fd, const struct stat *st, const struct security_descriptor *sd, int protect,
+                          const struct unix_acl *access, const struct unix_acl *def );
+
+#ifndef PROTECTED_DACL_SECURITY_INFORMATION
+#define PROTECTED_DACL_SECURITY_INFORMATION   0x80000000
+#endif
+#ifndef UNPROTECTED_DACL_SECURITY_INFORMATION
+#define UNPROTECTED_DACL_SECURITY_INFORMATION 0x20000000
+#endif
+
+/* A copy of SD in which no entry that applies to the object has generic rights: they become the file rights they
+ * stand for, as on NTFS.  XP's Sharing tab writes GENERIC_ALL and takes a folder for private only when it reads
+ * the file rights back.  An entry that is only passed on keeps them. */
+static struct security_descriptor *map_generic_rights( const struct security_descriptor *sd )
+{
+    struct security_descriptor *copy;
+    const struct acl *dacl;
+    struct ace *ace;
+    unsigned int i;
+    int present;
+
+    if (!(copy = memdup( sd, sizeof(*sd) + sd->owner_len + sd->group_len + sd->sacl_len + sd->dacl_len )))
+        return NULL;
+    if (!(dacl = sd_get_dacl( copy, &present )) || !present) return copy;
+    for (i = 0, ace = ace_first( dacl ); i < dacl->count; i++, ace = ace_next( ace ))
+        if (!(ace->flags & INHERIT_ONLY_ACE)) ace->mask = map_access( ace->mask, &file_type.mapping );
+    return copy;
+}
+
 static int file_set_sd( struct object *obj, const struct security_descriptor *sd, unsigned int set_info );
 static struct object *file_lookup_name( struct object *obj, struct unicode_str *name,
                                       unsigned int attr, struct object *root );
@@ -202,6 +234,9 @@ static struct object *create_file( struct fd *root, const char *nameptr, data_si
     struct fd *fd;
     char *name;
     mode_t mode;
+    struct unix_acl new_access, new_def;
+    struct security_descriptor *mapped = NULL;
+    int xp_list = 0, protect = 0;
 
     if (!len || ((nameptr[0] == '/') ^ !root) || (nt_name.len && ((nt_name.str[0] == '\\') ^ !root)))
     {
@@ -212,7 +247,28 @@ static struct object *create_file( struct fd *root, const char *nameptr, data_si
     memcpy( name, nameptr, len );
     name[len] = 0;
 
-    if (sd)
+    if (sd && win4wine_shell() == WIN4WINE_SHELL_XP)
+    {
+        /* the mode the list gives owner, group and other; its POSIX ACL is set once the file is open */
+        struct stat fake;
+
+        memset( &fake, 0, sizeof(fake) );
+        fake.st_mode = (options & FILE_DIRECTORY_FILE) ? S_IFDIR : S_IFREG;
+        if (!(options & FILE_DIRECTORY_FILE) && is_file_executable( name )) fake.st_mode |= S_IXUSR|S_IXGRP|S_IXOTH;
+        fake.st_uid = getuid();
+        fake.st_gid = getegid();
+        if (!(mapped = map_generic_rights( sd ))) goto done;
+        sd = mapped;
+        if (sd_to_unix_acl( sd, &fake, &new_access, (options & FILE_DIRECTORY_FILE) ? &new_def : NULL ) == -1)
+        {
+            set_error( STATUS_NOT_SUPPORTED );
+            goto done;
+        }
+        mode = new_access.entry[0].perm << 6 | new_access.entry[1].perm << 3 | new_access.entry[2].perm;
+        protect = !!(sd->control & SE_DACL_PROTECTED);
+        xp_list = 1;
+    }
+    else if (sd)
     {
         const struct sid *owner = sd_get_owner( sd );
         if (!owner)
@@ -240,7 +296,22 @@ static struct object *create_file( struct fd *root, const char *nameptr, data_si
     if (!fd) goto done;
 
     if (sd && (disposition == FILE_CREATE || disposition == FILE_SUPERSEDE || disposition == FILE_OVERWRITE_IF))
-        store_dacl( get_unix_fd( fd ), sd );
+    {
+        if (xp_list)
+        {
+            struct stat st;
+            int unix_fd = get_unix_fd( fd );
+
+            if (fstat( unix_fd, &st ) == -1 ||
+                !apply_unix_sd( unix_fd, &st, sd, protect, &new_access, &new_def ))
+            {
+                release_object( fd );
+                goto done;
+            }
+        }
+        else
+            store_dacl( get_unix_fd( fd ), sd );
+    }
 
     if (S_ISDIR(mode))
         obj = create_dir_obj( fd, access, mode );
@@ -252,6 +323,7 @@ static struct object *create_file( struct fd *root, const char *nameptr, data_si
     release_object( fd );
 
 done:
+    free( mapped );
     free( name );
     return obj;
 }
@@ -376,6 +448,464 @@ struct security_descriptor *mode_to_sd( mode_t mode, const struct sid *user, con
     return sd;
 }
 
+/* In the XP session the list of a file or folder is made from its POSIX ACL (task 6 of plans/acl-overhaul.md):
+ * what Linux programs see and what XP's dialogs show are then the same. */
+static int opens_home( const struct stat *st );
+static mode_t file_access_to_mode( unsigned int access );
+
+static const struct sid creator_owner_sid = { 1, 1, { 0, 0, 0, 0, 0, 3 }, { 0 } };
+
+/* the SID of a Unix user (kind 1) or group (kind 2): S-1-22-kind-id, built as local_user_sid is in token.c */
+static struct sid *unix_id_sid( struct sid *sid, unsigned int kind, unsigned int id )
+{
+    sid->revision = 1;
+    sid->sub_count = 2;
+    memset( sid->id_auth, 0, sizeof(sid->id_auth) );
+    sid->id_auth[5] = 22;
+    sid->sub_auth[0] = kind;
+    sid->sub_auth[1] = id;
+    return sid;
+}
+
+/* whether SID is the Unix user or group KIND, and its id */
+static int is_unix_id_sid( const struct sid *sid, unsigned int kind, unsigned int *id )
+{
+    unsigned int i;
+
+    if (sid->revision != 1 || sid->sub_count != 2 || sid->id_auth[5] != 22) return 0;
+    for (i = 0; i < 5; i++) if (sid->id_auth[i]) return 0;
+    if (sid->sub_auth[0] != kind) return 0;
+    *id = sid->sub_auth[1];
+    return 1;
+}
+
+/* the classes of a walk over a list: the owner, the file's group, other, then the named users and groups */
+struct unix_class { unsigned short tag; unsigned int id; unsigned int allowed, decided; };
+struct unix_classes { unsigned int count; struct unix_class c[UNIX_ACL_MAX_ENTRIES]; };
+
+struct unix_walk
+{
+    const struct sid *owner;
+    const struct stat *st;
+    int is_default;
+    int found;  /* default: some entry is inherited */
+};
+
+static void unix_classes_init( struct unix_classes *cl )
+{
+    cl->count = 3;
+    cl->c[0].tag = UNIX_ACL_USER_OBJ;  cl->c[0].id = 0;
+    cl->c[1].tag = UNIX_ACL_GROUP_OBJ; cl->c[1].id = 0;
+    cl->c[2].tag = UNIX_ACL_OTHER;     cl->c[2].id = 0;
+    cl->c[0].allowed = cl->c[1].allowed = cl->c[2].allowed = 0;
+    cl->c[0].decided = cl->c[1].decided = cl->c[2].decided = 0;
+}
+
+static struct unix_class *unix_class_find( struct unix_classes *cl, unsigned short tag, unsigned int id )
+{
+    unsigned int i;
+
+    for (i = 0; i < cl->count; i++)
+    {
+        if (cl->c[i].tag != tag) continue;
+        if (tag != UNIX_ACL_USER && tag != UNIX_ACL_GROUP) return &cl->c[i];
+        if (cl->c[i].id == id) return &cl->c[i];
+    }
+    /* the mask takes one entry of the 64: at most 60 named entries */
+    if (cl->count >= UNIX_ACL_MAX_ENTRIES - 1) return NULL;
+    cl->c[cl->count].tag = tag;
+    cl->c[cl->count].id = id;
+    cl->c[cl->count].allowed = cl->c[cl->count].decided = 0;
+    return &cl->c[cl->count++];
+}
+
+static void unix_class_apply( struct unix_class *c, int deny, unsigned int bits )
+{
+    if (!deny) c->allowed |= bits & ~c->decided;  /* the first entry that mentions a bit decides it */
+    c->decided |= bits;
+}
+
+/* one entry of a walk: the classes its SID reaches, and the read and write bits of its mask */
+static int unix_walk_ace( struct unix_classes *cl, const struct unix_walk *w, const struct ace *ace )
+{
+    const struct sid *sid = (const struct sid *)(ace + 1);
+    unsigned int bits = file_access_to_mode( ace->mask ) & 6;
+    int deny = ace->type == ACCESS_DENIED_ACE_TYPE;
+    unsigned int id;
+    struct unix_class *c;
+
+    if (ace->type != ACCESS_ALLOWED_ACE_TYPE && !deny) return 1;
+    if (equal_sid( sid, &world_sid ))
+    {
+        /* Everyone reaches the owner, the group and other */
+        unix_class_apply( &cl->c[0], deny, bits );
+        unix_class_apply( &cl->c[1], deny, bits );
+        unix_class_apply( &cl->c[2], deny, bits );
+        return 1;
+    }
+    if (equal_sid( sid, w->owner ) || equal_sid( sid, security_unix_uid_to_sid( w->st->st_uid )) ||
+        (w->is_default && equal_sid( sid, &creator_owner_sid )) ||
+        (deny && token_sid_present( current->process->token, sid, TRUE )))
+        c = &cl->c[0];
+    else if (is_unix_id_sid( sid, 2, &id ) && id == w->st->st_gid)
+        c = &cl->c[1];
+    else if (is_unix_id_sid( sid, 1, &id ) && id != w->st->st_uid)
+        c = unix_class_find( cl, UNIX_ACL_USER, id );
+    else if (is_unix_id_sid( sid, 2, &id ) && id != w->st->st_gid)
+        c = unix_class_find( cl, UNIX_ACL_GROUP, id );
+    else
+        return 1;  /* SYSTEM, Administrators, Users and the like: none */
+    if (!c) return 0;
+    unix_class_apply( c, deny, bits );
+    return 1;
+}
+
+/* walks the list of SD for the access ACL (is_default 0) or the entries that objects and folders inherit */
+static int unix_walk_dacl( const struct security_descriptor *sd, struct unix_classes *cl, struct unix_walk *w )
+{
+    int present;
+    const struct acl *dacl = sd_get_dacl( sd, &present );
+    const struct ace *ace;
+    unsigned int i;
+
+    if (!present || !dacl) return 1;  /* no list gives full access: see sd_to_unix_acl */
+    ace = (const struct ace *)(dacl + 1);
+    for (i = 0; i < dacl->count; i++, ace = ace_next( ace ))
+    {
+        if (w->is_default)
+        {
+            if (!(ace->flags & (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE))) continue;
+            w->found = 1;
+        }
+        else if (ace->flags & INHERIT_ONLY_ACE) continue;
+        if (!unix_walk_ace( cl, w, ace )) return 0;
+    }
+    return 1;
+}
+
+/* the entries of a walk as an ACL: the three base entries, then the named ones */
+static void unix_classes_to_acl( const struct unix_classes *cl, const struct stat *st, struct unix_acl *acl )
+{
+    unsigned int i;
+    int is_dir = S_ISDIR( st->st_mode );
+
+    acl->count = cl->count;
+    for (i = 0; i < cl->count; i++)
+    {
+        const struct unix_class *c = &cl->c[i];
+        unsigned int perm = c->allowed;
+        mode_t exec = i == 0 ? S_IXUSR : i == 1 ? S_IXGRP : i == 2 ? S_IXOTH : S_IXGRP;
+
+        /* a folder's x comes with its r; a file keeps the x that its mode has, and a list never adds one */
+        if (perm & 4)
+            if (is_dir || (st->st_mode & exec)) perm |= 1;
+        acl->entry[i].tag = c->tag;
+        acl->entry[i].perm = perm;
+        acl->entry[i].id = (c->tag == UNIX_ACL_USER || c->tag == UNIX_ACL_GROUP) ? c->id : UNIX_ACL_NO_ID;
+    }
+}
+
+int sd_to_unix_acl( const struct security_descriptor *sd, const struct stat *st,
+                    struct unix_acl *access, struct unix_acl *def )
+{
+    struct unix_walk w;
+    struct unix_classes cl;
+    int present;
+    const struct acl *dacl;
+
+    w.owner = sd_get_owner( sd ) ? sd_get_owner( sd ) : token_get_owner( current->process->token );
+    w.st = st;
+    w.is_default = 0;
+    w.found = 0;
+
+    unix_classes_init( &cl );
+    dacl = sd_get_dacl( sd, &present );
+    if (!present || !dacl)
+    {
+        /* no list gives full access, as sd_to_mode says */
+        cl.c[0].allowed = cl.c[1].allowed = cl.c[2].allowed = 6;
+    }
+    else if (!unix_walk_dacl( sd, &cl, &w )) return -1;
+    unix_classes_to_acl( &cl, st, access );
+
+    if (def)
+    {
+        if (!S_ISDIR( st->st_mode ))
+        {
+            def->count = 0;
+            return 0;
+        }
+        w.is_default = 1;
+        unix_classes_init( &cl );
+        if (!unix_walk_dacl( sd, &cl, &w )) return -1;
+        if (w.found) unix_classes_to_acl( &cl, st, def );
+        else def->count = 0;
+    }
+    return 0;
+}
+
+static unsigned int perm_rights( unsigned int perm )
+{
+    unsigned int rights = 0;
+
+    if (perm & 4) rights |= FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
+    if (perm & 2) rights |= FILE_GENERIC_WRITE | DELETE | FILE_DELETE_CHILD;
+    return rights;
+}
+
+static struct ace *put_ace( struct ace **next, const struct sid *sid, unsigned char type, unsigned char flags,
+                            unsigned int mask, unsigned int *count )
+{
+    struct ace *ace = set_ace( *next, sid, type, flags, mask );
+
+    *next = ace_next( ace );
+    (*count)++;
+    return ace;
+}
+
+/* the list of a file or folder from its POSIX ACL (6.3): the owner as mode_to_sd makes it, the Administrators
+ * as 0184 does, the group and each named user or group (each with a deny for what Everyone gives them beyond
+ * their own bits), then Everyone with other's bits. A Linux mode does not follow its parent: the control is
+ * protected. */
+static struct security_descriptor *unix_acl_to_sd( const struct stat *st, const struct unix_acl *acl,
+                                                   const struct sid *user, const struct sid *group )
+{
+    unsigned int buffer[3072];  /* 12 KB: 127 entries of at most 36 bytes */
+    struct security_descriptor *sd;
+    unsigned int owner = 0, group_bits = 0, other = 0, mask = 7, has_mask = 0, i, count = 0;
+    unsigned int named_count = 0;
+    struct unix_acl_entry named[UNIX_ACL_MAX_ENTRIES];
+    struct sid group_sid, named_sid;
+    struct acl *dacl = (struct acl *)buffer;
+    struct ace *next, *ace;
+    char *end;
+    unsigned char flags;
+    mode_t eff;
+    size_t dacl_size;
+
+    for (i = 0; i < acl->count; i++)
+    {
+        switch (acl->entry[i].tag)
+        {
+        case UNIX_ACL_USER_OBJ:  owner = acl->entry[i].perm; break;
+        case UNIX_ACL_GROUP_OBJ: group_bits = acl->entry[i].perm; break;
+        case UNIX_ACL_OTHER:     other = acl->entry[i].perm; break;
+        case UNIX_ACL_MASK:      mask = acl->entry[i].perm; has_mask = 1; break;
+        }
+    }
+    for (i = 0; i < acl->count; i++)
+    {
+        if (acl->entry[i].tag != UNIX_ACL_USER && acl->entry[i].tag != UNIX_ACL_GROUP) continue;
+        named[named_count] = acl->entry[i];
+        if (has_mask) named[named_count].perm &= mask;
+        named_count++;
+    }
+
+    eff = (st->st_mode & S_IFMT) | owner << 6 | group_bits << 3 | other;  /* gives_admins needs the folder type */
+    flags = S_ISDIR( st->st_mode ) ? OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE : 0;
+
+    next = (struct ace *)(dacl + 1);
+    /* always give FILE_ALL_ACCESS for Local System */
+    put_ace( &next, &local_system_sid, ACCESS_ALLOWED_ACE_TYPE, flags, FILE_ALL_ACCESS, &count );
+    if (eff & S_IRWXU)
+    {
+        ace = put_ace( &next, user, ACCESS_ALLOWED_ACE_TYPE, flags, WRITE_DAC | WRITE_OWNER, &count );
+        if (eff & S_IRUSR) ace->mask |= FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
+        if (eff & S_IWUSR) ace->mask |= FILE_GENERIC_WRITE | DELETE | FILE_DELETE_CHILD;
+    }
+    if ((!(eff & S_IRUSR) && (eff & (S_IRGRP|S_IROTH))) ||
+        (!(eff & S_IWUSR) && (eff & (S_IWGRP|S_IWOTH))) ||
+        (!(eff & S_IXUSR) && (eff & (S_IXGRP|S_IXOTH))))
+    {
+        /* deny just in case the user is a member of the group */
+        ace = put_ace( &next, user, ACCESS_DENIED_ACE_TYPE, flags, 0, &count );
+        if (!(eff & S_IRUSR) && (eff & (S_IRGRP|S_IROTH)))
+            ace->mask |= FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
+        if (!(eff & S_IWUSR) && (eff & (S_IWGRP|S_IWOTH)))
+            ace->mask |= FILE_GENERIC_WRITE | DELETE | FILE_DELETE_CHILD;
+        ace->mask &= ~STANDARD_RIGHTS_ALL; /* never deny standard rights */
+    }
+    if (gives_admins( eff, user ))
+    {
+        /* exactly the owner's rights: written back, the list gives the same mode as without this entry */
+        ace = put_ace( &next, &builtin_admins_sid, ACCESS_ALLOWED_ACE_TYPE, flags, WRITE_DAC | WRITE_OWNER, &count );
+        if (eff & S_IRUSR) ace->mask |= FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
+        if (eff & S_IWUSR) ace->mask |= FILE_GENERIC_WRITE | DELETE | FILE_DELETE_CHILD;
+    }
+    if (group_bits != other)
+    {
+        unix_id_sid( &group_sid, 2, st->st_gid );
+        if (group_bits)
+            put_ace( &next, &group_sid, ACCESS_ALLOWED_ACE_TYPE, flags, perm_rights( group_bits ), &count );
+        if (other & ~group_bits)
+            put_ace( &next, &group_sid, ACCESS_DENIED_ACE_TYPE, flags,
+                     perm_rights( other & ~group_bits ) & ~STANDARD_RIGHTS_ALL, &count );
+    }
+    for (i = 0; i < named_count; i++)
+    {
+        unix_id_sid( &named_sid, named[i].tag == UNIX_ACL_USER ? 1 : 2, named[i].id );
+        if (named[i].perm)
+            put_ace( &next, &named_sid, ACCESS_ALLOWED_ACE_TYPE, 0, perm_rights( named[i].perm ), &count );
+        if (other & ~named[i].perm)
+            put_ace( &next, &named_sid, ACCESS_DENIED_ACE_TYPE, 0,
+                     perm_rights( other & ~named[i].perm ) & ~STANDARD_RIGHTS_ALL, &count );
+    }
+    if (other)
+        put_ace( &next, &world_sid, ACCESS_ALLOWED_ACE_TYPE, flags, perm_rights( other ), &count );
+
+    dacl->revision = ACL_REVISION;
+    dacl->pad1 = 0;
+    dacl->count = count;
+    dacl->pad2 = 0;
+    end = (char *)next;
+    dacl_size = end - (char *)buffer;
+    dacl->size = dacl_size;
+
+    sd = mem_alloc( sizeof(*sd) + sid_len( user ) + sid_len( group ) + dacl_size );
+    if (!sd) return sd;
+    sd->control = SE_DACL_PRESENT | SE_DACL_PROTECTED;
+    sd->owner_len = sid_len( user );
+    sd->group_len = sid_len( group );
+    sd->sacl_len = 0;
+    sd->dacl_len = dacl_size;
+    {
+        char *ptr = mem_append( sd + 1, user, sd->owner_len );
+        ptr = mem_append( ptr, group, sd->group_len );
+        memcpy( ptr, buffer, dacl_size );
+    }
+    return sd;
+}
+
+struct security_descriptor *unix_sd( int unix_fd, const struct stat *st )
+{
+    struct unix_acl acl;
+    const struct sid *user = security_unix_uid_to_sid( st->st_uid );
+    const struct sid *group = token_get_primary_group( current->process->token );
+
+    if (win4wine_shell() != WIN4WINE_SHELL_XP || read_unix_acl( unix_fd, st, 0, &acl ) == -1)
+        return mode_to_sd( st->st_mode, user, group );
+    return unix_acl_to_sd( st, &acl, user, group );
+}
+
+/* the rights in the list of the home folder (0185) may not exceed the current entries' (never more) */
+static int gives_more( const struct unix_acl *cur, const struct unix_acl *new )
+{
+    unsigned int i, j;
+
+    for (i = 0; i < new->count; i++)
+    {
+        const struct unix_acl_entry *e = &new->entry[i];
+        unsigned int have = 0;
+
+        if (e->tag == UNIX_ACL_USER_OBJ || e->tag == UNIX_ACL_MASK) continue;
+        for (j = 0; j < cur->count; j++)
+        {
+            int named = e->tag == UNIX_ACL_USER || e->tag == UNIX_ACL_GROUP;
+
+            if (cur->entry[j].tag == e->tag && (!named || cur->entry[j].id == e->id))
+                have = cur->entry[j].perm;
+        }
+        if (e->perm & ~have & 7) return 1;
+    }
+    return 0;
+}
+
+/* the list is stored, then the POSIX ACLs are written (6.5 steps 5 to 7) */
+static int apply_unix_sd( int unix_fd, const struct stat *st, const struct security_descriptor *sd, int protect,
+                          const struct unix_acl *access, const struct unix_acl *def )
+{
+    int is_dir = S_ISDIR( st->st_mode );
+    unsigned int control = (sd->control & SE_DACL_AUTO_INHERITED) | (protect ? SE_DACL_PROTECTED : 0);
+
+    /* the stored list is written by the owner, so the mode gets S_IWUSR for the moment */
+    if (!(st->st_mode & S_IWUSR) && fchmod( unix_fd, st->st_mode | S_IWUSR ) == -1)
+    {
+        file_set_error();
+        return 0;
+    }
+    /* a list too big for the attribute must not stay as the one that is shown */
+    if (!store_dacl_control( unix_fd, sd, control )) remove_stored_dacl( unix_fd );
+
+    if (write_unix_acl( unix_fd, st, 0, access ) == -1 ||
+        (is_dir && write_unix_acl( unix_fd, st, 1, def ) == -1))
+    {
+        fchmod( unix_fd, st->st_mode );
+        file_set_error();
+        return 0;
+    }
+    return 1;
+}
+
+static int set_mapped_unix_sd( int unix_fd, const struct stat *st, const struct security_descriptor *sd,
+                               unsigned int set_info )
+{
+    struct security_descriptor *now;
+    struct unix_acl access, def;
+    const struct acl *a, *b;
+    int protect, same, present_a, present_b;
+
+    now = unix_sd( unix_fd, st );
+    if (!now)
+    {
+        set_error( STATUS_NO_MEMORY );
+        return 0;
+    }
+
+    if (set_info & PROTECTED_DACL_SECURITY_INFORMATION) protect = 1;
+    else if (set_info & UNPROTECTED_DACL_SECURITY_INFORMATION) protect = 0;
+    else if (sd->control & SE_DACL_PROTECTED) protect = 1;
+    else protect = !!(now->control & SE_DACL_PROTECTED);
+
+    /* the list the object has now, with the same protection: nothing changes */
+    a = sd_get_dacl( sd, &present_a );
+    b = sd_get_dacl( now, &present_b );
+    same = protect == !!(now->control & SE_DACL_PROTECTED) && present_a == present_b && a && b &&
+           a->size == b->size && !memcmp( a, b, a->size );
+    free( now );
+    if (same) return 1;
+
+    if (sd_to_unix_acl( sd, st, &access, S_ISDIR( st->st_mode ) ? &def : NULL ) == -1)
+    {
+        set_error( STATUS_NOT_SUPPORTED );
+        return 0;
+    }
+    if (opens_home( st ))
+    {
+        struct unix_acl cur;
+
+        if (read_unix_acl( unix_fd, st, 0, &cur ) == -1 || gives_more( &cur, &access ))
+        {
+            set_error( STATUS_ACCESS_DENIED );
+            return 0;
+        }
+    }
+    return apply_unix_sd( unix_fd, st, sd, protect, &access, S_ISDIR( st->st_mode ) ? &def : NULL );
+}
+
+/* in the XP session, a list set on a file or folder: its POSIX ACLs and stored list (6.5) */
+int set_unix_sd( int unix_fd, const struct stat *st, const struct security_descriptor *sd, unsigned int set_info )
+{
+    struct security_descriptor *mapped = map_generic_rights( sd );
+    int ret;
+
+    if (!mapped) return 0;
+    ret = set_mapped_unix_sd( unix_fd, st, mapped, set_info );
+    free( mapped );
+    return ret;
+}
+
+/* In the XP shell session the user's home folder is never opened to others: XP's Sharing tab gives Everyone rights
+ * even when the share is refused, and sshd takes no keys from a home folder that its group may write to. */
+static int opens_home( const struct stat *st )
+{
+    const struct passwd *pwd;
+    struct stat home;
+
+    if (win4wine_shell() != WIN4WINE_SHELL_XP) return 0;
+    return (pwd = getpwuid( getuid() )) && !stat( pwd->pw_dir, &home ) &&
+           home.st_dev == st->st_dev && home.st_ino == st->st_ino;
+}
+
 static struct security_descriptor *file_get_sd( struct object *obj )
 {
     struct file *file = (struct file *)obj;
@@ -390,14 +920,14 @@ static struct security_descriptor *file_get_sd( struct object *obj )
     if (unix_fd == -1 || fstat( unix_fd, &st ) == -1)
         return obj->sd;
 
-    /* mode and uid the same? if so, no need to re-generate security descriptor */
-    if (obj->sd && (st.st_mode & (S_IRWXU|S_IRWXO)) == (file->mode & (S_IRWXU|S_IRWXO)) &&
+    /* mode and uid the same? if so, no need to re-generate security descriptor (not in the XP session:
+     * its POSIX ACL may have changed, W17) */
+    if (obj->sd && win4wine_shell() != WIN4WINE_SHELL_XP &&
+        (st.st_mode & (S_IRWXU|S_IRWXO)) == (file->mode & (S_IRWXU|S_IRWXO)) &&
         (st.st_uid == file->uid))
         return obj->sd;
 
-    sd = mode_to_sd( st.st_mode,
-                     security_unix_uid_to_sid( st.st_uid ),
-                     token_get_primary_group( current->process->token ));
+    sd = unix_sd( unix_fd, &st );
     if (!sd) return obj->sd;
     if ((stored = get_stored_dacl_sd( unix_fd, sd )))
     {
@@ -526,7 +1056,13 @@ static int file_set_sd( struct object *obj, const struct security_descriptor *sd
 
     /* group and sacl not supported */
 
-    if (set_info & DACL_SECURITY_INFORMATION)
+    if ((set_info & DACL_SECURITY_INFORMATION) && win4wine_shell() == WIN4WINE_SHELL_XP)
+    {
+        if (!set_unix_sd( unix_fd, &st, sd, set_info )) return 0;
+        free( obj->sd );
+        obj->sd = NULL;
+    }
+    else if (set_info & DACL_SECURITY_INFORMATION)
     {
         /* keep the bits that we don't map to access rights in the ACL */
         mode = st.st_mode & (S_ISUID|S_ISGID|S_ISVTX);

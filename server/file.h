@@ -171,6 +171,31 @@ extern int store_dacl( int unix_fd, const struct security_descriptor *sd );
 extern struct security_descriptor *get_stored_dacl_sd( int unix_fd, const struct security_descriptor *mode_sd );
 extern int is_file_executable( const char *name );
 
+struct stat;
+
+/* POSIX ACLs of files and folders (plans/acl-overhaul.md, task 6): the access ACL, and on folders the default ACL */
+#define UNIX_ACL_USER_OBJ   0x01
+#define UNIX_ACL_USER       0x02
+#define UNIX_ACL_GROUP_OBJ  0x04
+#define UNIX_ACL_GROUP      0x08
+#define UNIX_ACL_MASK       0x10
+#define UNIX_ACL_OTHER      0x20
+#define UNIX_ACL_MAX_ENTRIES 64
+#define UNIX_ACL_NO_ID 0xffffffff
+
+struct unix_acl_entry { unsigned short tag, perm; unsigned int id; };
+struct unix_acl { unsigned int count; struct unix_acl_entry entry[UNIX_ACL_MAX_ENTRIES]; };
+
+extern int read_unix_acl( int fd, const struct stat *st, int is_default, struct unix_acl *acl );
+extern int write_unix_acl( int fd, const struct stat *st, int is_default, const struct unix_acl *acl );
+extern int sd_to_unix_acl( const struct security_descriptor *sd, const struct stat *st,
+                           struct unix_acl *access, struct unix_acl *def );
+extern struct security_descriptor *unix_sd( int unix_fd, const struct stat *st );
+extern int set_unix_sd( int unix_fd, const struct stat *st, const struct security_descriptor *sd,
+                        unsigned int set_info );
+extern int store_dacl_control( int unix_fd, const struct security_descriptor *sd, unsigned int control );
+extern void remove_stored_dacl( int unix_fd );
+
 /* file mapping functions */
 
 struct memory_view;

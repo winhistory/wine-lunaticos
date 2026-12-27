@@ -2445,10 +2445,175 @@ static int stored_dacl_enabled(void)
 #define STORED_DACL_NEW_RULES 0x80000000
 #define STORED_DACL_BUFFER (sizeof(unsigned int) + 65536)  /* an ACL is at most 65535 bytes */
 
-int store_dacl( int unix_fd, const struct security_descriptor *sd )
+#define XATTR_POSIX_ACCESS "system.posix_acl_access"
+#define XATTR_POSIX_DEFAULT "system.posix_acl_default"
+#define UNIX_ACL_VERSION 2
+#define UNIX_ACL_HEADER_SIZE 4
+#define UNIX_ACL_ENTRY_SIZE 8
+
+static unsigned int le_read( const unsigned char *p, int bytes )
+{
+    unsigned int value = 0;
+    int i;
+
+    for (i = bytes - 1; i >= 0; i--) value = value << 8 | p[i];
+    return value;
+}
+
+static void le_write( unsigned char *p, unsigned int value, int bytes )
+{
+    int i;
+
+    for (i = 0; i < bytes; i++, value >>= 8) p[i] = value & 0xff;
+}
+
+/* The access ACL (is_default 0) or the default ACL (1) of a file or folder. Returns 1 if the attribute is read,
+ * 0 if there is none (the access ACL is then the three entries of the mode), -1 with errno if it is broken or
+ * has more than UNIX_ACL_MAX_ENTRIES entries. */
+int read_unix_acl( int fd, const struct stat *st, int is_default, struct unix_acl *acl )
+{
+    unsigned char buffer[UNIX_ACL_HEADER_SIZE + UNIX_ACL_ENTRY_SIZE * UNIX_ACL_MAX_ENTRIES];
+    const char *name = is_default ? XATTR_POSIX_DEFAULT : XATTR_POSIX_ACCESS;
+    unsigned int i, count;
+    int size;
+
+    acl->count = 0;
+    size = xattr_fget( fd, name, buffer, sizeof(buffer) );
+    if (size == -1)
+    {
+        if (errno != ENODATA && errno != ENOTSUP && errno != EOPNOTSUPP) return -1;
+        if (is_default) return 0;
+        acl->count = 3;
+        acl->entry[0].tag = UNIX_ACL_USER_OBJ;   acl->entry[0].perm = (st->st_mode >> 6) & 7; acl->entry[0].id = UNIX_ACL_NO_ID;
+        acl->entry[1].tag = UNIX_ACL_GROUP_OBJ;  acl->entry[1].perm = (st->st_mode >> 3) & 7; acl->entry[1].id = UNIX_ACL_NO_ID;
+        acl->entry[2].tag = UNIX_ACL_OTHER;      acl->entry[2].perm = st->st_mode & 7;        acl->entry[2].id = UNIX_ACL_NO_ID;
+        return 0;
+    }
+    if (size < UNIX_ACL_HEADER_SIZE || (size - UNIX_ACL_HEADER_SIZE) % UNIX_ACL_ENTRY_SIZE ||
+        le_read( buffer, 4 ) != UNIX_ACL_VERSION)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    count = (size - UNIX_ACL_HEADER_SIZE) / UNIX_ACL_ENTRY_SIZE;
+    for (i = 0; i < count; i++)
+    {
+        const unsigned char *p = buffer + UNIX_ACL_HEADER_SIZE + i * UNIX_ACL_ENTRY_SIZE;
+
+        acl->entry[i].tag = le_read( p, 2 );
+        acl->entry[i].perm = le_read( p + 2, 2 );
+        acl->entry[i].id = le_read( p + 4, 4 );
+        if (acl->entry[i].perm > 7)
+        {
+            errno = EINVAL;
+            return -1;
+        }
+    }
+    acl->count = count;
+    return 1;
+}
+
+static int unix_acl_entry_cmp( const void *a, const void *b )
+{
+    const struct unix_acl_entry *x = a, *y = b;
+
+    if (x->tag != y->tag) return x->tag < y->tag ? -1 : 1;
+    if (x->id != y->id) return x->id < y->id ? -1 : 1;
+    return 0;
+}
+
+/* Sets the access ACL (is_default 0) or the default ACL (1). The mask is worked out here: GROUP_OBJ, USER and
+ * GROUP perms, whatever mask is given. An access ACL of only the three base entries is the mode: it is set with
+ * fchmod (keeping setuid, setgid and sticky), and the attribute is removed. An empty default ACL removes the
+ * attribute. Returns 0, or -1 with errno. */
+int write_unix_acl( int fd, const struct stat *st, int is_default, const struct unix_acl *acl )
+{
+    struct unix_acl_entry entries[UNIX_ACL_MAX_ENTRIES + 1];
+    unsigned char buffer[UNIX_ACL_HEADER_SIZE + UNIX_ACL_ENTRY_SIZE * (UNIX_ACL_MAX_ENTRIES + 1)];
+    unsigned int i, n = 0, mask = 0, named = 0, base = 0, base_only = 1, perms[4] = { 0 };
+    int ret;
+
+    if (!acl->count)
+    {
+        if (!is_default)
+        {
+            errno = EINVAL;
+            return -1;
+        }
+        ret = xattr_fremove( fd, XATTR_POSIX_DEFAULT );
+        return (ret == -1 && errno != ENODATA) ? -1 : 0;
+    }
+
+    for (i = 0; i < acl->count; i++)
+    {
+        const struct unix_acl_entry *e = &acl->entry[i];
+
+        if (e->tag == UNIX_ACL_USER_OBJ || e->tag == UNIX_ACL_GROUP_OBJ || e->tag == UNIX_ACL_OTHER)
+        {
+            if (e->tag == UNIX_ACL_USER_OBJ) { perms[0] = e->perm; base |= 1; }
+            if (e->tag == UNIX_ACL_GROUP_OBJ) { perms[1] = e->perm; base |= 2; }
+            if (e->tag == UNIX_ACL_OTHER) { perms[2] = e->perm; base |= 4; }
+        }
+        else base_only = 0;
+    }
+    if (base != 7)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+
+    if (!is_default && base_only)
+    {
+        mode_t mode = (st->st_mode & (S_ISUID|S_ISGID|S_ISVTX)) | perms[0] << 6 | perms[1] << 3 | perms[2];
+
+        if (fchmod( fd, mode ) == -1) return -1;
+        ret = xattr_fremove( fd, XATTR_POSIX_ACCESS );
+        return (ret == -1 && errno != ENODATA) ? -1 : 0;
+    }
+
+    for (i = 0; i < acl->count; i++)
+    {
+        const struct unix_acl_entry *e = &acl->entry[i];
+
+        if (e->tag == UNIX_ACL_MASK) continue;
+        if (n == UNIX_ACL_MAX_ENTRIES) { errno = ENOSPC; return -1; }
+        entries[n] = *e;
+        if (e->tag == UNIX_ACL_USER || e->tag == UNIX_ACL_GROUP)
+        {
+            named = 1;
+            mask |= e->perm;
+        }
+        else
+            entries[n].id = UNIX_ACL_NO_ID;
+        if (e->tag == UNIX_ACL_GROUP_OBJ) mask |= e->perm;
+        n++;
+    }
+    if (named)
+    {
+        if (n == UNIX_ACL_MAX_ENTRIES) { errno = ENOSPC; return -1; }
+        entries[n].tag = UNIX_ACL_MASK;
+        entries[n].perm = mask;
+        entries[n].id = UNIX_ACL_NO_ID;
+        n++;
+    }
+    qsort( entries, n, sizeof(entries[0]), unix_acl_entry_cmp );
+
+    le_write( buffer, UNIX_ACL_VERSION, 4 );
+    for (i = 0; i < n; i++)
+    {
+        unsigned char *p = buffer + UNIX_ACL_HEADER_SIZE + i * UNIX_ACL_ENTRY_SIZE;
+
+        le_write( p, entries[i].tag, 2 );
+        le_write( p + 2, entries[i].perm, 2 );
+        le_write( p + 4, entries[i].id, 4 );
+    }
+    return xattr_fset( fd, is_default ? XATTR_POSIX_DEFAULT : XATTR_POSIX_ACCESS, buffer,
+                       UNIX_ACL_HEADER_SIZE + n * UNIX_ACL_ENTRY_SIZE ) == -1 ? -1 : 0;
+}
+
+int store_dacl_control( int unix_fd, const struct security_descriptor *sd, unsigned int control )
 {
     const struct acl *dacl;
-    unsigned int control;
     char *buffer;
     int present, ret;
 
@@ -2456,12 +2621,22 @@ int store_dacl( int unix_fd, const struct security_descriptor *sd )
     dacl = sd_get_dacl( sd, &present );
     if (!present || !dacl || sd->dacl_len < sizeof(*dacl) || dacl->size > sd->dacl_len) return 0;
     if (!(buffer = malloc( sizeof(control) + dacl->size ))) return 0;
-    control = (sd->control & (SE_DACL_AUTO_INHERITED | SE_DACL_PROTECTED)) | STORED_DACL_NEW_RULES;
+    control = (control & (SE_DACL_AUTO_INHERITED | SE_DACL_PROTECTED)) | STORED_DACL_NEW_RULES;
     memcpy( buffer, &control, sizeof(control) );
     memcpy( buffer + sizeof(control), dacl, dacl->size );
     ret = !xattr_fset( unix_fd, XATTR_DACL, buffer, sizeof(control) + dacl->size );
     free( buffer );
     return ret;
+}
+
+void remove_stored_dacl( int unix_fd )
+{
+    if (unix_fd != -1) xattr_fremove( unix_fd, XATTR_DACL );
+}
+
+int store_dacl( int unix_fd, const struct security_descriptor *sd )
+{
+    return store_dacl_control( unix_fd, sd, sd->control );
 }
 
 /* returns a copy of mode_sd with the stored DACL, or NULL if there is none or it is broken */

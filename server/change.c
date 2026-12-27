@@ -330,15 +330,14 @@ static struct security_descriptor *dir_get_sd( struct object *obj )
     if (unix_fd == -1 || fstat( unix_fd, &st ) == -1)
         return obj->sd;
 
-    /* mode and uid the same? if so, no need to re-generate security descriptor */
-    if (obj->sd &&
+    /* mode and uid the same? if so, no need to re-generate security descriptor (not in the XP session:
+     * its POSIX ACL may have changed, W17) */
+    if (obj->sd && win4wine_shell() != WIN4WINE_SHELL_XP &&
         (st.st_mode & (S_IRWXU|S_IRWXO)) == (dir->mode & (S_IRWXU|S_IRWXO)) &&
         (st.st_uid == dir->uid))
         return obj->sd;
 
-    sd = mode_to_sd( st.st_mode,
-                     security_unix_uid_to_sid( st.st_uid ),
-                     token_get_primary_group( current->process->token ));
+    sd = unix_sd( unix_fd, &st );
     if (!sd) return obj->sd;
     if ((stored = get_stored_dacl_sd( unix_fd, sd )))
     {
@@ -351,19 +350,6 @@ static struct security_descriptor *dir_get_sd( struct object *obj )
     free( obj->sd );
     obj->sd = sd;
     return sd;
-}
-
-/* In the XP shell session the user's home folder is never opened to others:
- * XP's Sharing tab gives Everyone rights even when the share is refused, and
- * sshd takes no keys from a home folder that its group may write to. */
-static int opens_home( const struct stat *st, mode_t mode )
-{
-    const struct passwd *pwd;
-    struct stat home;
-
-    if (win4wine_shell() != WIN4WINE_SHELL_XP || !(mode & ~st->st_mode & (S_IRWXG|S_IRWXO))) return 0;
-    return (pwd = getpwuid( getuid() )) && !stat( pwd->pw_dir, &home ) &&
-           home.st_dev == st->st_dev && home.st_ino == st->st_ino;
 }
 
 static int dir_set_sd( struct object *obj, const struct security_descriptor *sd,
@@ -399,17 +385,18 @@ static int dir_set_sd( struct object *obj, const struct security_descriptor *sd,
     else
         owner = token_get_owner( current->process->token );
 
-    if (set_info & DACL_SECURITY_INFORMATION)
+    if ((set_info & DACL_SECURITY_INFORMATION) && win4wine_shell() == WIN4WINE_SHELL_XP)
+    {
+        if (!set_unix_sd( unix_fd, &st, sd, set_info )) return 0;
+        free( obj->sd );
+        obj->sd = NULL;
+    }
+    else if (set_info & DACL_SECURITY_INFORMATION)
     {
         /* keep the bits that we don't map to access rights in the ACL */
         mode = st.st_mode & (S_ISUID|S_ISGID|S_ISVTX);
         mode |= sd_to_mode( sd, owner );
 
-        if (opens_home( &st, mode ))
-        {
-            set_error( STATUS_ACCESS_DENIED );
-            return 0;
-        }
         if (((st.st_mode ^ mode) & (S_IRWXU|S_IRWXG|S_IRWXO)) && fchmod( unix_fd, mode ) == -1)
         {
             file_set_error();
