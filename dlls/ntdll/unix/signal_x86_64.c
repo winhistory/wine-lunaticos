@@ -2182,7 +2182,7 @@ static BOOL handle_syscall_trap( struct thread_data *data, ucontext_t *sigcontex
  *
  * Check for fault caused by invalid %gs value (some copy protection schemes mess with it).
  */
-static inline BOOL check_invalid_gsbase( struct thread_data *data, ucontext_t *ucontext )
+static inline BOOL check_invalid_gsbase( struct thread_data *data, ucontext_t *ucontext, ULONG_PTR addr )
 {
     extern const void *__wine_syscall_dispatcher_gs_load_ptr;
     extern const void *__wine_unix_call_dispatcher_gs_load_ptr;
@@ -2209,7 +2209,10 @@ static inline BOOL check_invalid_gsbase( struct thread_data *data, ucontext_t *u
     /* init_handler() has already reset GSBASE, we can't determine what it was before the signal */
 #endif
 
-    if (cur_gsbase == (ULONG_PTR)data->teb) return FALSE;
+    /* A correct base does not make an address as low as this, so the base was wrong when the
+     * instruction ran.  The kernel can have restored it since: without FSGSBASE it does so when it
+     * switches back to a thread that has a null selector in %gs. */
+    if (cur_gsbase == (ULONG_PTR)data->teb && addr >= sizeof(TEB)) return FALSE;
 
     if (rip != __wine_syscall_dispatcher_gs_load_ptr && rip != __wine_unix_call_dispatcher_gs_load_ptr)
     {
@@ -2515,7 +2518,7 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *_sigcontext )
         rec.ExceptionInformation[0] = (ERROR_sig(sigcontext) >> 1) & 0x09;
         rec.ExceptionInformation[1] = (ULONG_PTR)siginfo->si_addr;
         if (!virtual_handle_fault( data, &rec, (void *)RSP_sig(sigcontext) ) ||
-            check_invalid_gsbase( data, sigcontext ))
+            check_invalid_gsbase( data, sigcontext, (ULONG_PTR)siginfo->si_addr ))
         {
             leave_handler( data, sigcontext );
             return;
