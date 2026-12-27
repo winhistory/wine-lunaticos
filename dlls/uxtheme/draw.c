@@ -95,6 +95,59 @@ BOOL WINAPI IsThemeDialogTextureEnabled(HWND hwnd)
     return dwDialogTextureFlags && !(dwDialogTextureFlags & ETDT_DISABLE);
 }
 
+/* Native XP taskbar descendants erase with the classic face colour even
+ * though the tray itself paints its active theme. Use the same Taskbar part
+ * at the ancestor's coordinates in this explicitly selected shell, and inside
+ * the notification area its own TrayNotify background. */
+static BOOL external_shell_taskbar_background(HWND hwnd, HDC dc, const RECT *clip)
+{
+    HWND tray = hwnd, notify = NULL;
+    WCHAR name[64];
+    RECT rect, screen;
+    HTHEME theme;
+    int part, saved;
+    HRESULT result;
+
+    if (!win4wine_external_shell() || !IsThemeActive()) return FALSE;
+    while (tray)
+    {
+        if (GetClassNameW(tray, name, ARRAY_SIZE(name)))
+        {
+            if (!wcsicmp(name, L"Shell_TrayWnd")) break;
+            if (!notify && !wcsicmp(name, L"TrayNotifyWnd")) notify = tray;
+        }
+        tray = GetParent(tray);
+    }
+    if (!tray) return FALSE;
+    theme = OpenThemeDataForDpi(NULL, L"Taskbar", GetDpiForWindow(tray));
+    if (!theme) return FALSE;
+    GetWindowRect(tray, &screen);
+    if (screen.right - screen.left >= screen.bottom - screen.top)
+        part = screen.top < GetSystemMetrics(SM_CYSCREEN) / 2 ? TBP_BACKGROUNDTOP : TBP_BACKGROUNDBOTTOM;
+    else
+        part = screen.left < GetSystemMetrics(SM_CXSCREEN) / 2 ? TBP_BACKGROUNDLEFT : TBP_BACKGROUNDRIGHT;
+    GetClientRect(tray, &rect);
+    MapWindowPoints(tray, hwnd, (POINT *)&rect, 2);
+    saved = SaveDC(dc);
+    if (!saved) { CloseThemeData(theme); return FALSE; }
+    if (clip) IntersectClipRect(dc, clip->left, clip->top, clip->right, clip->bottom);
+    result = DrawThemeBackground(theme, dc, part, 0, &rect, NULL);
+    CloseThemeData(theme);
+    /* The notification area's background has see-through parts (Luna's left
+     * end, under the chevron button), so it goes over the taskbar's, under the
+     * theme the area selected for itself (TrayNotifyHoriz or TrayNotifyVert). */
+    if (SUCCEEDED(result) && notify &&
+        (theme = OpenThemeDataForDpi(notify, L"TrayNotify", GetDpiForWindow(notify))))
+    {
+        GetClientRect(notify, &rect);
+        MapWindowPoints(notify, hwnd, (POINT *)&rect, 2);
+        result = DrawThemeBackground(theme, dc, TNP_BACKGROUND, 0, &rect, NULL);
+        CloseThemeData(theme);
+    }
+    RestoreDC(dc, saved);
+    return SUCCEEDED(result);
+}
+
 /***********************************************************************
  *      DrawThemeParentBackground                           (UXTHEME.@)
  */
@@ -107,6 +160,7 @@ HRESULT WINAPI DrawThemeParentBackground(HWND hwnd, HDC hdc, RECT *prc)
     int hasClip = -1;
 
     TRACE("(%p,%p,%p)\n", hwnd, hdc, prc);
+    if (external_shell_taskbar_background(hwnd, hdc, prc)) return S_OK;
     hParent = GetParent(hwnd);
     if(!hParent)
         return S_OK;
@@ -2503,6 +2557,9 @@ BOOL WINAPI IsThemeBackgroundPartiallyTransparent(HTHEME hTheme, int iPartId,
 
     GetThemeEnumValue(hTheme, iPartId, iStateId, TMT_BGTYPE, &bgtype);
 
+    /* XP reports a part that draws nothing as see-through, and the XP
+     * notification area's toolbar then fills its buffer from its parent. */
+    if (bgtype == BT_NONE && win4wine_external_shell()) return TRUE;
     if (bgtype != BT_IMAGEFILE) return FALSE;
 
     if (FAILED(UXTHEME_LoadImage(hTheme, iPartId, iStateId, &rect, FALSE, &bmpSrc, &rcSrc,
