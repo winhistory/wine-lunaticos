@@ -1879,17 +1879,11 @@ static int get_geo_info( const struct geo_id *geo, enum SYSGEOTYPE type,
         swprintf( tmp, ARRAY_SIZE(tmp), L"%08X", id );
         break;
     case GEO_FRIENDLYNAME:
-        if ((locale = find_locale_from_geoid( geo->id )))
-        {
-            str = locale_strings + locale->sengcountry + 1; /* FIXME: localization */
-            break;
-        }
-        FIXME( "no GEO_FRIENDLYNAME found for id %lu\n", geo->id );
-        return 0;
     case GEO_OFFICIALNAME:
-        FIXME( "type %u is not supported\n", type );
-        SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
-        return 0;
+        /* FIXME: localization, and official names */
+        if ((locale = find_locale_from_geoid( geo->id ))) str = locale_strings + locale->sengcountry + 1;
+        else str = geo->iso2;
+        break;
     case GEO_TIMEZONES:
         return 0;  /* not supported on Windows */
     case GEO_OFFICIALLANGUAGES:
