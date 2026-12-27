@@ -745,7 +745,7 @@ static BOOL restore_moving_window( HWND hwnd, RECT *sizing_rect, POINT capture_p
 static void sys_command_size_move( HWND hwnd, WPARAM wparam )
 {
     DWORD msg_pos = NtUserGetMessagePos();
-    BOOL thickframe, drag_full_windows = TRUE, moved = FALSE, snap, zoomed;
+    BOOL thickframe, drag_full_windows = TRUE, moved = FALSE, stepped = FALSE, snap, zoomed;
     RECT sizing_rect, mouse_rect, orig_rect, pointer_rect, rect;
     MONITORINFO info;
     BOOL outside_work_area = FALSE;
@@ -989,9 +989,14 @@ static void sys_command_size_move( HWND hwnd, WPARAM wparam )
                 {
                     RECT rect = sizing_rect;
                     map_window_points( 0, parent, (POINT *)&rect, 2, get_thread_dpi() );
+                    /* The first step brings the window to the top and
+                     * activates it; the later ones only move or size it,
+                     * without looking for its place in the z-order again. */
                     NtUserSetWindowPos( hwnd, 0, rect.left, rect.top,
                                         rect.right - rect.left, rect.bottom - rect.top,
-                                        hittest == HTCAPTION ? SWP_NOSIZE : 0 );
+                                        (hittest == HTCAPTION ? SWP_NOSIZE : 0) |
+                                        (stepped ? SWP_NOZORDER | SWP_NOACTIVATE : 0) );
+                    stepped = TRUE;
                 }
             }
         }
