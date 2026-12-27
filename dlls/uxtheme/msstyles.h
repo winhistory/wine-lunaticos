@@ -50,6 +50,15 @@ typedef struct _THEME_PARTSTATE {
 
 struct _THEME_FILE;
 
+#define MSSTYLES_VERSION_V4 0x0004
+
+/* A value of a format 4 theme, as the text of a format 3 theme's ini. */
+struct v4_text
+{
+    struct v4_text *next;
+    WCHAR text[1];
+};
+
 typedef struct _THEME_CLASS {
     DWORD signature;
     LONG refcount;
@@ -88,6 +97,11 @@ typedef struct _THEME_FILE {
     PTHEME_IMAGE images;
     struct localized_value *localized;
     BOOL localized_loaded;
+    /* Format 4 (Windows Vista and 7): binary properties of one variant */
+    WORD version;
+    HMODULE strings;
+    WCHAR variant[MAX_THEME_CLASS_NAME];
+    struct v4_text *texts;
 } THEME_FILE, *PTHEME_FILE;
 
 typedef struct _UXINI_FILE *PUXINI_FILE;
@@ -100,6 +114,7 @@ PTHEME_CLASS MSSTYLES_OpenThemeClassFromFile(PTHEME_FILE theme, LPCWSTR pszAppNa
 HRESULT MSSTYLES_CloseThemeClass(PTHEME_CLASS tc);
 BOOL MSSTYLES_LookupProperty(LPCWSTR pszPropertyName, int *dwPrimitive, int *dwId);
 BOOL MSSTYLES_LookupEnum(LPCWSTR pszValueName, int dwEnum, int *dwValue);
+LPCWSTR MSSTYLES_LookupEnumName(int dwEnum, int dwValue);
 BOOL MSSTYLES_LookupPartState(LPCWSTR pszClass, LPCWSTR pszPart, LPCWSTR pszState, int *iPartId, int *iStateId);
 PUXINI_FILE MSSTYLES_GetThemeIni(PTHEME_FILE tf);
 UINT MSSTYLES_GetThemeDPI(PTHEME_CLASS tc);

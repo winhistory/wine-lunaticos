@@ -19,6 +19,7 @@
  */
 
 #include <stdarg.h>
+#include <stdlib.h>
 
 #include "windef.h"
 #include "winbase.h"
@@ -89,7 +90,14 @@ HRESULT WINAPI GetThemeEnumValue(HTHEME hTheme, int iPartId, int iStateId,
     if(FAILED(hr))
         return hr;
     if(!MSSTYLES_LookupEnum(val, iPropId, piVal))
-        return E_PROP_ID_UNSUPPORTED;
+    {
+        /* Format 4 themes give values without a name as numbers. */
+        WCHAR *end;
+        int value = wcstol(val, &end, 10);
+        if(((PTHEME_CLASS)hTheme)->tf->version != MSSTYLES_VERSION_V4 || !*val || *end)
+            return E_PROP_ID_UNSUPPORTED;
+        *piVal = value;
+    }
     return S_OK;
 }
 
