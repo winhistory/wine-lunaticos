@@ -25,6 +25,7 @@
 #include "conhost.h"
 
 #include "wine/debug.h"
+#include "wine/win4wine.h"
 #include "mmsystem.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(console);
@@ -439,8 +440,43 @@ static void new_line( struct screen_buffer *screen_buffer, RECT *update_rect )
     }
 }
 
+/* With an external shell and a DBCS output code page, a character that the
+ * code page encodes in two bytes takes two half-width cells, as in the
+ * Windows console: both hold it, marked COMMON_LVB_LEADING_BYTE and
+ * COMMON_LVB_TRAILING_BYTE, and one that does not fit at the end of a line
+ * goes to the next one. Wine otherwise makes every cell as wide as the widest
+ * character. Only for the console window; the Unix terminal keeps its cells. */
+BOOL wide_cells( struct console *console )
+{
+    static int enabled = -1;
+    static unsigned int last_cp;
+    static BOOL last_dbcs;
+    CPINFO info;
+
+    if (enabled < 0) enabled = win4wine_external_shell();
+    if (!enabled || !console->window || console->tty_output) return FALSE;
+    if (console->output_cp != last_cp)
+    {
+        last_cp = console->output_cp;
+        last_dbcs = GetCPInfo( last_cp, &info ) && info.MaxCharSize == 2;
+    }
+    return last_dbcs;
+}
+
+unsigned int char_cells( struct console *console, WCHAR ch )
+{
+    char bytes[2];
+
+    if (ch < 0x80 || !wide_cells( console )) return 1;
+    return WideCharToMultiByte( console->output_cp, 0, &ch, 1, bytes, sizeof(bytes), NULL, NULL ) == 2 ? 2 : 1;
+}
+
 static void write_char( struct screen_buffer *screen_buffer, WCHAR ch, RECT *update_rect, unsigned int *home_y )
 {
+    unsigned int cells = char_cells( screen_buffer->console, ch ), pos;
+
+    if (cells == 2 && screen_buffer->cursor_x == screen_buffer->width - 1)
+        write_char( screen_buffer, ' ', update_rect, home_y );
     if (screen_buffer->cursor_x == screen_buffer->width)
     {
         screen_buffer->cursor_x = 0;
@@ -456,13 +492,20 @@ static void write_char( struct screen_buffer *screen_buffer, WCHAR ch, RECT *upd
         new_line( screen_buffer, update_rect );
     }
 
-    screen_buffer->data[screen_buffer->cursor_y * screen_buffer->width + screen_buffer->cursor_x].ch = ch;
-    screen_buffer->data[screen_buffer->cursor_y * screen_buffer->width + screen_buffer->cursor_x].attr = screen_buffer->attr;
+    pos = screen_buffer->cursor_y * screen_buffer->width + screen_buffer->cursor_x;
+    screen_buffer->data[pos].ch = ch;
+    screen_buffer->data[pos].attr = screen_buffer->attr;
+    if (cells == 2)
+    {
+        screen_buffer->data[pos].attr |= COMMON_LVB_LEADING_BYTE;
+        screen_buffer->data[pos + 1].ch = ch;
+        screen_buffer->data[pos + 1].attr = screen_buffer->attr | COMMON_LVB_TRAILING_BYTE;
+    }
     update_rect->left   = min( update_rect->left,   screen_buffer->cursor_x );
     update_rect->top    = min( update_rect->top,    screen_buffer->cursor_y );
-    update_rect->right  = max( update_rect->right,  screen_buffer->cursor_x );
+    update_rect->right  = max( update_rect->right,  screen_buffer->cursor_x + cells - 1 );
     update_rect->bottom = max( update_rect->bottom, screen_buffer->cursor_y );
-    screen_buffer->cursor_x++;
+    screen_buffer->cursor_x += cells;
 }
 
 static NTSTATUS read_complete( struct console *console, NTSTATUS status, const void *buf, size_t size, int signal )
@@ -1227,10 +1270,10 @@ static const struct edit_line_key_map win32_key_map[] =
 };
 #undef CTRL
 
-static unsigned int edit_line_string_width( const WCHAR *str, unsigned int len)
+static unsigned int edit_line_string_width( struct console *console, const WCHAR *str, unsigned int len )
 {
     unsigned int i, offset = 0;
-    for (i = 0; i < len; i++) offset += str[i] < ' ' ? 2 : 1;
+    for (i = 0; i < len; i++) offset += str[i] < ' ' ? 2 : char_cells( console, str[i] );
     return offset;
 }
 
@@ -1250,7 +1293,7 @@ static void update_read_output( struct console *console, BOOL newline )
 
         hide_tty_cursor( screen_buffer->console );
 
-        offset = edit_line_string_width( ctx->buf, ctx->update_begin );
+        offset = edit_line_string_width( console, ctx->buf, ctx->update_begin );
         screen_buffer->cursor_x = (ctx->home_x + offset) % screen_buffer->width;
         screen_buffer->cursor_y = ctx->home_y + (ctx->home_x + offset) / screen_buffer->width;
         for (j = ctx->update_begin; j <= ctx->update_end; j++)
@@ -1266,7 +1309,7 @@ static void update_read_output( struct console *console, BOOL newline )
             else
             {
                 write_char( screen_buffer, ctx->buf[j], &update_rect, &ctx->home_y );
-                offset++;
+                offset += char_cells( console, ctx->buf[j] );
             }
         }
         end_offset = ctx->end_offset;
@@ -1284,7 +1327,7 @@ static void update_read_output( struct console *console, BOOL newline )
 
     if (newline)
     {
-        offset = edit_line_string_width( ctx->buf, ctx->len );
+        offset = edit_line_string_width( console, ctx->buf, ctx->len );
         screen_buffer->cursor_x = 0;
         screen_buffer->cursor_y = ctx->home_y + (ctx->home_x + offset) / screen_buffer->width;
         if (++screen_buffer->cursor_y >= screen_buffer->height)
@@ -1292,7 +1335,7 @@ static void update_read_output( struct console *console, BOOL newline )
     }
     else
     {
-        offset = edit_line_string_width( ctx->buf, ctx->cursor );
+        offset = edit_line_string_width( console, ctx->buf, ctx->cursor );
         screen_buffer->cursor_y = ctx->home_y + (ctx->home_x + offset) / screen_buffer->width;
         if (screen_buffer->cursor_y < screen_buffer->height)
         {
@@ -1498,7 +1541,7 @@ static NTSTATUS read_console( struct console *console, unsigned int ioctl, size_
     ctx->status = STATUS_PENDING;
     if (initial_len && edit_line_grow( console, initial_len + 1 ))
     {
-        unsigned offset = edit_line_string_width( initial, initial_len );
+        unsigned offset = edit_line_string_width( console, initial, initial_len );
         if (offset > ctx->home_x)
         {
             int deltay;
@@ -2108,7 +2151,7 @@ static NTSTATUS set_output_info( struct screen_buffer *screen_buffer,
         if (!height) height = 12;
         if (info->font_weight >= FW_SEMIBOLD) weight = FW_BOLD;
 
-        update_console_font( screen_buffer->console, face_name, face_name_size, height, weight );
+        update_console_font( screen_buffer->console, face_name, face_name_size, height, 0, weight );
     }
 
     if (is_active( screen_buffer ))

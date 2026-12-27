@@ -25,6 +25,7 @@
 #include <winreg.h>
 
 #include "wine/debug.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(console);
 
@@ -50,6 +51,8 @@ struct console_window
     unsigned int      ui_charset;      /* default UI charset */
     WCHAR            *config_key;      /* config registry key name */
     LONG              ext_leading;     /* external leading for font */
+    LONG              pad_top;         /* empty rows above and below the font in a cell (wide_cells) */
+    LONG              pad_bottom;
 
     BOOL              quick_edit;      /* whether mouse ops are sent to app or used for content selection */
     unsigned int      menu_mask;       /* MK_CONTROL MK_SHIFT mask to drive submenu opening */
@@ -452,6 +455,7 @@ static void save_config( const WCHAR *key_name, const struct console_config *con
 static void fill_mem_dc( struct console *console, const RECT *update )
 {
     unsigned int i, j, k;
+    BOOL wide;
     unsigned int attr;
     char_info_t *cell;
     HFONT old_font;
@@ -463,34 +467,81 @@ static void fill_mem_dc( struct console *console, const RECT *update )
     if (!console->window->font || !console->window->bitmap)
         return;
 
-    if (!(line = malloc( (update->right - update->left + 1) * sizeof(WCHAR))) ) return;
-    dx = malloc( (update->right - update->left + 1) * sizeof(*dx) );
+    if (!(line = malloc( (update->right - update->left + 2) * sizeof(WCHAR))) ) return;
+    dx = malloc( (update->right - update->left + 2) * sizeof(*dx) );
 
     old_font = SelectObject( console->window->mem_dc, console->window->font );
+    wide = wide_cells( console );
     for (j = update->top; j <= update->bottom; j++)
     {
         cell = &console->active->data[j * console->active->width];
         for (i = update->left; i <= update->right; i++)
         {
-            attr = cell[i].attr;
+            unsigned int n = 0, halves = wide ? COMMON_LVB_LEADING_BYTE | COMMON_LVB_TRAILING_BYTE : 0;
+
+            /* A double-width character starts the run at its leading cell. */
+            if (halves && i > 0 && (cell[i].attr & COMMON_LVB_TRAILING_BYTE) &&
+                (cell[i - 1].attr & COMMON_LVB_LEADING_BYTE) && cell[i - 1].ch == cell[i].ch)
+                i--;
+            attr = cell[i].attr & ~halves;
             SetBkColor( console->window->mem_dc, console->active->color_map[(attr >> 4) & 0x0F] );
             SetTextColor( console->window->mem_dc, console->active->color_map[attr & 0x0F] );
-            for (k = i; k <= update->right && cell[k].attr == attr; k++)
+            for (k = i; k <= update->right && (cell[k].attr & ~halves) == attr; k++)
             {
-                line[k - i] = cell[k].ch;
-                dx[k - i] = console->active->font.width;
+                /* Both halves of a double-width character make one glyph two
+                 * cells wide (wide_cells); a lone half shows as blank. */
+                if (halves && (cell[k].attr & COMMON_LVB_LEADING_BYTE) && k + 1 < console->active->width &&
+                    (cell[k + 1].attr & COMMON_LVB_TRAILING_BYTE) && cell[k + 1].ch == cell[k].ch)
+                {
+                    line[n] = cell[k].ch;
+                    dx[n++] = 2 * console->active->font.width;
+                    k++;
+                    continue;
+                }
+                line[n] = cell[k].attr & halves ? ' ' : cell[k].ch;
+                dx[n++] = console->active->font.width;
             }
-            ExtTextOutW( console->window->mem_dc, i * console->active->font.width,
-                         j * console->active->font.height, 0, NULL, line, k - i, dx );
-            if (console->window->ext_leading &&
-                (brush = CreateSolidBrush( console->active->color_map[(attr >> 4) & 0x0F] )))
+            if (k > update->right + 1) k = update->right + 1;
+            if (console->window->pad_top || console->window->pad_bottom)
             {
-                r.left   = i * console->active->font.width;
-                r.top    = (j + 1) * console->active->font.height - console->window->ext_leading;
-                r.right  = k * console->active->font.width;
-                r.bottom = (j + 1) * console->active->font.height;
-                FillRect( console->window->mem_dc, &r, brush );
-                DeleteObject( brush );
+                /* A font smaller than its cells (update_console_font): the
+                 * Japanese XP console draws a half-width character one pixel
+                 * right of its cell and centred, a double-width one at the
+                 * cells' left and bottom (measured on the reference machine
+                 * in its default 8x18 cells with the 16 pixel font). */
+                unsigned int m, x = i * console->active->font.width;
+                if ((brush = CreateSolidBrush( console->active->color_map[(attr >> 4) & 0x0F] )))
+                {
+                    SetRect( &r, x, j * console->active->font.height, k * console->active->font.width,
+                             (j + 1) * console->active->font.height );
+                    FillRect( console->window->mem_dc, &r, brush );
+                    DeleteObject( brush );
+                }
+                SetBkMode( console->window->mem_dc, TRANSPARENT );
+                for (m = 0; m < n; x += dx[m++])
+                {
+                    BOOL two = dx[m] > (INT)console->active->font.width;
+                    if (line[m] == ' ') continue;
+                    ExtTextOutW( console->window->mem_dc, x + (two ? 0 : 1), j * console->active->font.height +
+                                 console->window->pad_top + (two ? console->window->pad_bottom : 0),
+                                 0, NULL, &line[m], 1, NULL );
+                }
+                SetBkMode( console->window->mem_dc, OPAQUE );
+            }
+            else
+            {
+                ExtTextOutW( console->window->mem_dc, i * console->active->font.width,
+                             j * console->active->font.height, 0, NULL, line, n, dx );
+                if (console->window->ext_leading &&
+                    (brush = CreateSolidBrush( console->active->color_map[(attr >> 4) & 0x0F] )))
+                {
+                    r.left   = i * console->active->font.width;
+                    r.top    = (j + 1) * console->active->font.height - console->window->ext_leading;
+                    r.right  = k * console->active->font.width;
+                    r.bottom = (j + 1) * console->active->font.height;
+                    FillRect( console->window->mem_dc, &r, brush );
+                    DeleteObject( brush );
+                }
             }
             i = k - 1;
         }
@@ -530,6 +581,9 @@ static void shape_cursor( struct console *console )
         ptr = calloc( w16b, console->active->font.height );
         if (!ptr) return;
         nbl = max( (console->active->font.height * size) / 100, 1 );
+        /* XP rounds up: 25% of an 18-pixel cell is 5 rows (reference machine). */
+        if (win4wine_external_shell())
+            nbl = min( max( (console->active->font.height * size + 99) / 100, 1 ), console->active->font.height );
         for (j = console->active->font.height - nbl; j < console->active->font.height; j++)
         {
             for (i = 0; i < console->active->font.width; i++)
@@ -723,7 +777,8 @@ static HFONT select_font_config( struct console_config *config, unsigned int cp,
     lstrcpyW( config->face_name, lf->lfFaceName );
 
     /* FIXME: use maximum width for DBCS codepages since some chars take two cells */
-    if (GetCPInfo( cp, &cpinfo ) && cpinfo.MaxCharSize == 2)
+    /* (an external shell gives such characters two cells, see wide_cells) */
+    if (GetCPInfo( cp, &cpinfo ) && cpinfo.MaxCharSize == 2 && !win4wine_external_shell())
         config->cell_width  = tm.tmMaxCharWidth;
 
     return font;
@@ -750,7 +805,16 @@ static void fill_logfont( LOGFONTW *lf, const WCHAR *face_name, size_t face_name
     lf->lfFaceName[face_name_size / sizeof(WCHAR)] = 0;
 }
 
+static BOOL set_console_font_cell( struct console *console, const LOGFONTW *logfont, unsigned int cell_height );
+
 static BOOL set_console_font( struct console *console, const LOGFONTW *logfont )
+{
+    return set_console_font_cell( console, logfont, 0 );
+}
+
+/* CELL_HEIGHT, if larger than the font, gives the rows of a cell; the font
+ * sits in their middle (wide_cells, see update_console_font). */
+static BOOL set_console_font_cell( struct console *console, const LOGFONTW *logfont, unsigned int cell_height )
 {
     struct font_info *font_info = &console->active->font;
     HFONT font, old_font;
@@ -761,7 +825,8 @@ static BOOL set_console_font( struct console *console, const LOGFONTW *logfont )
 
     TRACE( "%s\n", debugstr_logfont( logfont, 0 ));
 
-    if (console->window->font && logfont->lfHeight == console->active->font.height &&
+    if (console->window->font && !cell_height && !console->window->pad_top && !console->window->pad_bottom &&
+        logfont->lfHeight == console->active->font.height &&
         logfont->lfWeight == console->active->font.weight &&
         !logfont->lfItalic && !logfont->lfUnderline && !logfont->lfStrikeOut &&
         console->active->font.face_len == wcslen( logfont->lfFaceName ) &&
@@ -795,12 +860,19 @@ static BOOL set_console_font( struct console *console, const LOGFONTW *logfont )
     memcpy( font_info->face_name, face_name, font_info->face_len * sizeof(WCHAR) );
 
     /* FIXME: use maximum width for DBCS codepages since some chars take two cells */
-    if (GetCPInfo( console->output_cp, &cpinfo ) && cpinfo.MaxCharSize == 2)
+    if (GetCPInfo( console->output_cp, &cpinfo ) && cpinfo.MaxCharSize == 2 && !wide_cells( console ))
         font_info->width  = tm.tmMaxCharWidth;
 
     if (console->window->font) DeleteObject( console->window->font );
     console->window->font = font;
     console->window->ext_leading = tm.tmExternalLeading;
+    console->window->pad_top = console->window->pad_bottom = 0;
+    if (cell_height > font_info->height)
+    {
+        console->window->pad_top = (cell_height - font_info->height) / 2;
+        console->window->pad_bottom = cell_height - font_info->height - console->window->pad_top;
+        font_info->height = cell_height;
+    }
 
     if (console->window->bitmap)
     {
@@ -899,16 +971,28 @@ static void set_first_font( struct console *console, struct console_config *conf
 }
 
 /* Sets the font specified in the LOGFONT as the new console font */
+/* WIDTH is the cell width asked for, or 0. With double-width cells (an
+ * external shell), the font's height is that of the cell or twice its width,
+ * whichever is smaller, and the rest of the cell is split above and below,
+ * as the Japanese XP console lays out its default 8x18 cells with the 16
+ * pixel font (measured on the reference machine; there, sizes chosen in the
+ * properties are cells of half the height's width, which this keeps). */
 void update_console_font( struct console *console, const WCHAR *face_name, size_t face_name_size,
-                          unsigned int height, unsigned int weight )
+                          unsigned int height, unsigned int width, unsigned int weight )
 {
+    unsigned int cell_height = 0;
     LOGFONTW lf;
 
     if (!console->window) return;
 
+    if (wide_cells( console ) && width && 2 * width < height)
+    {
+        cell_height = height;
+        height = 2 * width;
+    }
     fill_logfont( &lf, face_name, face_name_size, height, weight );
 
-    set_console_font( console, &lf );
+    set_console_font_cell( console, &lf, cell_height );
 }
 
 /* get a cell from a relative coordinate in window (takes into account the scrolling) */
@@ -1016,6 +1100,7 @@ static void copy_selection( struct console *console )
     mem = GlobalAlloc( GMEM_MOVEABLE, (w + 1) * h * sizeof(WCHAR) );
     if (mem && (p = buf = GlobalLock( mem )))
     {
+        BOOL wide = wide_cells( console );
         int x, y;
         COORD c;
 
@@ -1026,11 +1111,16 @@ static void copy_selection( struct console *console )
         {
             WCHAR *end;
 
+            end = p;
             for (x = c.X; x < c.X + w; x++)
-                p[x - c.X] = console->active->data[y * console->active->width + x].ch;
+            {
+                /* the trailing half of a double-width character (wide_cells) */
+                if (wide && (console->active->data[y * console->active->width + x].attr & COMMON_LVB_TRAILING_BYTE) &&
+                    x > c.X) continue;
+                *end++ = console->active->data[y * console->active->width + x].ch;
+            }
 
             /* strip spaces from the end of the line */
-            end = p + w;
             while (end > p && *(end - 1) == ' ')
                 end--;
             *end = (y < c.Y + h - 1) ? '\n' : '\0';
@@ -1216,7 +1306,13 @@ static void record_char_input( struct console *console, WCHAR ch, LPARAM lparam 
     INPUT_RECORD ir;
     SHORT sh = VkKeyScanW( ch );
 
-    if (sh == ~0) return;
+    /* Characters that no key gives, such as those an IME commits, still
+     * reach the reader (external shell only). */
+    if (sh == ~0)
+    {
+        if (!win4wine_external_shell()) return;
+        sh = 0;
+    }
     ir.EventType = KEY_EVENT;
     ir.Event.KeyEvent.bKeyDown          = TRUE;
     ir.Event.KeyEvent.wRepeatCount      = 0;
@@ -1820,7 +1916,7 @@ static void apply_config( struct console *console, const struct console_config *
                 console->active->font.face_len * sizeof(WCHAR) ))
     {
         update_console_font( console, config->face_name, wcslen(config->face_name) * sizeof(WCHAR),
-                             config->cell_height, config->font_weight );
+                             config->cell_height, config->cell_width, config->font_weight );
     }
 
     update_window( console );

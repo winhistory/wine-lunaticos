@@ -144,7 +144,7 @@ NTSTATUS change_screen_buffer_size( struct screen_buffer *screen_buffer, int new
 
 /* window.c */
 void update_console_font( struct console *console, const WCHAR *face_name, size_t face_name_size,
-                          unsigned int height, unsigned int weight );
+                          unsigned int height, unsigned int width, unsigned int weight );
 BOOL init_window( struct console *console );
 void init_message_window( struct console *console );
 void update_window_region( struct console *console, const RECT *update );
@@ -160,6 +160,11 @@ static inline unsigned int get_bounded_cursor_x( struct screen_buffer *screen_bu
 {
     return min( screen_buffer->cursor_x, screen_buffer->width - 1 );
 }
+
+
+/* win4wine: double-width cells for DBCS code pages (conhost.c) */
+BOOL wide_cells( struct console *console );
+unsigned int char_cells( struct console *console, WCHAR ch );
 
 #endif /* RC_INVOKED */
 
