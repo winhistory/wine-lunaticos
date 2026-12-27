@@ -746,7 +746,9 @@ static void sys_command_size_move( HWND hwnd, WPARAM wparam )
 {
     DWORD msg_pos = NtUserGetMessagePos();
     BOOL thickframe, drag_full_windows = TRUE, moved = FALSE, snap, zoomed;
-    RECT sizing_rect, mouse_rect, orig_rect;
+    RECT sizing_rect, mouse_rect, orig_rect, pointer_rect, rect;
+    MONITORINFO info;
+    BOOL outside_work_area = FALSE;
     UINT hittest = wparam & 0x0f;
     UINT syscommand = wparam & 0xfff0;
     UINT style = get_window_long( hwnd, GWL_STYLE );
@@ -808,7 +810,13 @@ static void sys_command_size_move( HWND hwnd, WPARAM wparam )
     {
         parent = 0;
         mouse_rect = get_virtual_screen_rect( get_thread_dpi(), MDT_DEFAULT );
+
+        /* A window outside the work area, like the taskbar, may take the pointer past it;
+         * the work area can change while the taskbar is sized */
+        info = monitor_info_from_rect( sizing_rect, get_thread_dpi() );
+        outside_work_area = !intersect_rect( &rect, &sizing_rect, &info.rcWork );
     }
+    pointer_rect = sizing_rect;
 
     if (on_left_border( hittest ))
     {
@@ -914,6 +922,7 @@ static void sys_command_size_move( HWND hwnd, WPARAM wparam )
 
             SetRect( &rect, pt.x, pt.y, pt.x, pt.y );
             info = monitor_info_from_rect( rect, get_thread_dpi() );
+            if (outside_work_area) info.rcWork = info.rcMonitor;
             pt.x = max( pt.x, info.rcWork.left );
             pt.x = min( pt.x, info.rcWork.right - 1 );
             pt.y = max( pt.y, info.rcWork.top );
@@ -929,6 +938,7 @@ static void sys_command_size_move( HWND hwnd, WPARAM wparam )
             if (abs( dx ) <= get_system_metrics( SM_CXDRAG ) && abs( dy ) <= get_system_metrics( SM_CYDRAG ))
                 continue;
             if (!restore_moving_window( hwnd, &sizing_rect, capture_point )) continue;
+            pointer_rect = sizing_rect;
             zoomed = FALSE;
         }
 
@@ -938,7 +948,10 @@ static void sys_command_size_move( HWND hwnd, WPARAM wparam )
             {
                 moved = TRUE;
                 if (snap && hittest == HTCAPTION && msg.message == WM_MOUSEMOVE)
+                {
                     unsnap_moving_window( hwnd, &sizing_rect, capture_point );
+                    pointer_rect = sizing_rect;
+                }
                 if (!drag_full_windows)
                     draw_moving_frame( parent, hdc, &sizing_rect, thickframe );
             }
@@ -947,12 +960,16 @@ static void sys_command_size_move( HWND hwnd, WPARAM wparam )
             else
             {
                 if (!drag_full_windows) draw_moving_frame( parent, hdc, &sizing_rect, thickframe );
+                /* Windows sizes from where the pointer took the border, not from the
+                 * rectangle WM_SIZING returned last time; WM_MOVING's rectangle does carry over */
+                if (syscommand == SC_SIZE && hittest != HTBORDER) sizing_rect = pointer_rect;
                 if (hittest == HTCAPTION || hittest == HTBORDER) OffsetRect( &sizing_rect, dx, dy );
                 if (on_left_border( hittest )) sizing_rect.left += dx;
                 else if (on_right_border( hittest )) sizing_rect.right += dx;
                 if (on_top_border( hittest )) sizing_rect.top += dy;
                 else if (on_bottom_border( hittest )) sizing_rect.bottom += dy;
                 capture_point = pt;
+                pointer_rect = sizing_rect;
 
                 /* determine the hit location */
                 if (syscommand == SC_SIZE && hittest != HTBORDER)
