@@ -426,12 +426,18 @@ BOOL WINAPI NtUserCloseWindowStation( HWINSTA handle )
     return ret;
 }
 
+/* win4wine: the process's window station, once known; only the process itself
+ * changes it. XP's Explorer asks for it with each message of some windows. */
+static void *process_winstation;
+
 /***********************************************************************
  *           NtUSerGetProcessWindowStation  (win32u.@)
  */
 HWINSTA WINAPI NtUserGetProcessWindowStation(void)
 {
-    HWINSTA ret = 0;
+    HWINSTA ret = ReadPointerAcquire( &process_winstation );
+
+    if (ret) return ret;
 
     SERVER_START_REQ( get_process_winstation )
     {
@@ -439,6 +445,8 @@ HWINSTA WINAPI NtUserGetProcessWindowStation(void)
             ret = wine_server_ptr_handle( reply->handle );
     }
     SERVER_END_REQ;
+    /* only if NtUserSetProcessWindowStation has not stored a newer one */
+    if (ret) InterlockedCompareExchangePointer( &process_winstation, ret, 0 );
     return ret;
 }
 
@@ -455,6 +463,7 @@ BOOL WINAPI NtUserSetProcessWindowStation( HWINSTA handle )
         ret = !wine_server_call_err( req );
     }
     SERVER_END_REQ;
+    if (ret) InterlockedExchangePointer( &process_winstation, handle );
 
     reset_monitor_update_serial();
     return ret;

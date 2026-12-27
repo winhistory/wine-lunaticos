@@ -447,6 +447,33 @@ static BOOL keyed_blend_target(HDC hdc)
            GetMapMode(hdc) == MM_TEXT && GetGraphicsMode(hdc) == GM_COMPATIBLE && !GetLayout(hdc);
 }
 
+/* A bitmap whose pixels can be taken, changed and put back. Its fourth byte
+ * may be an alpha that its owner uses: a blend would change it. */
+static BOOL keyed_copy_target(HDC hdc)
+{
+    return GetObjectType(hdc) == OBJ_MEMDC && GetDeviceCaps(hdc, BITSPIXEL) == 32 &&
+           GetMapMode(hdc) == MM_TEXT && GetGraphicsMode(hdc) == GM_COMPATIBLE && !GetLayout(hdc);
+}
+
+/* What of a rectangle of a DC can show: FALSE if nothing. Windows clip a
+ * control's drawing of its parent's background to the control, which leaves
+ * most parts out. Other DCs (metafiles, printers) and mappings take it all. */
+static BOOL visible_part(HDC hdc, int x, int y, int width, int height, RECT *part)
+{
+    DWORD type = GetObjectType(hdc);
+    RECT box;
+
+    SetRect(part, x, y, x + width, y + height);
+    if ((type != OBJ_DC && type != OBJ_MEMDC) || GetMapMode(hdc) != MM_TEXT ||
+        GetGraphicsMode(hdc) != GM_COMPATIBLE || GetLayout(hdc)) return TRUE;
+    switch (GetClipBox(hdc, &box))
+    {
+    case ERROR: return TRUE;
+    case NULLREGION: return FALSE;
+    default: return IntersectRect(part, part, &box);
+    }
+}
+
 /* The bitmaps xp_stretch works in, kept: a window's frame takes some ten
  * stretches, and making and mapping two bitmaps for each cost more than the
  * drawing. */
@@ -508,26 +535,37 @@ static BOOL get_scratch(struct scratch *scratch, int width, int height)
 static BOOL xp_stretch(HDC hdcDst, int x, int y, int width, int height, HDC hdcSrc, int xs, int ys,
                        int src_width, int src_height, INT transparent, COLORREF transcolor)
 {
-    static struct scratch source, rows;
-    int *columns, i, j;
-    BOOL ret = FALSE;
+    static struct scratch source, rows, target;
+    int *columns, i, j, dx, dy;
+    BOOL ret = FALSE, any = FALSE;
+    RECT part;
+
+    if (!visible_part(hdcDst, x, y, width, height, &part)) return TRUE;
+    /* Only what shows: DX, DY is where it starts in the part. */
+    dx = part.left - x;
+    dy = part.top - y;
 
     /* The part is copied once in 32 bpp, which converts it as each of the
      * columns and rows copied from it would be, and then picked pixel by
      * pixel: the copies of single columns of an enlarged part took as many
      * blits as the frame is wide. */
-    if (!(columns = malloc(width * sizeof(*columns)))) return FALSE;
+    if (!(columns = malloc((part.right - part.left) * sizeof(*columns)))) return FALSE;
     EnterCriticalSection(&scratch_section);
-    if (!get_scratch(&source, src_width, src_height) || !get_scratch(&rows, width, height)) goto done;
+    if (!get_scratch(&source, src_width, src_height) ||
+        !get_scratch(&rows, part.right - part.left, part.bottom - part.top)) goto done;
     if (!BitBlt(source.dc, 0, 0, src_width, src_height, hdcSrc, xs, ys, SRCCOPY)) goto done;
     GdiFlush();
-    for (i = 0; i < width; i++) columns[i] = xp_stretch_column(i, src_width, width);
-    for (j = 0; j < height; j++)
+    for (i = 0; i < part.right - part.left; i++) columns[i] = xp_stretch_column(dx + i, src_width, width);
+    x = part.left;
+    y = part.top;
+    for (j = 0; j < part.bottom - part.top; j++)
     {
-        const DWORD *line = source.bits + xp_stretch_source(j, src_height, height) * source.width;
+        const DWORD *line = source.bits + xp_stretch_source(dy + j, src_height, height) * source.width;
         DWORD *row = rows.bits + j * rows.width;
-        for (i = 0; i < width; i++) row[i] = line[columns[i]];
+        for (i = 0; i < part.right - part.left; i++) row[i] = line[columns[i]];
     }
+    width = part.right - part.left;
+    height = part.bottom - part.top;
     if (transparent == ALPHABLEND_BINARY && keyed_blend_target(hdcDst))
     {
         /* What TransparentBlt leaves in such a target, in one blend instead
@@ -538,14 +576,39 @@ static BOOL xp_stretch(HDC hdcDst, int x, int y, int width, int height, HDC hdcS
         for (j = 0; j < height; j++)
         {
             DWORD *row = rows.bits + j * rows.width;
-            for (i = 0; i < width; i++) row[i] = (row[i] & 0xffffff) == key ? 0 : row[i] | 0xff000000;
+            for (i = 0; i < width; i++)
+            {
+                if ((row[i] & 0xffffff) == key) row[i] = 0;
+                else
+                {
+                    row[i] |= 0xff000000;
+                    any = TRUE;
+                }
+            }
         }
-        ret = GdiAlphaBlend(hdcDst, x, y, width, height, rows.dc, 0, 0, width, height, blend);
+        ret = !any || GdiAlphaBlend(hdcDst, x, y, width, height, rows.dc, 0, 0, width, height, blend);
+    }
+    else if (transparent == ALPHABLEND_BINARY && keyed_copy_target(hdcDst))
+    {
+        /* The same for a bitmap, with TransparentBlt's fourth byte of 0, which
+         * the bitmap's owner may use as alpha. */
+        DWORD key = GetRValue(transcolor) << 16 | GetGValue(transcolor) << 8 | GetBValue(transcolor);
+        if (!get_scratch(&target, width, height) ||
+            !BitBlt(target.dc, 0, 0, width, height, hdcDst, x, y, SRCCOPY)) goto done;
+        GdiFlush();
+        for (j = 0; j < height; j++)
+        {
+            const DWORD *row = rows.bits + j * rows.width;
+            DWORD *out = target.bits + j * target.width;
+            for (i = 0; i < width; i++) out[i] = ((row[i] & 0xffffff) == key ? out[i] : row[i]) & 0xffffff;
+        }
+        ret = BitBlt(hdcDst, x, y, width, height, target.dc, 0, 0, SRCCOPY);
     }
     else
         ret = UXTHEME_StretchBlt(hdcDst, x, y, width, height, rows.dc, 0, 0, width, height, transparent, transcolor);
     GdiFlush();
 done:
+    if (target.width * target.height > MAX_KEPT_SCRATCH) free_scratch(&target);
     if (source.width * source.height > MAX_KEPT_SCRATCH) free_scratch(&source);
     if (rows.width * rows.height > MAX_KEPT_SCRATCH) free_scratch(&rows);
     LeaveCriticalSection(&scratch_section);
@@ -573,7 +636,17 @@ static BOOL UXTHEME_StretchBlt(HDC hdcDst, int nXOriginDst, int nYOriginDst, int
     BOOL ret = TRUE;
     int old_stretch_mode;
     POINT old_brush_org;
+    RECT part;
 
+    if (win4wine_external_shell() && nWidthDst > 0 && nHeightDst > 0)
+    {
+        if (!visible_part(hdcDst, nXOriginDst, nYOriginDst, nWidthDst, nHeightDst, &part)) return TRUE;
+        /* TransparentBlt makes several bitmaps for each part, however small. */
+        if (transparent == ALPHABLEND_BINARY && nWidthDst == nWidthSrc && nHeightDst == nHeightSrc &&
+            (keyed_blend_target(hdcDst) || keyed_copy_target(hdcDst)))
+            return xp_stretch(hdcDst, nXOriginDst, nYOriginDst, nWidthDst, nHeightDst, hdcSrc, nXOriginSrc,
+                              nYOriginSrc, nWidthSrc, nHeightSrc, transparent, transcolor);
+    }
     if ((nWidthDst != nWidthSrc || nHeightDst != nHeightSrc) && nWidthDst > 0 && nHeightDst > 0
         && nWidthSrc > 0 && nHeightSrc > 0 && win4wine_external_shell())
         return xp_stretch(hdcDst, nXOriginDst, nYOriginDst, nWidthDst, nHeightDst, hdcSrc, nXOriginSrc,
@@ -1012,6 +1085,179 @@ static HRESULT get_image_part_size(HTHEME hTheme, int iPartId, int iStateId, REC
     return hr;
 }
 
+/* One of the nine pieces of a sized part, relative to the part and the image. */
+struct piece
+{
+    int x, y, width, height;
+    int src_x, src_y, src_width, src_height;
+    BOOL tile;
+};
+
+/* The pieces' pixels put together in one bitmap and drawn at once, instead of
+ * two to four blits for each of the nine. The pixels are those of
+ * UXTHEME_SizedBlt and xp_stretch. */
+static BOOL draw_pieces(HDC hdc, const RECT *rect, const struct piece *pieces, unsigned int count,
+                        const DIBSECTION *dib, const RECT *image, INT transparent, COLORREF transcolor)
+{
+    static const BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+    static struct scratch part, target;
+    DWORD key = GetRValue(transcolor) << 16 | GetGValue(transcolor) << 8 | GetBValue(transcolor);
+    int i, j, width, height, *columns;
+    RECT visible, r, box;
+    BOOL ret = FALSE;
+    unsigned int n;
+
+    if (!visible_part(hdc, rect->left, rect->top, rect->right - rect->left, rect->bottom - rect->top, &visible))
+        return TRUE;
+    width = visible.right - visible.left;
+    height = visible.bottom - visible.top;
+    box = visible;
+    OffsetRect(&box, -rect->left, -rect->top);
+
+    if (!(columns = malloc(width * sizeof(*columns)))) return FALSE;
+    EnterCriticalSection(&scratch_section);
+    if (!get_scratch(&part, width, height)) goto done;
+    GdiFlush();
+    /* what no piece covers is not drawn (an opaque part has no such place) */
+    if (transparent != ALPHABLEND_NONE)
+        for (j = 0; j < height; j++)
+            for (i = 0; i < width; i++)
+                part.bits[j * part.width + i] = transparent == ALPHABLEND_BINARY ? key : 0;
+
+    for (n = 0; n < count; n++)
+    {
+        const struct piece *p = &pieces[n];
+
+        SetRect(&r, p->x, p->y, p->x + p->width, p->y + p->height);
+        if (!IntersectRect(&r, &r, &box)) continue;
+        for (i = r.left; i < r.right; i++)
+            columns[i - r.left] = image->left + p->src_x +
+                (p->tile || p->width == p->src_width ? (i - p->x) % p->src_width
+                                                     : xp_stretch_column(i - p->x, p->src_width, p->width));
+        for (j = r.top; j < r.bottom; j++)
+        {
+            int y = image->top + p->src_y +
+                (p->tile || p->height == p->src_height ? (j - p->y) % p->src_height
+                                                       : xp_stretch_source(j - p->y, p->src_height, p->height));
+            const DWORD *line = (const DWORD *)((const BYTE *)dib->dsBm.bmBits + dib->dsBm.bmWidthBytes *
+                                                (dib->dsBmih.biHeight > 0 ? dib->dsBm.bmHeight - 1 - y : y));
+            DWORD *row = part.bits + (j - box.top) * part.width + r.left - box.left;
+            for (i = 0; i < r.right - r.left; i++) row[i] = line[columns[i]];
+        }
+    }
+
+    if (transparent == ALPHABLEND_NONE)
+        ret = BitBlt(hdc, visible.left, visible.top, width, height, part.dc, 0, 0, SRCCOPY);
+    else if (transparent == ALPHABLEND_BINARY && keyed_copy_target(hdc))
+    {
+        /* as xp_stretch leaves it, with a fourth byte of 0 in each piece */
+        if (!get_scratch(&target, width, height) ||
+            !BitBlt(target.dc, 0, 0, width, height, hdc, visible.left, visible.top, SRCCOPY)) goto done;
+        GdiFlush();
+        for (n = 0; n < count; n++)
+        {
+            SetRect(&r, pieces[n].x, pieces[n].y, pieces[n].x + pieces[n].width, pieces[n].y + pieces[n].height);
+            if (!IntersectRect(&r, &r, &box)) continue;
+            OffsetRect(&r, -box.left, -box.top);
+            for (j = r.top; j < r.bottom; j++)
+            {
+                const DWORD *row = part.bits + j * part.width;
+                DWORD *out = target.bits + j * target.width;
+                for (i = r.left; i < r.right; i++)
+                    out[i] = ((row[i] & 0xffffff) == key ? out[i] : row[i]) & 0xffffff;
+            }
+        }
+        ret = BitBlt(hdc, visible.left, visible.top, width, height, target.dc, 0, 0, SRCCOPY);
+    }
+    else
+    {
+        if (transparent == ALPHABLEND_BINARY)
+            for (j = 0; j < height; j++)
+            {
+                DWORD *row = part.bits + j * part.width;
+                for (i = 0; i < width; i++) row[i] = (row[i] & 0xffffff) == key ? 0 : row[i] | 0xff000000;
+            }
+        ret = GdiAlphaBlend(hdc, visible.left, visible.top, width, height, part.dc, 0, 0, width, height, blend);
+    }
+    GdiFlush();
+done:
+    if (part.width * part.height > MAX_KEPT_SCRATCH) free_scratch(&part);
+    if (target.width * target.height > MAX_KEPT_SCRATCH) free_scratch(&target);
+    LeaveCriticalSection(&scratch_section);
+    free(columns);
+    return ret;
+}
+
+/* Draw a stretched or tiled part with draw_pieces. FALSE if it is not one of
+ * the plain cases, which UXTHEME_DrawImageBackground then draws. */
+static BOOL draw_sized_part(HTHEME theme, HDC hdc, int part, int state, const RECT *rect, HBITMAP bitmap,
+                            const RECT *image, BOOL alpha, BOOL default_transparent)
+{
+    int src_x[4], src_y[4], dst_x[4], dst_y[4], i, j, sizing = ST_STRETCH;
+    int width = rect->right - rect->left, height = rect->bottom - rect->top;
+    int src_width = image->right - image->left, src_height = image->bottom - image->top;
+    BOOL border_only = FALSE, shrink_x, shrink_y, xp = win4wine_shell() == WIN4WINE_SHELL_XP;
+    struct piece pieces[9];
+    unsigned int count = 0;
+    COLORREF key = 0;
+    INT transparent;
+    DIBSECTION dib;
+    MARGINS sm;
+
+    if (!win4wine_external_shell() || width <= 0 || height <= 0) return FALSE;
+    GetThemeEnumValue(theme, part, state, TMT_SIZINGTYPE, &sizing);
+    if (sizing != ST_STRETCH && sizing != ST_TILE) return FALSE;
+    if (!keyed_blend_target(hdc) && !keyed_copy_target(hdc)) return FALSE;
+    if (GetObjectW(bitmap, sizeof(dib), &dib) != sizeof(dib) || !dib.dsBm.bmBits || dib.dsBm.bmBitsPixel != 32 ||
+        dib.dsBmih.biCompression != BI_RGB) return FALSE;
+    if (image->left < 0 || image->top < 0 || image->right > dib.dsBm.bmWidth || image->bottom > dib.dsBm.bmHeight)
+        return FALSE;
+    if (FAILED(GetThemeMargins(theme, hdc, part, state, TMT_SIZINGMARGINS, NULL, &sm))) memset(&sm, 0, sizeof(sm));
+    if (sm.cxLeftWidth < 0 || sm.cxRightWidth < 0 || sm.cyTopHeight < 0 || sm.cyBottomHeight < 0 ||
+        sm.cxLeftWidth + sm.cxRightWidth > src_width || sm.cyTopHeight + sm.cyBottomHeight > src_height)
+        return FALSE;
+    get_transparency(theme, part, state, alpha, default_transparent, &transparent, &key, FALSE);
+    GetThemeBool(theme, part, state, TMT_BORDERONLY, &border_only);
+
+    /* the same rectangles as in UXTHEME_DrawImageBackground */
+    shrink_x = sm.cxLeftWidth + sm.cxRightWidth > width ||
+               (xp && sm.cxLeftWidth + sm.cxRightWidth >= src_width && width > sm.cxLeftWidth + sm.cxRightWidth);
+    shrink_y = sm.cyTopHeight + sm.cyBottomHeight > height ||
+               (xp && sm.cyTopHeight + sm.cyBottomHeight >= src_height && height > sm.cyTopHeight + sm.cyBottomHeight);
+    src_x[0] = 0; src_x[1] = sm.cxLeftWidth; src_x[2] = src_width - sm.cxRightWidth; src_x[3] = src_width;
+    src_y[0] = 0; src_y[1] = sm.cyTopHeight; src_y[2] = src_height - sm.cyBottomHeight; src_y[3] = src_height;
+    dst_x[0] = 0; dst_x[3] = width;
+    dst_y[0] = 0; dst_y[3] = height;
+    dst_x[1] = shrink_x ? sm.cxLeftWidth * width / (sm.cxLeftWidth + sm.cxRightWidth) : sm.cxLeftWidth;
+    dst_x[2] = shrink_x ? dst_x[1] : width - sm.cxRightWidth;
+    dst_y[1] = shrink_y ? sm.cyTopHeight * height / (sm.cyTopHeight + sm.cyBottomHeight) : sm.cyTopHeight;
+    dst_y[2] = shrink_y ? dst_y[1] : height - sm.cyBottomHeight;
+
+    for (j = 0; j < 3; j++)
+        for (i = 0; i < 3; i++)
+        {
+            struct piece *p = &pieces[count];
+
+            p->x = dst_x[i];
+            p->y = dst_y[j];
+            p->width = dst_x[i + 1] - dst_x[i];
+            p->height = dst_y[j + 1] - dst_y[j];
+            p->src_x = src_x[i];
+            p->src_y = src_y[j];
+            p->src_width = src_x[i + 1] - src_x[i];
+            p->src_height = src_y[j + 1] - src_y[j];
+            p->tile = sizing == ST_TILE && (i == 1 || j == 1) && !(shrink_x && i != 1) && !(shrink_y && j != 1);
+            if (p->width <= 0 || p->height <= 0) continue;
+            if (p->src_width <= 0 || p->src_height <= 0 || (i == 1 && j == 1 && border_only))
+            {
+                if (transparent == ALPHABLEND_NONE) return FALSE;  /* a place that is not drawn */
+                continue;
+            }
+            count++;
+        }
+    return draw_pieces(hdc, rect, pieces, count, &dib, image, transparent, key);
+}
+
 /***********************************************************************
  *      UXTHEME_DrawImageBackground
  *
@@ -1036,9 +1282,20 @@ static HRESULT UXTHEME_DrawImageBackground(HTHEME hTheme, HDC hdc, int iPartId,
     COLORREF transparentcolor = 0;
     BOOL hasAlpha, hasDefaultTransparentColour;
 
+    /* A part that is sized to its rectangle draws nothing outside it. */
+    if (win4wine_external_shell() && pRect->right > pRect->left && pRect->bottom > pRect->top)
+    {
+        GetThemeEnumValue(hTheme, iPartId, iStateId, TMT_SIZINGTYPE, &sizingtype);
+        if (sizingtype != ST_TRUESIZE && !visible_part(hdc, pRect->left, pRect->top, pRect->right - pRect->left,
+                                                       pRect->bottom - pRect->top, &rcDst)) return S_OK;
+        sizingtype = ST_STRETCH;
+    }
+
     hr = UXTHEME_LoadImage(hTheme, iPartId, iStateId, pRect, FALSE, &bmpSrc, &rcSrc, &hasAlpha,
                            &hasDefaultTransparentColour, NULL);
     if(FAILED(hr)) return hr;
+    if (draw_sized_part(hTheme, hdc, iPartId, iStateId, pRect, bmpSrc, &rcSrc, hasAlpha, hasDefaultTransparentColour))
+        return S_OK;
     hdcSrc = CreateCompatibleDC(hdc);
     if(!hdcSrc) {
         hr = HRESULT_FROM_WIN32(GetLastError());

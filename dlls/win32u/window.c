@@ -2376,7 +2376,9 @@ static struct window_surface *get_window_surface( HWND hwnd, UINT swp_flags, BOO
     if (is_child) scale = get_win_monitor_scale( parent );
     else monitor_dpi_from_rect( rects->window, get_thread_dpi(), &scale );
 
-    if (get_window_region( hwnd, FALSE, &shape, &dummy )) shaped = FALSE;
+    /* win4wine: no driver window or surface depends on the shape of a child */
+    if (is_child && win4wine_external_shell()) shaped = FALSE;
+    else if (get_window_region( hwnd, FALSE, &shape, &dummy )) shaped = FALSE;
     else if ((shaped = !!shape)) NtGdiDeleteObjectApp( shape );
 
     if (!get_present_rect( hwnd, &rects->visible, get_thread_dpi() )) rects->visible = rects->window;
@@ -2560,7 +2562,7 @@ static BOOL apply_window_pos( HWND hwnd, HWND insert_after, UINT swp_flags, stru
     HWND owner_hint, surface_win = 0, toplevel;
     struct ratio scale;
     UINT dpi = get_thread_dpi();
-    BOOL ret, is_layered, is_child, need_icons = FALSE;
+    BOOL ret, is_layered, is_child, need_icons = FALSE, surface_clip = TRUE;
     struct window_rects old_rects;
     RECT extra_rects[3];
     struct window_surface *old_surface;
@@ -2617,6 +2619,7 @@ static BOOL apply_window_pos( HWND hwnd, HWND insert_after, UINT swp_flags, stru
             win->rects        = *new_rects;
             if ((win->surface = new_surface)) window_surface_add_ref( win->surface );
             surface_win       = wine_server_ptr_handle( reply->surface_win );
+            surface_clip      = reply->surface_clip;
             if (get_window_long( win->parent, GWL_EXSTYLE ) & WS_EX_LAYOUTRTL)
             {
                 RECT client = {0};
@@ -2635,7 +2638,8 @@ static BOOL apply_window_pos( HWND hwnd, HWND insert_after, UINT swp_flags, stru
 
     if (ret)
     {
-        update_surface_region( surface_win );
+        if (surface_clip || !win4wine_external_shell())
+            update_surface_region( surface_win );
         if (((swp_flags & SWP_AGG_NOPOSCHANGE) != SWP_AGG_NOPOSCHANGE) ||
             (swp_flags & (SWP_HIDEWINDOW | SWP_SHOWWINDOW | SWP_STATECHANGED | SWP_FRAMECHANGED)))
             invalidate_dce( win, &old_rects.window );

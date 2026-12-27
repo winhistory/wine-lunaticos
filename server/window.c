@@ -2842,7 +2842,7 @@ DECL_HANDLER(set_window_pos)
     const struct rectangle *extra_rects = get_req_data();
     struct window *previous = NULL;
     struct window *top, *win = get_window( req->handle );
-    unsigned int flags = req->swp_flags, old_visible;
+    unsigned int flags = req->swp_flags, old_visible, old_paint_flags;
 
     if (!win) return;
     if (!win->parent) flags |= SWP_NOZORDER;  /* no Z order for the desktop */
@@ -2903,6 +2903,7 @@ DECL_HANDLER(set_window_pos)
         mirror_rect( &win->parent->client_rect, &valid_rect );
     }
 
+    old_paint_flags = get_top_clipping_window( win )->paint_flags | win->paint_flags;
     win->paint_flags = (win->paint_flags & ~PAINT_CLIENT_FLAGS) | (req->paint_flags & PAINT_CLIENT_FLAGS);
     if (win->paint_flags & PAINT_HAS_PIXEL_FORMAT) update_pixel_format_flags( win );
 
@@ -2930,6 +2931,9 @@ DECL_HANDLER(set_window_pos)
 
     top = get_top_clipping_window( win );
     if (is_window_visible( top ) && (top->paint_flags & PAINT_HAS_SURFACE)) reply->surface_win = top->handle;
+    /* win4wine: a child changes the region only where children have pixel formats */
+    reply->surface_clip = win == top || ((old_paint_flags | top->paint_flags | win->paint_flags) &
+                                         (PAINT_HAS_PIXEL_FORMAT | PAINT_PIXEL_FORMAT_CHILD));
 }
 
 

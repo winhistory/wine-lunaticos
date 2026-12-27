@@ -871,6 +871,34 @@ static BOOL X11DRV_FocusOut( HWND hwnd, XEvent *xev )
 /***********************************************************************
  *           X11DRV_Expose
  */
+/* win4wine: a resized window with round corners exposes its new edge in many
+ * strips of one or two rows; each took a request to the server and a transfer
+ * of its own.  Those of one exposure follow each other (event->count). */
+static void merge_expose_events( XExposeEvent *event )
+{
+    XEvent next;
+
+    while (event->count > 0 && XEventsQueued( event->display, QueuedAlready ))
+    {
+        XExposeEvent *b = &next.xexpose;
+        int left, right, top, bottom;
+
+        XPeekEvent( event->display, &next );
+        if (next.type != Expose || b->window != event->window) break;
+        left = min( event->x, b->x );
+        right = max( event->x + event->width, b->x + b->width );
+        top = min( event->y, b->y );
+        bottom = max( event->y + event->height, b->y + b->height );
+        if ((right - left) * (bottom - top) > event->width * event->height + b->width * b->height + 4096) break;
+        XNextEvent( event->display, &next );
+        event->x = left;
+        event->y = top;
+        event->width = right - left;
+        event->height = bottom - top;
+        event->count = b->count;
+    }
+}
+
 static BOOL X11DRV_Expose( HWND hwnd, XEvent *xev )
 {
     XExposeEvent *event = &xev->xexpose;
@@ -879,6 +907,7 @@ static BOOL X11DRV_Expose( HWND hwnd, XEvent *xev )
     struct x11drv_win_data *data;
     UINT flags = RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN;
 
+    if (win4wine_external_shell()) merge_expose_events( event );
     TRACE( "win %p (%lx) %d,%d %dx%d\n",
            hwnd, event->window, event->x, event->y, event->width, event->height );
 

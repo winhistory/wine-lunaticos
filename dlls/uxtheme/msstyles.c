@@ -1650,8 +1650,10 @@ static HBITMAP screen_format_image(HBITMAP bmp)
     int lines;
 
     if (!win4wine_external_shell() || !bmp || GetObjectW(bmp, sizeof(dib), &dib) != sizeof(dib) ||
-        dib.dsBm.bmBitsPixel >= 32 || dib.dsBmih.biCompression != BI_RGB)
+        dib.dsBmih.biCompression != BI_RGB)
         return bmp;
+    /* 32-bpp images are copied too: draw_pieces reads the rows bottom-up, and
+     * GetObject does not tell a top-down bitmap (Windows 7's PNGs) from others */
     info.bmiHeader.biWidth = dib.dsBmih.biWidth;
     info.bmiHeader.biHeight = dib.dsBmih.biHeight;
     info.bmiHeader.biPlanes = 1;
@@ -1689,10 +1691,13 @@ HBITMAP MSSTYLES_LoadBitmap (PTHEME_CLASS tc, LPCWSTR lpFilename, BOOL* hasAlpha
      * shares the list; two threads loading the same image at once would load
      * it twice and could lose one of the entries. */
     EnterCriticalSection(&images_section);
-    img = tc->tf->images;
+    /* Mostly the name is the very same one; lstrcmpiW on each image of the
+     * style took longer than drawing a small part. */
+    for (img = tc->tf->images; img; img = img->next) if (!wcscmp (szFile, img->name)) break;
+    if (!img) img = tc->tf->images;
     while (img)
     {
-        if (lstrcmpiW (szFile, img->name) == 0)
+        if (!wcscmp (szFile, img->name) || lstrcmpiW (szFile, img->name) == 0)
         {
             TRACE ("found %p %s: %p\n", img, debugstr_w (img->name), img->image);
             *hasAlpha = img->hasAlpha;

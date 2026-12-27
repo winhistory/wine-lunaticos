@@ -393,6 +393,23 @@ INT WINAPI NtUserShowCursor( BOOL show )
     return count;
 }
 
+/* whether CURSOR is the thread's cursor already, and still exists */
+static BOOL is_current_cursor( HCURSOR cursor )
+{
+    struct object_lock lock = OBJECT_LOCK_INIT;
+    const input_shm_t *input_shm;
+    struct cursoricon_object *obj;
+    user_handle_t current = 0;
+    UINT status;
+
+    while ((status = get_shared_input( GetCurrentThreadId(), &lock, &input_shm )) == STATUS_PENDING)
+        current = input_shm->cursor;
+    if (status || current != wine_server_user_handle( cursor )) return FALSE;
+    if (!(obj = get_icon_ptr( cursor ))) return FALSE;
+    release_user_handle_ptr( obj );
+    return TRUE;
+}
+
 /***********************************************************************
  *	     NtUserSetCursor (win32u.@)
  */
@@ -403,6 +420,14 @@ HCURSOR WINAPI NtUserSetCursor( HCURSOR cursor )
     BOOL ret;
 
     TRACE( "%p\n", cursor );
+
+    /* win4wine: the same cursor again, as windows set at each WM_SETCURSOR,
+     * needs no request to the server */
+    if (win4wine_external_shell() && cursor && is_current_cursor( cursor ))
+    {
+        check_for_events( QS_INPUT );
+        return cursor;
+    }
 
     SERVER_START_REQ( set_cursor )
     {
