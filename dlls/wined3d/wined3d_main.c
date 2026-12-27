@@ -36,6 +36,7 @@
 #include "wine/vulkan.h"
 #define VKD3D_UTILS_NO_WIN32_TYPES
 #include <vkd3d_utils.h>
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(d3d);
 WINE_DECLARE_DEBUG_CHANNEL(vkd3d);
@@ -492,6 +493,13 @@ static BOOL wined3d_dll_init(HINSTANCE hInstDLL)
             ERR_(winediag)("Using the HLSL-based FFP backend.\n");
             wined3d_settings.ffp_hlsl = tmpvalue;
         }
+    }
+
+    /* The program's own compatibility setting: before the registry, after the variable. */
+    if (win4wine_has_layer("softdraw") && get_config_key(0, 0, env, "renderer", buffer, sizeof(buffer)))
+    {
+        TRACE("Disabling 3D support for this program.\n");
+        wined3d_settings.renderer = WINED3D_RENDERER_NO3D;
     }
 
     if (appkey) RegCloseKey( appkey );
