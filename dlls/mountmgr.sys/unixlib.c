@@ -146,7 +146,8 @@ static void detect_devices( const char **paths, char *names, ULONG size )
 
 void queue_device_op( enum device_op op, const char *udi, const char *device,
                       const char *mount_point, enum device_type type, const GUID *guid,
-                      const char *serial, const char *label, const struct scsi_info *scsi_info )
+                      const char *serial, const char *label, const struct scsi_info *scsi_info,
+                      const struct hotplug_info *hotplug )
 {
     struct device_info *info;
     char *str, *end;
@@ -156,17 +157,27 @@ void queue_device_op( enum device_op op, const char *udi, const char *device,
     end = info->str_buffer + sizeof(info->str_buffer);
     info->op = op;
     info->type = type;
-#define ADD_STR(s) if (s && str + strlen(s) + 1 <= end) \
+#define ADD_STR_FROM(field, s) if (s && str + strlen(s) + 1 <= end) \
     { \
-        info->s = strcpy( str, s ); \
+        info->field = strcpy( str, s ); \
         str += strlen(str) + 1; \
     }
+#define ADD_STR(s) ADD_STR_FROM(s, s)
     ADD_STR(udi);
     ADD_STR(device);
     ADD_STR(mount_point);
     ADD_STR(serial);
     ADD_STR(label);
+    if (hotplug)
+    {
+        ADD_STR_FROM(hotplug.bus, hotplug->bus);
+        ADD_STR_FROM(hotplug.vendor, hotplug->vendor);
+        ADD_STR_FROM(hotplug.product, hotplug->product);
+        ADD_STR_FROM(hotplug.fs_type, hotplug->fs_type);
+        ADD_STR_FROM(hotplug.fs_uuid, hotplug->fs_uuid);
+    }
 #undef ADD_STR
+#undef ADD_STR_FROM
     if (guid)
     {
         info->guid_buffer = *guid;
@@ -203,6 +214,11 @@ static NTSTATUS dequeue_device_op( void *args )
     if (dst->mount_point) dst->mount_point = (char *)dst + (src->mount_point - (char *)src);
     if (dst->serial) dst->serial = (char *)dst + (src->serial - (char *)src);
     if (dst->label) dst->label = (char *)dst + (src->label - (char *)src);
+    if (dst->hotplug.bus) dst->hotplug.bus = (char *)dst + (src->hotplug.bus - (char *)src);
+    if (dst->hotplug.vendor) dst->hotplug.vendor = (char *)dst + (src->hotplug.vendor - (char *)src);
+    if (dst->hotplug.product) dst->hotplug.product = (char *)dst + (src->hotplug.product - (char *)src);
+    if (dst->hotplug.fs_type) dst->hotplug.fs_type = (char *)dst + (src->hotplug.fs_type - (char *)src);
+    if (dst->hotplug.fs_uuid) dst->hotplug.fs_uuid = (char *)dst + (src->hotplug.fs_uuid - (char *)src);
     if (dst->guid) dst->guid = &dst->guid_buffer;
     if (dst->scsi_info) dst->scsi_info = &dst->scsi_buffer;
 

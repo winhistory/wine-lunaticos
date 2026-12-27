@@ -86,6 +86,7 @@ struct disk_device
     STORAGE_DEVICE_NUMBER devnum;      /* device number info */
     char                 *unix_device; /* unix device path */
     char                 *disk_serial; /* disk serial number */
+    struct hotplug_info   hotplug;     /* of a stick or memory card, strings of our own */
     struct volume        *volume;      /* associated volume */
 };
 
@@ -729,6 +730,23 @@ static NTSTATUS create_disk_device( enum device_type type, struct disk_device **
     return status;
 }
 
+/* what UDisks2 said about the stick or memory card a device is, if it is one */
+static void set_hotplug_info( struct disk_device *device, const struct hotplug_info *info )
+{
+    free( (char *)device->hotplug.bus );
+    free( (char *)device->hotplug.vendor );
+    free( (char *)device->hotplug.product );
+    free( (char *)device->hotplug.fs_type );
+    free( (char *)device->hotplug.fs_uuid );
+    memset( &device->hotplug, 0, sizeof(device->hotplug) );
+    if (!info) return;
+    device->hotplug.bus = strdup( info->bus );
+    device->hotplug.vendor = info->vendor ? strdup( info->vendor ) : NULL;
+    device->hotplug.product = info->product ? strdup( info->product ) : NULL;
+    device->hotplug.fs_type = info->fs_type ? strdup( info->fs_type ) : NULL;
+    device->hotplug.fs_uuid = info->fs_uuid ? strdup( info->fs_uuid ) : NULL;
+}
+
 /* delete the disk device for a given drive */
 static void delete_disk_device( struct disk_device *device )
 {
@@ -740,6 +758,7 @@ static void delete_disk_device( struct disk_device *device )
     }
     free( device->unix_device );
     free( device->disk_serial );
+    set_hotplug_info( device, NULL );
     RtlFreeUnicodeString( &device->name );
     IoDeleteDevice( device->dev_obj );
 }
@@ -1274,10 +1293,28 @@ NTSTATUS remove_volume( const char *udi )
 }
 
 
+/* The user may not read the device itself, to see which file system it holds
+ * and its serial number: take them from UDisks2. */
+static void set_hotplug_volume_info( struct volume *volume, const struct hotplug_info *hotplug )
+{
+    unsigned int high, low;
+    char end;
+
+    if (volume->fs_type != FS_UNKNOWN || !hotplug->fs_type) return;
+    /* exFAT as FAT32, the nearest there is: XP shows no file system it cannot know */
+    if (strcmp( hotplug->fs_type, "vfat" ) && strcmp( hotplug->fs_type, "exfat" )) return;
+    volume->fs_type = FS_FAT32;
+
+    /* FAT's and exFAT's ID is the volume serial number */
+    if (hotplug->fs_uuid && sscanf( hotplug->fs_uuid, "%4x-%4x%c", &high, &low, &end ) == 2)
+        volume->serial = (high << 16) | low;
+}
+
 /* create a new dos drive */
 NTSTATUS add_dos_device( int letter, const char *udi, const char *unix_device,
                          const char *mount_point, enum device_type type, const GUID *guid,
-                         const char *label, const struct scsi_info *scsi_info )
+                         const char *disk_serial, const char *label, const struct scsi_info *scsi_info,
+                         const struct hotplug_info *hotplug )
 {
     HKEY hkey;
     NTSTATUS status = STATUS_SUCCESS;
@@ -1353,7 +1390,12 @@ found:
             flags = DBTF_MEDIA;
         }
     }
-    set_volume_info( volume, drive, unix_device, mount_point, type, guid, label, NULL );
+    set_volume_info( volume, drive, unix_device, mount_point, type, guid, label, disk_serial );
+    if (udi)
+    {
+        set_hotplug_info( volume->device, hotplug );
+        if (hotplug) set_hotplug_volume_info( volume, hotplug );
+    }
 
     TRACE( "added device %c: udi %s for %s on %s type %u\n",
            'a' + drive->drive, debugstr_a(udi), debugstr_a(unix_device),
@@ -1577,6 +1619,18 @@ NTSTATUS query_unix_drive( void *buff, SIZE_T insize, SIZE_T outsize, IO_STATUS_
     return status;
 }
 
+/* Puts STRING at *END, if there is one; returns its offset from BASE, or 0. */
+static DWORD add_property_string( void *base, char **end, const char *string )
+{
+    DWORD offset;
+
+    if (!string) return 0;
+    offset = *end - (char *)base;
+    strcpy( *end, string );
+    *end += strlen( string ) + 1;
+    return offset;
+}
+
 static NTSTATUS query_property( struct disk_device *device, IRP *irp )
 {
     IO_STACK_LOCATION *irpsp = IoGetCurrentIrpStackLocation( irp );
@@ -1601,7 +1655,10 @@ static NTSTATUS query_property( struct disk_device *device, IRP *irp )
     {
         STORAGE_DEVICE_DESCRIPTOR *descriptor;
         DWORD len = sizeof(*descriptor);
+        const char *vendor = device->hotplug.vendor, *product = device->hotplug.product;
 
+        if (vendor) len += strlen( vendor ) + 1;
+        if (product) len += strlen( product ) + 1;
         if (device->disk_serial) len += strlen( device->disk_serial ) + 1;
 
         if (irpsp->Parameters.DeviceIoControl.OutputBufferLength < sizeof(STORAGE_DESCRIPTOR_HEADER))
@@ -1616,6 +1673,8 @@ static NTSTATUS query_property( struct disk_device *device, IRP *irp )
         }
         else
         {
+            char *end;
+
             FIXME( "Faking StorageDeviceProperty data\n" );
 
             memset( irp->AssociatedIrp.SystemBuffer, 0, irpsp->Parameters.DeviceIoControl.OutputBufferLength );
@@ -1624,19 +1683,18 @@ static NTSTATUS query_property( struct disk_device *device, IRP *irp )
             descriptor->Size = len;
             descriptor->DeviceType = FILE_DEVICE_DISK;
             descriptor->DeviceTypeModifier = 0;
-            descriptor->RemovableMedia = FALSE;
+            descriptor->RemovableMedia = device->hotplug.bus != NULL;
             descriptor->CommandQueueing = FALSE;
-            descriptor->VendorIdOffset = 0;
-            descriptor->ProductIdOffset = 0;
             descriptor->ProductRevisionOffset = 0;
-            descriptor->BusType = BusTypeScsi;
+            if (!device->hotplug.bus) descriptor->BusType = BusTypeScsi;
+            else if (!strcmp( device->hotplug.bus, "usb" )) descriptor->BusType = BusTypeUsb;
+            else if (!strcmp( device->hotplug.bus, "sdio" )) descriptor->BusType = BusTypeSd;
+            else descriptor->BusType = BusTypeScsi;
             descriptor->RawPropertiesLength = 0;
-            if (!device->disk_serial) descriptor->SerialNumberOffset = 0;
-            else
-            {
-                descriptor->SerialNumberOffset = sizeof(*descriptor);
-                strcpy( (char *)descriptor + descriptor->SerialNumberOffset, device->disk_serial );
-            }
+            end = (char *)(descriptor + 1);
+            descriptor->VendorIdOffset = add_property_string( descriptor, &end, vendor );
+            descriptor->ProductIdOffset = add_property_string( descriptor, &end, product );
+            descriptor->SerialNumberOffset = add_property_string( descriptor, &end, device->disk_serial );
             irp->IoStatus.Information = len;
             status = STATUS_SUCCESS;
         }

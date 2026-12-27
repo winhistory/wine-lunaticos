@@ -28,6 +28,17 @@ enum device_op
     REMOVE_DEVICE
 };
 
+/* A removable drive that is not optical: a stick in a USB port, or a card in a
+ * reader (from UDisks2). bus is NULL for every other device. */
+struct hotplug_info
+{
+    const char *bus;      /* "usb", "sdio" or "" */
+    const char *vendor;
+    const char *product;
+    const char *fs_type;  /* "vfat", "exfat", ... */
+    const char *fs_uuid;  /* the file system's ID; "1234-ABCD" for FAT and exFAT */
+};
+
 struct device_info
 {
     enum device_op    op;
@@ -39,6 +50,7 @@ struct device_info
     const char       *label;
     GUID             *guid;
     struct scsi_info *scsi_info;
+    struct hotplug_info hotplug;
 
     /* buffer space for pointers */
     GUID              guid_buffer;
@@ -221,7 +233,7 @@ extern NTSTATUS errno_to_status( int err );
 extern void queue_device_op( enum device_op op, const char *udi, const char *device,
                              const char *mount_point, enum device_type type, const GUID *guid,
                              const char *disk_serial, const char *label,
-                             const struct scsi_info *info );
+                             const struct scsi_info *info, const struct hotplug_info *hotplug );
 extern void run_dbus_loop(void);
 extern void run_diskarbitration_loop(void);
 

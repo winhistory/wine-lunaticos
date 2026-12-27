@@ -78,6 +78,8 @@ enum scsi_device_type
     SCSI_UNKNOWN_PERIPHERAL = ~0
 };
 
+struct hotplug_info;  /* unixlib.h */
+
 struct scsi_info
 {
     enum scsi_device_type type;
@@ -93,7 +95,8 @@ extern NTSTATUS add_volume( const char *udi, const char *device, const char *mou
 extern NTSTATUS remove_volume( const char *udi );
 extern NTSTATUS add_dos_device( int letter, const char *udi, const char *device,
                                 const char *mount_point, enum device_type type, const GUID *guid,
-                                const char *label, const struct scsi_info *info );
+                                const char *disk_serial, const char *label, const struct scsi_info *info,
+                                const struct hotplug_info *hotplug );
 extern NTSTATUS remove_dos_device( int letter, const char *udi );
 extern NTSTATUS query_unix_drive( void *buff, SIZE_T insize, SIZE_T outsize,
                                   IO_STATUS_BLOCK *iosb );

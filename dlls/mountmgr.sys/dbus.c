@@ -269,8 +269,8 @@ static void udisks_new_device( const char *udi )
 
     if (device)
     {
-        if (removable) queue_device_op( ADD_DOS_DEVICE, udi, device, mount_point, drive_type, guid_ptr, NULL, label, NULL );
-        else if (guid_ptr) queue_device_op( ADD_VOLUME, udi, device, mount_point, DEVICE_HARDDISK_VOL, guid_ptr, NULL, label, NULL );
+        if (removable) queue_device_op( ADD_DOS_DEVICE, udi, device, mount_point, drive_type, guid_ptr, NULL, label, NULL, NULL );
+        else if (guid_ptr) queue_device_op( ADD_VOLUME, udi, device, mount_point, DEVICE_HARDDISK_VOL, guid_ptr, NULL, label, NULL, NULL );
     }
 
     p_dbus_message_unref( reply );
@@ -280,7 +280,7 @@ static void udisks_new_device( const char *udi )
 static void udisks_removed_device( const char *udi )
 {
     TRACE( "removed %s\n", wine_dbgstr_a(udi) );
-    queue_device_op( REMOVE_DEVICE, udi, NULL, NULL, 0, NULL, NULL, NULL, NULL );
+    queue_device_op( REMOVE_DEVICE, udi, NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL );
 }
 
 /* UDisks callback for changed device */
@@ -337,7 +337,8 @@ static const char *udisks2_string_from_array( DBusMessageIter *iter )
 
 /* find the drive entry in the dictionary and get its parameters */
 static void udisks2_get_drive_info( const char *drive_name, DBusMessageIter *dict,
-                                    enum device_type *drive_type, int *removable, const char **serial )
+                                    enum device_type *drive_type, int *removable, const char **serial,
+                                    struct hotplug_info *hotplug )
 {
     DBusMessageIter iter, drive, variant;
     const char *name;
@@ -357,9 +358,46 @@ static void udisks2_get_drive_info( const char *drive_name, DBusMessageIter *dic
                     *drive_type = udisks_parse_media_compatibility( &variant );
                 else if (!strcmp( name, "Id" ))
                     p_dbus_message_iter_get_basic( &variant, serial );
+                else if (!strcmp( name, "ConnectionBus" ))
+                    p_dbus_message_iter_get_basic( &variant, &hotplug->bus );
+                else if (!strcmp( name, "Vendor" ))
+                    p_dbus_message_iter_get_basic( &variant, &hotplug->vendor );
+                else if (!strcmp( name, "Model" ))
+                    p_dbus_message_iter_get_basic( &variant, &hotplug->product );
             }
         }
     }
+}
+
+/* find the encrypted device an unlocked one is on, and get its drive and hints */
+static BOOL udisks2_get_backing_info( const char *backing_name, DBusMessageIter *dict,
+                                      const char **drive, int *hint_system, int *hint_ignore )
+{
+    DBusMessageIter iter, backing, variant;
+    const char *name;
+    int ignore = FALSE;
+
+    p_dbus_message_iter_recurse( dict, &iter );
+    while ((name = udisks_next_dict_entry( &iter, &backing )))
+    {
+        if (strcmp( name, backing_name )) continue;
+        while ((name = udisks_next_dict_entry( &backing, &iter )))
+        {
+            if (strcmp( name, "org.freedesktop.UDisks2.Block" )) continue;
+            while ((name = udisks_next_dict_entry( &iter, &variant )))
+            {
+                if (!strcmp( name, "Drive" ))
+                    p_dbus_message_iter_get_basic( &variant, drive );
+                else if (!strcmp( name, "HintSystem" ))
+                    p_dbus_message_iter_get_basic( &variant, hint_system );
+                else if (!strcmp( name, "HintIgnore" ))
+                    p_dbus_message_iter_get_basic( &variant, &ignore );
+            }
+            if (ignore) *hint_ignore = TRUE;
+            return TRUE;
+        }
+    }
+    return FALSE;
 }
 
 static void udisks2_add_device( const char *udi, DBusMessageIter *dict, DBusMessageIter *block )
@@ -371,15 +409,20 @@ static void udisks2_add_device( const char *udi, DBusMessageIter *dict, DBusMess
     const char *drive = NULL;
     const char *id = NULL;
     const char *label = NULL;
+    const char *crypto = NULL;
     GUID guid, *guid_ptr = NULL;
     const char *iface, *name;
-    int removable = FALSE;
+    int removable = FALSE, hint_ignore = FALSE, hint_system = FALSE;
     enum device_type drive_type = DEVICE_UNKNOWN;
+    struct hotplug_info hotplug = { "", NULL, NULL, NULL, NULL };
+    dbus_uint64_t size = 0;
+    BOOL stick, has_filesystem = FALSE;
 
     while ((iface = udisks_next_dict_entry( block, &iter )))
     {
         if (!strcmp( iface, "org.freedesktop.UDisks2.Filesystem" ))
         {
+            has_filesystem = TRUE;
             while ((name = udisks_next_dict_entry( &iter, &variant )))
             {
                 if (!strcmp( name, "MountPoints" ))
@@ -406,8 +449,16 @@ static void udisks2_add_device( const char *udi, DBusMessageIter *dict, DBusMess
                 else if (!strcmp( name, "Drive" ))
                 {
                     p_dbus_message_iter_get_basic( &variant, &drive );
-                    udisks2_get_drive_info( drive, dict, &drive_type, &removable, &id );
+                    udisks2_get_drive_info( drive, dict, &drive_type, &removable, &id, &hotplug );
                 }
+                else if (!strcmp( name, "CryptoBackingDevice" ))
+                    p_dbus_message_iter_get_basic( &variant, &crypto );
+                else if (!strcmp( name, "Size" ))
+                    p_dbus_message_iter_get_basic( &variant, &size );
+                else if (!strcmp( name, "HintIgnore" ))
+                    p_dbus_message_iter_get_basic( &variant, &hint_ignore );
+                else if (!strcmp( name, "HintSystem" ))
+                    p_dbus_message_iter_get_basic( &variant, &hint_system );
                 else if (!strcmp( name, "IdUUID" ))
                 {
                     const char *uuid_str;
@@ -416,14 +467,33 @@ static void udisks2_add_device( const char *udi, DBusMessageIter *dict, DBusMess
                     else
                         p_dbus_message_iter_get_basic( &variant, &uuid_str );
                     guid_ptr = parse_uuid( &guid, uuid_str );
+                    hotplug.fs_uuid = uuid_str;
                 }
             }
         }
     }
 
+    if (crypto && strcmp( crypto, "/" ))
+    {
+        /* An unlocked encrypted device belongs to no drive, and UDisks2 calls it
+         * a system device: the encrypted device it is on says what it is. When
+         * that one is gone, the drive was pulled out. */
+        if (!udisks2_get_backing_info( crypto, dict, &drive, &hint_system, &hint_ignore ))
+        {
+            TRACE( "no drive for %s: %s is gone\n", debugstr_a(udi), debugstr_a(crypto) );
+            udisks_removed_device( udi );
+            return;
+        }
+        if (drive) udisks2_get_drive_info( drive, dict, &drive_type, &removable, &id, &hotplug );
+    }
+
     TRACE( "udi %s device %s mount point %s uuid %s type %s label %s removable %u\n",
            debugstr_a(udi), debugstr_a(device), debugstr_a(mount_point),
            debugstr_guid(guid_ptr), debugstr_a(type), debugstr_a(label), removable );
+
+    /* A removable drive that is neither optical nor a floppy drive: a USB stick
+     * or the card in a reader, whatever file system it holds. */
+    stick = removable && drive_type == DEVICE_UNKNOWN;
 
     if (type)
     {
@@ -438,10 +508,28 @@ static void udisks2_add_device( const char *udi, DBusMessageIter *dict, DBusMess
             drive_type = DEVICE_DVD;
         }
     }
+    if (stick)
+    {
+        /* Only what holds a file system UDisks2 can mount is a drive: not the
+         * disk around its partitions (also when it says it holds one itself, as
+         * a hybrid ISO image does), a card reader with no card, or what UDisks2
+         * says to leave alone. */
+        if (hint_ignore || hint_system || !size || !has_filesystem)
+        {
+            TRACE( "no drive for %s: file system %u size %s ignore %u system %u\n", debugstr_a(udi),
+                   has_filesystem, size ? "set" : "0", hint_ignore, hint_system );
+            udisks_removed_device( udi );  /* it may have been a drive before */
+            return;
+        }
+        if (drive_type == DEVICE_UNKNOWN) drive_type = DEVICE_HARDDISK;
+        hotplug.fs_type = type;
+    }
     if (device)
     {
-        if (removable) queue_device_op( ADD_DOS_DEVICE, udi, device, mount_point, drive_type, guid_ptr, id, label, NULL );
-        else if (guid_ptr) queue_device_op( ADD_VOLUME, udi, device, mount_point, DEVICE_HARDDISK_VOL, guid_ptr, id, label, NULL );
+        if (removable) queue_device_op( ADD_DOS_DEVICE, udi, device, mount_point, drive_type, guid_ptr, id, label,
+                                        NULL, stick ? &hotplug : NULL );
+        else if (guid_ptr) queue_device_op( ADD_VOLUME, udi, device, mount_point, DEVICE_HARDDISK_VOL, guid_ptr, id,
+                                            label, NULL, NULL );
     }
 }
 
