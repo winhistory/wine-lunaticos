@@ -1401,6 +1401,7 @@ enable_ntdll
 enable_ntdsapi
 enable_ntoskrnl_exe
 enable_ntprint
+enable_ntshrui
 enable_objsel
 enable_odbc32
 enable_odbcbcp
@@ -1463,6 +1464,7 @@ enable_rstrtmgr
 enable_rtscom
 enable_rtutils
 enable_rtworkq
+enable_samcli
 enable_samlib
 enable_sane_ds
 enable_sapi
@@ -22664,6 +22666,7 @@ wine_fn_config_makefile dlls/ntoskrnl.exe enable_ntoskrnl_exe
 wine_fn_config_makefile dlls/ntoskrnl.exe/tests enable_tests
 wine_fn_config_makefile dlls/ntprint enable_ntprint
 wine_fn_config_makefile dlls/ntprint/tests enable_tests
+wine_fn_config_makefile dlls/ntshrui enable_ntshrui
 wine_fn_config_makefile dlls/objsel enable_objsel
 wine_fn_config_makefile dlls/odbc32 enable_odbc32
 wine_fn_config_makefile dlls/odbc32/tests enable_tests
@@ -22755,6 +22758,7 @@ wine_fn_config_makefile dlls/rtscom enable_rtscom
 wine_fn_config_makefile dlls/rtutils enable_rtutils
 wine_fn_config_makefile dlls/rtworkq enable_rtworkq
 wine_fn_config_makefile dlls/rtworkq/tests enable_tests
+wine_fn_config_makefile dlls/samcli enable_samcli
 wine_fn_config_makefile dlls/samlib enable_samlib
 wine_fn_config_makefile dlls/sane.ds enable_sane_ds
 wine_fn_config_makefile dlls/sapi enable_sapi

@@ -1,0 +1,4 @@
+MODULE    = ntshrui.dll
+
+SOURCES = \
+	main.c
