@@ -363,6 +363,16 @@ static int check_fd_events( int fd, int events )
 }
 
 /***********************************************************************
+ *           FlushDrawing   (X11DRV.@)
+ *
+ * Send what was drawn directly to windows, which waits in the request buffer.
+ */
+void X11DRV_FlushDrawing(void)
+{
+    XFlush( gdi_display );
+}
+
+/***********************************************************************
  *           ProcessEvents   (X11DRV.@)
  */
 BOOL X11DRV_ProcessEvents( DWORD mask )

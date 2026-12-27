@@ -647,6 +647,7 @@ static const struct user_driver_funcs x11drv_funcs =
     .pFlashWindowEx = X11DRV_FlashWindowEx,
     .pGetDC = X11DRV_GetDC,
     .pProcessEvents = X11DRV_ProcessEvents,
+    .pFlushDrawing = X11DRV_FlushDrawing,
     .pReleaseDC = X11DRV_ReleaseDC,
     .pScrollDC = X11DRV_ScrollDC,
     .pSetCapture = X11DRV_SetCapture,
