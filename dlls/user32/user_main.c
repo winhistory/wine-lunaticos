@@ -23,6 +23,7 @@
 #include "controls.h"
 #include "imm.h"
 #include "immdev.h"
+#include "mmsystem.h"
 #include "wine/debug.h"
 
 
@@ -204,6 +205,31 @@ static NTSTATUS WINAPI User32MenuTheme( void *args, ULONG size )
                                     &params->rect, &metrics ))
         return STATUS_NOT_SUPPORTED;
     if (params->op == MENU_THEME_METRICS) return NtCallbackReturn( &metrics, sizeof(metrics), STATUS_SUCCESS );
+    return STATUS_SUCCESS;
+}
+
+/* MessageBeep's sound in the XP and Windows 7 sessions: the sound scheme's
+ * event of the type (Default Beep for MB_OK and 0xffffffff), played as
+ * Windows plays it; an event without a sound plays nothing. */
+static NTSTATUS WINAPI User32SoundEvent( void *args, ULONG size )
+{
+    static BOOL (WINAPI *play_sound)( const WCHAR *, HMODULE, DWORD );
+    const struct sound_event_params *params = args;
+    const WCHAR *event;
+    HMODULE module;
+
+    switch (params->type)
+    {
+    case MB_ICONHAND:        event = L"SystemHand"; break;
+    case MB_ICONQUESTION:    event = L"SystemQuestion"; break;
+    case MB_ICONEXCLAMATION: event = L"SystemExclamation"; break;
+    case MB_ICONASTERISK:    event = L"SystemAsterisk"; break;
+    default:                 event = L".Default"; break;
+    }
+    if (!play_sound && (module = LoadLibraryW( L"winmm.dll" )))
+        play_sound = (void *)GetProcAddress( module, "PlaySoundW" );
+    if (!play_sound) return STATUS_NOT_SUPPORTED;
+    play_sound( event, NULL, SND_ALIAS | SND_ASYNC | SND_NODEFAULT );
     return STATUS_SUCCESS;
 }
 

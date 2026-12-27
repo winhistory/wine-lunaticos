@@ -1538,6 +1538,12 @@ static NTSTATUS WINAPI wow64_NtUserMenuTheme( void *arg, ULONG size )
     return dispatch_callback( NtUserMenuTheme, &params32, sizeof(params32) );
 }
 
+static NTSTATUS WINAPI wow64_NtUserSoundEvent( void *arg, ULONG size )
+{
+    /* struct sound_event_params is the same in both */
+    return dispatch_callback( NtUserSoundEvent, arg, size );
+}
+
 ntuser_callback user_callbacks[NtUserCallCount] =
 {
 #define USER32_CALLBACK_ENTRY(name) wow64_NtUser##name,

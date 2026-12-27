@@ -7766,7 +7766,19 @@ BOOL WINAPI NtUserMessageBeep( UINT type )
 {
     BOOL active = TRUE;
     NtUserSystemParametersInfo( SPI_GETBEEP, 0, &active, FALSE );
-    if (active) user_driver->pBeep();
+    if (!active) return TRUE;
+    /* The XP and Windows 7 sessions play the sound scheme's sound of the
+       type, as Windows does (user32's callback), instead of the X bell. */
+    if (win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_WIN7)
+    {
+        struct sound_event_params params = { .type = type };
+        void *ret_ptr;
+        ULONG ret_len;
+
+        if (!KeUserModeCallback( NtUserSoundEvent, &params, sizeof(params), &ret_ptr, &ret_len ))
+            return TRUE;
+    }
+    user_driver->pBeep();
     return TRUE;
 }
 

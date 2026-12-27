@@ -96,7 +96,8 @@ struct user_entry
     USER32_CALLBACK_ENTRY(DragDropDrag) \
     USER32_CALLBACK_ENTRY(DragDropDrop) \
     USER32_CALLBACK_ENTRY(DragDropPost) \
-    USER32_CALLBACK_ENTRY(MenuTheme)
+    USER32_CALLBACK_ENTRY(MenuTheme) \
+    USER32_CALLBACK_ENTRY(SoundEvent)
 
 enum
 {
@@ -589,6 +590,12 @@ struct draw_non_client_button_params
     RECT rect;
     BOOL down;
     BOOL grayed;
+};
+
+/* NtUserSoundEvent params: the sound of a MessageBeep type (win4wine) */
+struct sound_event_params
+{
+    UINT type;
 };
 
 /* NtUserMenuTheme params: the menu parts of a version 4 visual style (win4wine) */
