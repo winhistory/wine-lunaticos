@@ -1917,6 +1917,17 @@ static void set_xembed_flags( struct x11drv_win_data *data, unsigned long flags 
                      x11drv_atom(_XEMBED_INFO), 32, PropModeReplace, (unsigned char*)info, 2 );
 }
 
+/* win4wine: whether a window of this process has had the foreground */
+static BOOL had_foreground;
+
+/* win4wine: whether HWND belongs to this process */
+static BOOL foreground_is_ours( HWND hwnd )
+{
+    DWORD pid = 0;
+    NtUserGetWindowThread( hwnd, &pid );
+    return pid == HandleToULong( NtCurrentTeb()->ClientId.UniqueProcess );
+}
+
 static void window_set_wm_state( struct x11drv_win_data *data, UINT new_state, BOOL activate )
 {
     UINT old_state = data->pending_state.wm_state;
@@ -1968,6 +1979,16 @@ static void window_set_wm_state( struct x11drv_win_data *data, UINT new_state, B
     {
         /* try forcing activation if the window is supposed to be foreground or if it is fullscreen */
         if (data->hwnd == foreground || data->is_fullscreen) activate = TRUE;
+        else if (activate && win4wine_external_shell() && !had_foreground && foreground &&
+                 !foreground_is_ours( foreground ))
+        {
+            /* win4wine: a starting program's window gets the X focus when
+             * it gets the foreground (_NET_ACTIVE_WINDOW), which the server
+             * refuses to a program that started before the user's last
+             * press in another one (a click on the Start button while it
+             * started: the WM gave it the focus at once, closing the menu). */
+            activate = FALSE;
+        }
         window_set_user_time( data, activate ? -1 : 0, TRUE );
     }
 
@@ -2406,6 +2427,7 @@ void set_net_active_window( HWND hwnd, HWND previous )
     Window window;
     XEvent xev;
 
+    had_foreground = TRUE;
     if (!is_net_supported( x11drv_atom(_NET_ACTIVE_WINDOW) )) return;
     if (!(window = X11DRV_get_whole_window( hwnd ))) return;
     /* win4wine: a window minimized in Win32 stays minimized when it is

@@ -44,6 +44,7 @@
 #include "process.h"
 #include "request.h"
 #include "user.h"
+#include "wine/win4wine.h"
 
 #define QS_DRIVER       0x80000000
 #define QS_HARDWARE     0x40000000
@@ -643,6 +644,34 @@ void set_clip_rectangle( struct desktop *desktop, const struct rectangle *rect, 
     /* notify foreground thread of reset, clipped, or released cursor rect */
     if (reset || flags != SET_CURSOR_NOCLIP || old_flags != SET_CURSOR_NOCLIP)
         queue_cursor_message( desktop, 0, WM_WINE_CLIPCURSOR, flags, reset );
+}
+
+/* win4wine: the last key or mouse button press, and the process that got it */
+static timeout_t last_press_time;
+static process_id_t last_press_process;
+
+static void note_press( struct process *process, unsigned int msg )
+{
+    switch (msg)
+    {
+    case WM_KEYDOWN: case WM_SYSKEYDOWN: case WM_LBUTTONDOWN: case WM_RBUTTONDOWN:
+    case WM_MBUTTONDOWN: case WM_XBUTTONDOWN:
+        last_press_time = monotonic_time;
+        last_press_process = process->id;
+        break;
+    }
+}
+
+/* win4wine: as on Windows, a program that is starting (in its first 30
+ * seconds, without a window that had the foreground yet) may not take the
+ * foreground when the user has since pressed a key or a button in another
+ * process: a click on the Start button while the program started had its
+ * first window close the menu. */
+static int pressed_elsewhere_since_start( struct process *process )
+{
+    return win4wine_external_shell() && !process->had_foreground && last_press_process &&
+           last_press_process != process->id && last_press_time > process->create_time &&
+           monotonic_time - process->create_time < 30 * TICKS_PER_SEC;
 }
 
 /* change the foreground input and reset the cursor clip rect */
@@ -1889,6 +1918,7 @@ static void queue_hardware_message( struct desktop *desktop, struct message *msg
     if (thread) input = thread->queue->input;
     if (input && (get_hardware_msg_bit( msg->msg ) & (QS_KEY | QS_MOUSEBUTTON)))
         input->user_time = monotonic_time;
+    if (thread) note_press( thread->process, msg->msg );
 
     if (!win || !thread || (flags & RIDEV_NOLEGACY))
     {
@@ -3811,6 +3841,12 @@ DECL_HANDLER(set_foreground_window)
         goto done;
     }
 
+    if (!req->internal && !is_current_process_foreground( desktop ) && desktop->foreground_input &&
+        pressed_elsewhere_since_start( current->process ))
+    {
+        set_error( STATUS_ACCESS_DENIED );
+        goto done;
+    }
     if (set_foreground && !req->internal)
     {
         /* allow a process to set foreground after changing desktop, or each window to be set foreground at least once */
@@ -3825,6 +3861,7 @@ DECL_HANDLER(set_foreground_window)
     reply->previous = desktop->foreground_input ? desktop->foreground_input->shared->active : 0;
     reply->send_msg_old = (reply->previous && desktop->foreground_input != queue->input);
     set_foreground_input( desktop, thread->process, req->internal || !is_desktop ? thread->queue->input : NULL );
+    if (!is_desktop) thread->process->had_foreground = 1;
     reply->send_msg_new = (desktop->foreground_input != queue->input);
 
 done:

@@ -623,6 +623,8 @@ struct process *create_process( int fd, struct process *parent, unsigned int fla
     process->is_system       = 0;
     process->debug_children  = 1;
     process->is_terminating  = 0;
+    process->had_foreground  = 0;
+    process->create_time     = monotonic_time;
     process->imagelen        = 0;
     process->image           = NULL;
     process->job             = NULL;
