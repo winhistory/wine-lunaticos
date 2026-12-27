@@ -1098,6 +1098,40 @@ static void set_drive_info( struct dos_drive *drive, int letter, struct volume *
     }
 }
 
+/* removes the link to a drive letter's Unix device ("d::") */
+static void remove_device_link( int letter )
+{
+    char dosdev[] = "a::";
+    struct set_dosdev_symlink_params params = { dosdev, NULL };
+
+    dosdev[0] = 'a' + letter;
+    MOUNTMGR_CALL( set_dosdev_symlink, &params );
+}
+
+/* Whether the link to a drive letter's device names a disk that comes and goes. */
+static BOOL removable_device_link( int letter )
+{
+    char dosdev[] = "a::", link[4096];
+    struct get_dosdev_symlink_params params = { dosdev, link, sizeof(link) };
+
+    dosdev[0] = 'a' + letter;
+    if (MOUNTMGR_CALL( get_dosdev_symlink, &params )) return FALSE;
+    return !strncmp( link, "/dev/sd", 7 ) || !strncmp( link, "/dev/mmcblk", 11 ) || !strncmp( link, "/dev/loop", 9 );
+}
+
+/* A removable drive's mount point that has gone: the device was taken away while
+ * nothing ran that would have removed the drive. */
+static BOOL stale_mount_point( const char *link )
+{
+    WCHAR path[MAX_PATH] = L"\\\\?\\unix";
+    unsigned int i, len = lstrlenW( path );
+
+    if (strncmp( link, "/media/", 7 ) && strncmp( link, "/run/media/", 11 )) return FALSE;
+    if (!MultiByteToWideChar( CP_UNIXCP, 0, link, -1, path + len, ARRAY_SIZE(path) - len )) return FALSE;
+    for (i = len; path[i]; i++) if (path[i] == '/') path[i] = '\\';
+    return GetFileAttributesW( path ) == INVALID_FILE_ATTRIBUTES;
+}
+
 /* create devices for mapped drives */
 static void create_drive_devices(void)
 {
@@ -1119,11 +1153,36 @@ static void create_drive_devices(void)
 
         dosdev[0] = 'a' + i;
         dosdev[2] = 0;
-        if (MOUNTMGR_CALL( get_dosdev_symlink, &params )) continue;
+        driveW[0] = 'a' + i;
+        if (MOUNTMGR_CALL( get_dosdev_symlink, &params ))
+        {
+            /* A device link alone, of a drive that was never configured or of a
+             * disk that comes and goes, is left over from a removable drive. It
+             * would keep the letter. UDisks2 tells of the drives there are. */
+            if (!drives_key || RegQueryValueExW( drives_key, driveW, NULL, NULL, NULL, NULL ))
+                remove_device_link( i );
+            else if (removable_device_link( i ))
+            {
+                RegDeleteValueW( drives_key, driveW );
+                remove_device_link( i );
+            }
+            continue;
+        }
         dosdev[2] = ':';
         params.dest = unix_dev;
         params.size = sizeof(unix_dev);
         if (!MOUNTMGR_CALL( get_dosdev_symlink, &params )) unix_device = unix_dev;
+        if (unix_device && stale_mount_point( link ))
+        {
+            struct set_dosdev_symlink_params remove = { dosdev, NULL };
+
+            TRACE( "removing %c: left over on %s\n", 'a' + i, debugstr_a(link) );
+            MOUNTMGR_CALL( set_dosdev_symlink, &remove );
+            dosdev[2] = 0;
+            MOUNTMGR_CALL( set_dosdev_symlink, &remove );
+            if (drives_key) RegDeleteValueW( drives_key, driveW );
+            continue;
+        }
 
         drive_type = i < 2 ? DEVICE_FLOPPY : DEVICE_HARDDISK_VOL;
         if (drives_key)
@@ -1131,7 +1190,6 @@ static void create_drive_devices(void)
             WCHAR buffer[32];
             DWORD j, type, size = sizeof(buffer);
 
-            driveW[0] = 'a' + i;
             if (!RegQueryValueExW( drives_key, driveW, NULL, &type, (BYTE *)buffer, &size ) &&
                 type == REG_SZ)
             {
@@ -1465,8 +1523,13 @@ NTSTATUS remove_dos_device( int letter, const char *udi )
             RegCloseKey( hkey );
         }
 
-        /* The letter goes: also for a volume that was unmounted first. */
-        if (udi) notify = drive->drive;
+        /* The letter goes: also for a volume that was unmounted first. It is
+         * free again, so the link to its device goes too. */
+        if (udi)
+        {
+            remove_device_link( drive->drive );
+            notify = drive->drive;
+        }
 
         delete_dos_device( drive );
         status = STATUS_SUCCESS;
