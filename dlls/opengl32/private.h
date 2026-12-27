@@ -29,6 +29,8 @@
 #include "wine/opengl_driver.h"
 #include "thunks.h"
 
+#include "unixlib.h"
+
 struct registry_entry
 {
     const char *name;      /* name of the extension */
@@ -37,6 +39,55 @@ struct registry_entry
     UINT16 minor;
     enum opengl_extension extensions[4];
 };
+
+/* glReserved1 slot holding the thread's batch while it has calls waiting to be sent */
+#define WINE_GL_RESERVED_BATCH_PENDING 6
+
+extern BOOL opengl_batch_enabled;
+extern NTSTATUS opengl_batch_record( enum unix_funcs code, const void *params );
+extern void opengl_batch_flush(void);
+
+/* Calls that take no pointer the Unix side would read later, return nothing and only set the
+ * current vertex attributes or build a primitive. They are collected and sent across in one
+ * unix call: in a WoW64 process every unix call is a 32-bit to 64-bit switch and, on CPUs
+ * without FSGSBASE, an arch_prctl system call, and immediate mode makes one per vertex. */
+static inline BOOL opengl_batch_func( enum unix_funcs code )
+{
+    switch (code)
+    {
+    case unix_glBegin:
+    case unix_glEnd:
+    case unix_glColor3f:
+    case unix_glColor3fv:
+    case unix_glColor3ub:
+    case unix_glColor3ubv:
+    case unix_glColor4f:
+    case unix_glColor4fv:
+    case unix_glColor4ub:
+    case unix_glColor4ubv:
+    case unix_glMultiTexCoord2fARB:
+    case unix_glNormal3f:
+    case unix_glNormal3fv:
+    case unix_glTexCoord2f:
+    case unix_glTexCoord2fv:
+    case unix_glVertex2f:
+    case unix_glVertex2fv:
+    case unix_glVertex3f:
+    case unix_glVertex3fv:
+        return TRUE;
+    default:
+        return FALSE;
+    }
+}
+
+/* Every unix call goes through here (UNIX_CALL). Any call that is not collected first sends the
+ * calls waiting before it, so the GL sees them all in the order they were made. */
+static inline NTSTATUS opengl_unix_call( enum unix_funcs code, void *params )
+{
+    if (opengl_batch_func( code ) && opengl_batch_enabled) return opengl_batch_record( code, params );
+    if (NtCurrentTeb()->glReserved1[WINE_GL_RESERVED_BATCH_PENDING]) opengl_batch_flush();
+    return WINE_UNIX_CALL( code, params );
+}
 
 extern int WINAPI wglDescribePixelFormat( HDC hdc, int ipfd, UINT cjpfd, PIXELFORMATDESCRIPTOR *ppfd );
 extern BOOL get_pbuffer_from_handle( HPBUFFERARB handle, HPBUFFERARB *obj );

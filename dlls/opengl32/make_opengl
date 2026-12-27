@@ -1830,6 +1830,20 @@ print OUT "    unsigned int num_formats;\n";
 print OUT "    unsigned int num_onscreen_formats;\n";
 print OUT "};\n\n";
 
+print OUT "struct gl_batch_params\n";
+print OUT "{\n";
+print OUT "    TEB *teb;\n";
+print OUT "    const void *data;\n";
+print OUT "    UINT32 size;\n";
+print OUT "};\n\n";
+
+print OUT "/* a batched call: the code, the size of its params, then the params, padded to 8 bytes */\n";
+print OUT "struct gl_batch_record\n";
+print OUT "{\n";
+print OUT "    UINT32 code;\n";
+print OUT "    UINT32 size;\n";
+print OUT "};\n\n";
+
 print OUT "enum unix_funcs\n";
 print OUT "{\n";
 print OUT "    unix_process_attach,\n";
@@ -1838,6 +1852,7 @@ print OUT "    unix_process_detach,\n";
 print OUT "    unix_thread_detach,\n";
 print OUT "    unix_set_root_context,\n";
 print OUT "    unix_get_pixel_formats,\n";
+print OUT "    unix_gl_batch,\n";
 foreach (sort keys %wgl_functions)
 {
     next if defined $manual_win_functions{$_};
@@ -1870,7 +1885,7 @@ print OUT "    UINT32 length;\n";
 print OUT "    char message[1];\n";
 print OUT "};\n\n";
 
-print OUT "#define UNIX_CALL( func, params ) WINE_UNIX_CALL( unix_ ## func, params )\n\n";
+print OUT "#define UNIX_CALL( func, params ) opengl_unix_call( unix_ ## func, params )\n\n";
 
 print OUT "#endif /* __WINE_OPENGL32_UNIXLIB_H */\n";
 close OUT;
@@ -2089,6 +2104,7 @@ print OUT "    process_detach,\n";
 print OUT "    thread_detach,\n";
 print OUT "    set_root_context,\n";
 print OUT "    get_pixel_formats,\n";
+print OUT "    gl_batch,\n";
 foreach (sort keys %wgl_functions)
 {
     next if defined $manual_win_functions{$_};
@@ -2113,7 +2129,8 @@ print OUT "extern NTSTATUS wow64_thread_attach( void *args );\n";
 print OUT "extern NTSTATUS wow64_process_detach( void *args );\n";
 print OUT "extern NTSTATUS wow64_thread_detach( void *args );\n";
 print OUT "extern NTSTATUS wow64_set_root_context( void *args );\n\n";
-print OUT "extern NTSTATUS wow64_get_pixel_formats( void *args );\n\n";
+print OUT "extern NTSTATUS wow64_get_pixel_formats( void *args );\n";
+print OUT "extern NTSTATUS wow64_gl_batch( void *args );\n\n";
 
 foreach (sort keys %wgl_functions)
 {
@@ -2140,6 +2157,7 @@ print OUT "    wow64_process_detach,\n";
 print OUT "    wow64_thread_detach,\n";
 print OUT "    wow64_set_root_context,\n";
 print OUT "    wow64_get_pixel_formats,\n";
+print OUT "    wow64_gl_batch,\n";
 foreach (sort keys %wgl_functions)
 {
     next if defined $manual_win_functions{$_};

@@ -27935,6 +27935,7 @@ const unixlib_entry_t __wine_unix_call_funcs[] =
     thread_detach,
     set_root_context,
     get_pixel_formats,
+    gl_batch,
     wgl_wglDeleteContext,
     wgl_wglGetPixelFormat,
     wgl_wglSetPixelFormat,
@@ -31037,6 +31038,7 @@ extern NTSTATUS wow64_thread_detach( void *args );
 extern NTSTATUS wow64_set_root_context( void *args );
 
 extern NTSTATUS wow64_get_pixel_formats( void *args );
+extern NTSTATUS wow64_gl_batch( void *args );
 
 static NTSTATUS wow64_wgl_wglDeleteContext( void *args )
 {
@@ -81589,6 +81591,7 @@ const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
     wow64_thread_detach,
     wow64_set_root_context,
     wow64_get_pixel_formats,
+    wow64_gl_batch,
     wow64_wgl_wglDeleteContext,
     wow64_wgl_wglGetPixelFormat,
     wow64_wgl_wglSetPixelFormat,

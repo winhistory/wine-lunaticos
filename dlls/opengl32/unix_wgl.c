@@ -1237,7 +1237,48 @@ NTSTATUS get_pixel_formats( void *args )
     return STATUS_SUCCESS;
 }
 
+/* Run the calls opengl32's PE side collected (see opengl_batch_record), in order, through the
+ * same thunks they would have gone through one by one. */
+static NTSTATUS replay_batch( const unixlib_entry_t *funcs, const void *data, UINT32 size )
+{
+    const char *ptr = data, *end = ptr + size;
+    NTSTATUS status;
+
+    while (ptr < end)
+    {
+        const struct gl_batch_record *record = (const struct gl_batch_record *)ptr;
+
+        if (end - ptr < sizeof(*record) || record->code <= unix_gl_batch || record->code >= funcs_count ||
+            record->size > end - ptr - sizeof(*record))
+        {
+            ERR( "Invalid batch record at offset %#lx\n", (long)(ptr - (const char *)data) );
+            return STATUS_INVALID_PARAMETER;
+        }
+        if ((status = funcs[record->code]( (void *)(record + 1) )))
+            WARN( "Batched call %u returned %#x\n", record->code, (int)status );
+        ptr += (sizeof(*record) + record->size + 7) & ~7;
+    }
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS gl_batch( void *args )
+{
+    struct gl_batch_params *params = args;
+    return replay_batch( __wine_unix_call_funcs, params->data, params->size );
+}
+
 #ifdef _WIN64
+
+NTSTATUS wow64_gl_batch( void *args )
+{
+    struct
+    {
+        PTR32 teb;
+        PTR32 data;
+        UINT32 size;
+    } *params32 = args;
+    return replay_batch( __wine_unix_call_wow64_funcs, ULongToPtr(params32->data), params32->size );
+}
 
 static pthread_mutex_t wgl_lock = PTHREAD_MUTEX_INITIALIZER;
 

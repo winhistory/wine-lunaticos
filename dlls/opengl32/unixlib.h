@@ -25782,6 +25782,20 @@ struct get_pixel_formats_params
     unsigned int num_onscreen_formats;
 };
 
+struct gl_batch_params
+{
+    TEB *teb;
+    const void *data;
+    UINT32 size;
+};
+
+/* a batched call: the code, the size of its params, then the params, padded to 8 bytes */
+struct gl_batch_record
+{
+    UINT32 code;
+    UINT32 size;
+};
+
 enum unix_funcs
 {
     unix_process_attach,
@@ -25790,6 +25804,7 @@ enum unix_funcs
     unix_thread_detach,
     unix_set_root_context,
     unix_get_pixel_formats,
+    unix_gl_batch,
     unix_wglDeleteContext,
     unix_wglGetPixelFormat,
     unix_wglSetPixelFormat,
@@ -28896,6 +28911,6 @@ struct gl_debug_message_callback_params
     char message[1];
 };
 
-#define UNIX_CALL( func, params ) WINE_UNIX_CALL( unix_ ## func, params )
+#define UNIX_CALL( func, params ) opengl_unix_call( unix_ ## func, params )
 
 #endif /* __WINE_OPENGL32_UNIXLIB_H */

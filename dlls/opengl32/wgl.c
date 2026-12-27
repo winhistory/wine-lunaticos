@@ -21,6 +21,7 @@
 #include <assert.h>
 #include <stdarg.h>
 #include <stdlib.h>
+#include <string.h>
 #include <math.h>
 
 #include "ntstatus.h"
@@ -47,6 +48,163 @@ static const MAT2 identity = { {0,1},{0,0},{0,0},{0,1} };
 #define WINE_GL_RESERVED_FORMATS_PTR      3
 #define WINE_GL_RESERVED_FORMATS_NUM      4
 #define WINE_GL_RESERVED_FORMATS_ONSCREEN 5
+#define WINE_GL_RESERVED_BATCH_BUFFER     7
+
+/* The calls opengl_batch_func() lists are collected per thread and sent across in one unix
+ * call when any other call comes (opengl_unix_call), or when the buffer is full. Set
+ * WINE_OPENGL_BATCH=0 to send every call at once, as before. */
+BOOL opengl_batch_enabled;
+
+#define OPENGL_BATCH_SIZE 16384
+
+struct opengl_batch
+{
+    UINT32 used;
+    UINT32 padding;
+    char data[OPENGL_BATCH_SIZE];
+};
+
+void opengl_batch_flush(void)
+{
+    TEB *teb = NtCurrentTeb();
+    struct opengl_batch *batch = teb->glReserved1[WINE_GL_RESERVED_BATCH_PENDING];
+    struct gl_batch_params args = { .teb = teb, .data = batch->data, .size = batch->used };
+    NTSTATUS status;
+
+    teb->glReserved1[WINE_GL_RESERVED_BATCH_PENDING] = NULL;
+    if ((status = WINE_UNIX_CALL( unix_gl_batch, &args ))) WARN( "gl_batch returned %#lx\n", status );
+    batch->used = 0;
+}
+
+NTSTATUS opengl_batch_record( enum unix_funcs code, const void *params )
+{
+    TEB *teb = NtCurrentTeb();
+    struct opengl_batch *batch = teb->glReserved1[WINE_GL_RESERVED_BATCH_BUFFER];
+    struct gl_batch_record *record;
+    union
+    {
+        struct glColor3f_params color3f;
+        struct glColor3ub_params color3ub;
+        struct glColor4f_params color4f;
+        struct glColor4ub_params color4ub;
+        struct glNormal3f_params normal3f;
+        struct glTexCoord2f_params texcoord2f;
+        struct glVertex2f_params vertex2f;
+        struct glVertex3f_params vertex3f;
+    } scalar;
+    UINT32 size, total;
+
+    /* the vector forms are sent as the scalar forms, so no pointer into the caller's memory is kept */
+    switch (code)
+    {
+    case unix_glColor3fv:
+    {
+        const GLfloat *v = ((const struct glColor3fv_params *)params)->v;
+        scalar.color3f = (struct glColor3f_params){ .teb = teb, .red = v[0], .green = v[1], .blue = v[2] };
+        code = unix_glColor3f;
+        params = &scalar;
+        break;
+    }
+    case unix_glColor3ubv:
+    {
+        const GLubyte *v = ((const struct glColor3ubv_params *)params)->v;
+        scalar.color3ub = (struct glColor3ub_params){ .teb = teb, .red = v[0], .green = v[1], .blue = v[2] };
+        code = unix_glColor3ub;
+        params = &scalar;
+        break;
+    }
+    case unix_glColor4fv:
+    {
+        const GLfloat *v = ((const struct glColor4fv_params *)params)->v;
+        scalar.color4f = (struct glColor4f_params){ .teb = teb, .red = v[0], .green = v[1], .blue = v[2], .alpha = v[3] };
+        code = unix_glColor4f;
+        params = &scalar;
+        break;
+    }
+    case unix_glColor4ubv:
+    {
+        const GLubyte *v = ((const struct glColor4ubv_params *)params)->v;
+        scalar.color4ub = (struct glColor4ub_params){ .teb = teb, .red = v[0], .green = v[1], .blue = v[2], .alpha = v[3] };
+        code = unix_glColor4ub;
+        params = &scalar;
+        break;
+    }
+    case unix_glNormal3fv:
+    {
+        const GLfloat *v = ((const struct glNormal3fv_params *)params)->v;
+        scalar.normal3f = (struct glNormal3f_params){ .teb = teb, .nx = v[0], .ny = v[1], .nz = v[2] };
+        code = unix_glNormal3f;
+        params = &scalar;
+        break;
+    }
+    case unix_glTexCoord2fv:
+    {
+        const GLfloat *v = ((const struct glTexCoord2fv_params *)params)->v;
+        scalar.texcoord2f = (struct glTexCoord2f_params){ .teb = teb, .s = v[0], .t = v[1] };
+        code = unix_glTexCoord2f;
+        params = &scalar;
+        break;
+    }
+    case unix_glVertex2fv:
+    {
+        const GLfloat *v = ((const struct glVertex2fv_params *)params)->v;
+        scalar.vertex2f = (struct glVertex2f_params){ .teb = teb, .x = v[0], .y = v[1] };
+        code = unix_glVertex2f;
+        params = &scalar;
+        break;
+    }
+    case unix_glVertex3fv:
+    {
+        const GLfloat *v = ((const struct glVertex3fv_params *)params)->v;
+        scalar.vertex3f = (struct glVertex3f_params){ .teb = teb, .x = v[0], .y = v[1], .z = v[2] };
+        code = unix_glVertex3f;
+        params = &scalar;
+        break;
+    }
+    default:
+        break;
+    }
+
+    switch (code)
+    {
+    case unix_glBegin: size = sizeof(struct glBegin_params); break;
+    case unix_glEnd: size = sizeof(struct glEnd_params); break;
+    case unix_glColor3f: size = sizeof(struct glColor3f_params); break;
+    case unix_glColor3ub: size = sizeof(struct glColor3ub_params); break;
+    case unix_glColor4f: size = sizeof(struct glColor4f_params); break;
+    case unix_glColor4ub: size = sizeof(struct glColor4ub_params); break;
+    case unix_glMultiTexCoord2fARB: size = sizeof(struct glMultiTexCoord2fARB_params); break;
+    case unix_glNormal3f: size = sizeof(struct glNormal3f_params); break;
+    case unix_glTexCoord2f: size = sizeof(struct glTexCoord2f_params); break;
+    case unix_glVertex2f: size = sizeof(struct glVertex2f_params); break;
+    case unix_glVertex3f: size = sizeof(struct glVertex3f_params); break;
+    default:
+        ERR( "Unexpected call %u\n", code );
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (!batch)
+    {
+        if (!(batch = malloc( sizeof(*batch) )))
+        {
+            if (teb->glReserved1[WINE_GL_RESERVED_BATCH_PENDING]) opengl_batch_flush();
+            return WINE_UNIX_CALL( code, (void *)params );
+        }
+        batch->used = 0;
+        teb->glReserved1[WINE_GL_RESERVED_BATCH_BUFFER] = batch;
+    }
+
+    total = (sizeof(*record) + size + 7) & ~7;
+    if (batch->used + total > sizeof(batch->data)) opengl_batch_flush();
+
+    record = (struct gl_batch_record *)(batch->data + batch->used);
+    record->code = code;
+    record->size = size;
+    memcpy( record + 1, params, size );
+    batch->used += total;
+    teb->glReserved1[WINE_GL_RESERVED_BATCH_PENDING] = batch;
+    return STATUS_SUCCESS;
+}
 
 static CRITICAL_SECTION wgl_cs;
 static CRITICAL_SECTION_DEBUG wgl_cs_debug = {
@@ -3292,10 +3450,14 @@ BOOL WINAPI DllMain( HINSTANCE hinst, DWORD reason, LPVOID reserved )
     };
     struct context *context;
     NTSTATUS status;
+    char batch_env[8];
 
     switch(reason)
     {
     case DLL_PROCESS_ATTACH:
+        opengl_batch_enabled = !GetEnvironmentVariableA( "WINE_OPENGL_BATCH", batch_env, sizeof(batch_env) ) ||
+                               strcmp( batch_env, "0" );
+        TRACE( "batching %s\n", opengl_batch_enabled ? "on" : "off" );
         if ((status = __wine_init_unix_call()) ||
             (status = UNIX_CALL( process_attach, &params )))
         {
@@ -3321,6 +3483,9 @@ BOOL WINAPI DllMain( HINSTANCE hinst, DWORD reason, LPVOID reserved )
         UNIX_CALL( thread_detach, NULL );
         if ((context = get_current_context())) context->base.current_tid = 0;
         free( NtCurrentTeb()->glReserved1[WINE_GL_RESERVED_FORMATS_PTR] );
+        free( NtCurrentTeb()->glReserved1[WINE_GL_RESERVED_BATCH_BUFFER] );
+        NtCurrentTeb()->glReserved1[WINE_GL_RESERVED_BATCH_BUFFER] = NULL;
+        NtCurrentTeb()->glReserved1[WINE_GL_RESERVED_BATCH_PENDING] = NULL;
         return TRUE;
     }
     return TRUE;
