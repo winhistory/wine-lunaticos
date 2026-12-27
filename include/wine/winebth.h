@@ -35,6 +35,8 @@
 /* Initiate the authentication procedure with a remote device. */
 #define IOCTL_WINEBTH_RADIO_START_AUTH         CTL_CODE(FILE_DEVICE_BLUETOOTH, 0xaa, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_WINEBTH_RADIO_REMOVE_DEVICE      CTL_CODE(FILE_DEVICE_BLUETOOTH, 0xab, METHOD_BUFFERED, FILE_ANY_ACCESS)
+/* Connect or disconnect one of a paired device's services (profiles). */
+#define IOCTL_WINEBTH_RADIO_SET_SERVICE_STATE  CTL_CODE(FILE_DEVICE_BLUETOOTH, 0xac, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 /* Get all primary GATT services for the LE device. */
 #define IOCTL_WINEBTH_LE_DEVICE_GET_GATT_SERVICES CTL_CODE(FILE_DEVICE_BLUETOOTH, 0xc0, METHOD_BUFFERED, FILE_ANY_ACCESS)
@@ -66,6 +68,13 @@ struct winebth_authentication_request
     BTH_DEVICE_INFO device_info;
     BLUETOOTH_AUTHENTICATION_METHOD auth_method;
     ULONG numeric_value_or_passkey;
+};
+
+struct winebth_radio_set_service_state_params
+{
+    BTH_ADDR address;
+    GUID service;
+    unsigned int enable : 1;
 };
 
 struct winebth_radio_send_auth_response_params

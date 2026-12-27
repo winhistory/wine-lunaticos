@@ -54,7 +54,7 @@
 @ stub BluetoothSendAuthenticationResponse
 @ stdcall -import BluetoothSendAuthenticationResponseEx(ptr ptr)
 @ stub BluetoothSetLocalServiceInfo
-@ stub BluetoothSetServiceState
+@ stdcall -import BluetoothSetServiceState(ptr ptr ptr long)
 @ stdcall -import BluetoothUnregisterAuthentication(long)
 @ stub BluetoothUpdateDeviceRecord
 @ stub BthpEnableAllServices

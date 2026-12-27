@@ -62,7 +62,7 @@
 @ stub BluetoothSendAuthenticationResponse
 @ stdcall BluetoothSendAuthenticationResponseEx(ptr ptr)
 @ stub BluetoothSetLocalServiceInfo
-@ stub BluetoothSetServiceState
+@ stdcall BluetoothSetServiceState(ptr ptr ptr long)
 @ stub BluetoothSetServiceStateEx
 @ stdcall BluetoothUnregisterAuthentication(long)
 @ stub BluetoothUpdateDeviceRecord

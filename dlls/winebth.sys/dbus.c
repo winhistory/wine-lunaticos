@@ -1679,6 +1679,59 @@ NTSTATUS bluez_device_disconnect( void *connection, const char *device_path )
     return STATUS_SUCCESS;
 }
 
+/* A service is a profile to BlueZ: Device1.ConnectProfile and DisconnectProfile take its UUID. */
+NTSTATUS bluez_device_set_service_state( void *connection, const char *device_path, const GUID *service,
+                                         BOOL enable )
+{
+    DBusMessage *request, *reply = NULL;
+    char uuid[37];
+    const char *uuid_str = uuid;
+    NTSTATUS status;
+    DBusError error;
+
+    snprintf( uuid, sizeof( uuid ), "%08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x", (unsigned int)service->Data1,
+              service->Data2, service->Data3, service->Data4[0], service->Data4[1], service->Data4[2],
+              service->Data4[3], service->Data4[4], service->Data4[5], service->Data4[6], service->Data4[7] );
+    TRACE( "(%p, %s, %s, %d)\n", connection, debugstr_a( device_path ), debugstr_a( uuid ), enable );
+
+    request = p_dbus_message_new_method_call( BLUEZ_DEST, device_path, BLUEZ_INTERFACE_DEVICE,
+                                              enable ? "ConnectProfile" : "DisconnectProfile" );
+    if (!request)
+        return STATUS_NO_MEMORY;
+    if (!p_dbus_message_append_args( request, DBUS_TYPE_STRING, &uuid_str, DBUS_TYPE_INVALID ))
+    {
+        p_dbus_message_unref( request );
+        return STATUS_NO_MEMORY;
+    }
+
+    p_dbus_error_init( &error );
+    status = bluez_dbus_send_and_wait_for_reply( connection, request, &reply, &error );
+    if (status)
+    {
+        p_dbus_error_free( &error );
+        return status;
+    }
+    if (!reply && p_dbus_error_has_name( &error, enable ? "org.bluez.Error.AlreadyConnected"
+                                                       : "org.bluez.Error.NotConnected" ))
+    {
+        /* The profile is already in the state asked for (a speaker connects its audio itself). */
+        p_dbus_error_free( &error );
+        return STATUS_SUCCESS;
+    }
+    if (!reply)
+    {
+        ERR( "Failed to %s profile %s of device %s: %s: %s\n", enable ? "connect" : "disconnect", debugstr_a( uuid ),
+             debugstr_a( device_path ), debugstr_a( error.name ), debugstr_a( error.message ) );
+        status = bluez_dbus_error_to_ntstatus( &error );
+        p_dbus_error_free( &error );
+        return status;
+    }
+    p_dbus_message_unref( reply );
+    p_dbus_error_free( &error );
+
+    return STATUS_SUCCESS;
+}
+
 static void bluez_device_pair_callback( DBusPendingCall *pending, void *param )
 {
     struct bluez_async_req_data *data = param;
@@ -2765,6 +2818,11 @@ NTSTATUS bluez_auth_agent_send_response( void *auth_agent, struct unix_name *dev
     return STATUS_NOT_SUPPORTED;
 }
 NTSTATUS bluez_device_disconnect( void *connection, const char *device_path )
+{
+    return STATUS_NOT_SUPPORTED;
+}
+NTSTATUS bluez_device_set_service_state( void *connection, const char *device_path, const GUID *service,
+                                         BOOL enable )
 {
     return STATUS_NOT_SUPPORTED;
 }

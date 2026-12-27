@@ -1199,6 +1199,56 @@ DWORD WINAPI BluetoothRemoveDevice( BLUETOOTH_ADDRESS *addr )
     return success ? ERROR_SUCCESS : ERROR_NOT_FOUND;
 }
 
+/*********************************************************************
+ *  BluetoothSetServiceState
+ */
+DWORD WINAPI BluetoothSetServiceState( HANDLE radio, const BLUETOOTH_DEVICE_INFO *device_info, const GUID *service,
+                                       DWORD flags )
+{
+    struct winebth_radio_set_service_state_params params = {0};
+    BLUETOOTH_FIND_RADIO_PARAMS find_params = {0};
+    HBLUETOOTH_RADIO_FIND radio_find;
+    DWORD ret, bytes;
+
+    TRACE( "(%p, %p, %s, %#lx)\n", radio, device_info, debugstr_guid( service ), flags );
+
+    if (!device_info || !service || flags & ~BLUETOOTH_SERVICE_ENABLE)
+        return ERROR_INVALID_PARAMETER;
+    if (device_info->dwSize != sizeof( *device_info ))
+        return ERROR_REVISION_MISMATCH;
+
+    /* winebth.sys takes the address in BlueZ's byte order, as for IOCTL_WINEBTH_RADIO_START_AUTH. */
+    params.address = RtlUlonglongByteSwap( device_info->Address.ullLong ) >> 16;
+    params.service = *service;
+    params.enable = !!(flags & BLUETOOTH_SERVICE_ENABLE);
+
+    if (radio)
+    {
+        if (DeviceIoControl( radio, IOCTL_WINEBTH_RADIO_SET_SERVICE_STATE, &params, sizeof( params ), NULL, 0,
+                             &bytes, NULL ))
+            return ERROR_SUCCESS;
+        ret = GetLastError();
+        /* The arguments are checked above: BlueZ calls a profile the device does not have an invalid argument. */
+        return ret == ERROR_INVALID_PARAMETER ? ERROR_SERVICE_DOES_NOT_EXIST : ret;
+    }
+
+    find_params.dwSize = sizeof( find_params );
+    radio_find = BluetoothFindFirstRadio( &find_params, &radio );
+    if (!radio_find)
+    {
+        ret = GetLastError();
+        return ret == ERROR_NO_MORE_ITEMS ? ERROR_NOT_FOUND : ret;
+    }
+    do {
+        ret = BluetoothSetServiceState( radio, device_info, service, flags );
+        CloseHandle( radio );
+        if (ret != ERROR_NOT_FOUND)
+            break;
+    } while (BluetoothFindNextRadio( radio_find, &radio ));
+    BluetoothFindRadioClose( radio_find );
+    return ret;
+}
+
 BOOL WINAPI DllMain( HINSTANCE inst, DWORD reason, void *reserved )
 {
     TRACE( "(%p, %lu, %p)\n", inst, reason, reserved );

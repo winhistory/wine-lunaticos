@@ -253,6 +253,14 @@ static NTSTATUS bluetooth_device_disconnect( void *args )
     return bluez_device_disconnect( dbus_connection, params->device->str );
 }
 
+static NTSTATUS bluetooth_device_set_service_state( void *args )
+{
+    struct bluetooth_device_set_service_state_params *params = args;
+
+    if (!dbus_connection) return STATUS_NOT_SUPPORTED;
+    return bluez_device_set_service_state( dbus_connection, params->device->str, &params->service, params->enable );
+}
+
 static NTSTATUS bluetooth_device_start_pairing( void *args )
 {
     struct bluetooth_device_start_pairing_params *params = args;
@@ -323,6 +331,7 @@ const unixlib_entry_t __wine_unix_call_funcs[] = {
     bluetooth_device_dup,
     bluetooth_device_disconnect,
     bluetooth_device_start_pairing,
+    bluetooth_device_set_service_state,
 
     bluetooth_auth_agent_enable_incoming,
     bluetooth_auth_send_response,

@@ -144,6 +144,17 @@ NTSTATUS winebluetooth_device_disconnect( winebluetooth_device_t device )
     return UNIX_BLUETOOTH_CALL( bluetooth_device_disconnect, &args );
 }
 
+NTSTATUS winebluetooth_device_set_service_state( winebluetooth_device_t device, const GUID *service, BOOL enable )
+{
+    struct bluetooth_device_set_service_state_params args = {0};
+    TRACE( "(%p, %s, %d)\n", (void *)device.handle, debugstr_guid( service ), enable );
+
+    args.device = device.handle;
+    args.service = *service;
+    args.enable = enable;
+    return UNIX_BLUETOOTH_CALL( bluetooth_device_set_service_state, &args );
+}
+
 void winebluetooth_device_properties_to_info( winebluetooth_device_props_mask_t props_mask,
                                               const struct winebluetooth_device_properties *props,
                                               BTH_DEVICE_INFO *info )

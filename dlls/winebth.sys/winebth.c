@@ -720,6 +720,48 @@ static NTSTATUS bluetooth_radio_dispatch( DEVICE_OBJECT *device, struct bluetoot
         }
         break;
     }
+    case IOCTL_WINEBTH_RADIO_SET_SERVICE_STATE:
+    {
+        const struct winebth_radio_set_service_state_params *params = irp->AssociatedIrp.SystemBuffer;
+        struct bluetooth_remote_device *device;
+        winebluetooth_device_t device_handle;
+        BOOL found = FALSE;
+
+        if (!params)
+        {
+            status = STATUS_INVALID_PARAMETER;
+            break;
+        }
+        if (insize < sizeof( *params ))
+        {
+            status = STATUS_INVALID_BUFFER_SIZE;
+            break;
+        }
+
+        status = STATUS_NOT_FOUND;
+        EnterCriticalSection( &device_list_cs );
+        LIST_FOR_EACH_ENTRY( device, &ext->remote_devices, struct bluetooth_remote_device, entry )
+        {
+            EnterCriticalSection( &device->props_cs );
+            found = device->props_mask & WINEBLUETOOTH_DEVICE_PROPERTY_ADDRESS &&
+                    device->props.address.ullLong == params->address && device->props.paired;
+            LeaveCriticalSection( &device->props_cs );
+
+            if (found)
+            {
+                winebluetooth_device_dup(( device_handle = device->device ));
+                break;
+            }
+        }
+        LeaveCriticalSection( &device_list_cs );
+        if (found)
+        {
+            /* BlueZ answers once the profile is connected, which takes a few seconds. */
+            status = winebluetooth_device_set_service_state( device_handle, &params->service, params->enable );
+            winebluetooth_device_free( device_handle );
+        }
+        break;
+    }
     default:
         FIXME( "Unimplemented IOCTL code: %#lx\n", code );
         break;
