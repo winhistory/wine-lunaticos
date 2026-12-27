@@ -1213,6 +1213,22 @@ static void parse_app_class_name(LPCWSTR name, LPWSTR app_name, LPWSTR class_nam
  */
 PTHEME_CLASS MSSTYLES_OpenThemeClass(LPCWSTR pszAppName, LPCWSTR pszClassList, UINT dpi)
 {
+    if(!tfActiveTheme) {
+        TRACE("there is no active theme\n");
+        return NULL;
+    }
+    return MSSTYLES_OpenThemeClassFromFile(tfActiveTheme, pszAppName, pszClassList, dpi);
+}
+
+/***********************************************************************
+ *      MSSTYLES_OpenThemeClassFromFile
+ *
+ * Open a theme class of a theme file that need not be the active theme (the
+ * previews of XP's Display Properties). Its classes are read without
+ * changing the system metrics.
+ */
+PTHEME_CLASS MSSTYLES_OpenThemeClassFromFile(PTHEME_FILE theme, LPCWSTR pszAppName, LPCWSTR pszClassList, UINT dpi)
+{
     PTHEME_CLASS cls = NULL;
     WCHAR buf[MAX_THEME_APP_NAME + MAX_THEME_CLASS_NAME];
     WCHAR szAppName[MAX_THEME_APP_NAME];
@@ -1221,11 +1237,10 @@ PTHEME_CLASS MSSTYLES_OpenThemeClass(LPCWSTR pszAppName, LPCWSTR pszClassList, U
     LPCWSTR end;
     DWORD len;
 
-    if(!tfActiveTheme) {
-        TRACE("there is no active theme\n");
-        return NULL;
-    }
-    if(!tfActiveTheme->classes) {
+    if(!theme) return NULL;
+    if(!theme->classes && theme != tfActiveTheme)
+        MSSTYLES_ParseThemeIni(theme, FALSE);
+    if(!theme->classes) {
 	return NULL;
     }
 
@@ -1241,9 +1256,9 @@ PTHEME_CLASS MSSTYLES_OpenThemeClass(LPCWSTR pszAppName, LPCWSTR pszClassList, U
         if (szAppName[0] && pszAppName)
             return NULL;
 
-        cls = MSSTYLES_FindClass(tfActiveTheme, szAppName[0] ? szAppName : pszAppName, szClassName);
+        cls = MSSTYLES_FindClass(theme, szAppName[0] ? szAppName : pszAppName, szClassName);
         /* Fall back to default class if the specified subclass is not found */
-        if (!cls) cls = MSSTYLES_FindClass(tfActiveTheme, NULL, szClassName);
+        if (!cls) cls = MSSTYLES_FindClass(theme, NULL, szClassName);
 
         if(cls) break;
     }
@@ -1254,13 +1269,13 @@ PTHEME_CLASS MSSTYLES_OpenThemeClass(LPCWSTR pszAppName, LPCWSTR pszClassList, U
         if (szAppName[0] && pszAppName)
             return NULL;
 
-        cls = MSSTYLES_FindClass(tfActiveTheme, szAppName[0] ? szAppName : pszAppName, szClassName);
+        cls = MSSTYLES_FindClass(theme, szAppName[0] ? szAppName : pszAppName, szClassName);
         /* Fall back to default class if the specified subclass is not found */
-        if (!cls) cls = MSSTYLES_FindClass(tfActiveTheme, NULL, szClassName);
+        if (!cls) cls = MSSTYLES_FindClass(theme, NULL, szClassName);
     }
     if(cls) {
         TRACE("Opened app %s, class %s from list %s\n", debugstr_w(cls->szAppName), debugstr_w(cls->szClassName), debugstr_w(pszClassList));
-	cls->tf = tfActiveTheme;
+	cls->tf = theme;
         InterlockedIncrement(&cls->tf->refcount);
         InterlockedIncrement(&cls->refcount);
         cls->dpi = dpi;

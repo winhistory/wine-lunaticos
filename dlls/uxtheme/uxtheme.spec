@@ -8,10 +8,10 @@
 9  stdcall -noname EnumThemeColors(wstr wstr long ptr)
 10 stdcall -noname EnumThemeSizes(wstr wstr long ptr)
 11 stdcall -noname ParseThemeIniFile(wstr wstr ptr ptr)
-13 stub -noname DrawNCPreview
+13 stdcall -noname DrawNCPreview(ptr long ptr wstr wstr wstr ptr ptr)
 14 stub -noname RegisterDefaultTheme
 15 stub -noname DumpLoadedThemeToTextFile
-16 stub -noname OpenThemeDataFromFile
+16 stdcall -noname OpenThemeDataFromFile(ptr ptr wstr long)
 17 stub -noname OpenThemeFileFromData
 18 stdcall -noname GetThemeSysSize96(ptr long) GetThemeSysSize
 19 stdcall -noname GetThemeSysFont96(ptr long ptr) GetThemeSysFont
@@ -37,12 +37,13 @@
 45 stdcall -noname ClassicSystemParametersInfoW(long long ptr long) user32.SystemParametersInfoW
 46 stdcall -noname ClassicAdjustWindowRectEx(ptr long long long) user32.AdjustWindowRectEx
 47 stdcall DrawThemeBackgroundEx(ptr ptr long long ptr ptr)
-48 stub -noname GetThemeParseErrorInfo
+48 stdcall -noname GetThemeParseErrorInfo(ptr)
 49 stub @
 60 stub -noname CreateThemeDataFromObjects
 61 stdcall OpenThemeDataEx(ptr wstr long)
 62 stub -noname ServerClearStockObjects
 63 stub -noname MarkSelection
+65 stdcall -noname SetSystemVisualStyle(wstr wstr wstr long)
 95 stdcall GetImmersiveColorFromColorSetEx(long long long long)
 96 stdcall -noname GetImmersiveColorTypeFromName(wstr)
 98 stdcall GetImmersiveUserColorSetPreference(long long)
