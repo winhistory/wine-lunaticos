@@ -2818,10 +2818,27 @@ DECL_HANDLER(get_window_tree)
 }
 
 
+/* check if the cursor is in one of a window's rectangles, given relative to its parent's
+ * client area, mapped as shallow_window_from_point and is_point_in_window map it */
+static int is_cursor_in_rects( struct window *win, const struct rectangle *rects, unsigned int count )
+{
+    const desktop_shm_t *desktop_shm = win->desktop->shared;
+    int x = desktop_shm->cursor.x, y = desktop_shm->cursor.y, offset_x = 0, offset_y = 0;
+    unsigned int i;
+
+    map_point_raw_to_virt( win->desktop, &x, &y );
+    map_dpi_point( win, &x, &y, 0, get_window_dpi( win ) );
+    client_to_screen( win->parent, &offset_x, &offset_y );
+    for (i = 0; i < count; i++)
+        if (point_in_rect( &rects[i], x - offset_x, y - offset_y )) return 1;
+    return 0;
+}
+
 /* set the position and Z order of a window */
 DECL_HANDLER(set_window_pos)
 {
     struct rectangle window_rect, client_rect, visible_rect, surface_rect, valid_rect, old_window, old_client;
+    struct rectangle old_visible_rect;
     const struct rectangle *extra_rects = get_req_data();
     struct window *previous = NULL;
     struct window *top, *win = get_window( req->handle );
@@ -2892,11 +2909,17 @@ DECL_HANDLER(set_window_pos)
     old_visible = is_visible( win );
     old_window = win->window_rect;
     old_client = win->client_rect;
+    old_visible_rect = win->visible_rect;
     set_window_pos( win, previous, flags, &window_rect, &client_rect,
                     &visible_rect, &surface_rect, &valid_rect );
     if (old_visible && is_visible( win ) && (memcmp( &old_client, &win->client_rect, sizeof(old_client) )
         || memcmp( &old_window, &win->window_rect, sizeof(old_window) )))
-        update_cursor_pos( win->desktop );
+    {
+        /* a move or resize changes the window under the cursor, or where the cursor is in it,
+         * only if the cursor is where the window was or is now */
+        const struct rectangle rects[] = { old_window, old_visible_rect, win->window_rect, win->visible_rect };
+        if (is_cursor_in_rects( win, rects, ARRAY_SIZE(rects) )) update_cursor_pos( win->desktop );
+    }
     /* a top-level window shown or hidden under the cursor changes the window it is
      * over: that window gets WM_SETCURSOR, as on Windows, and the driver its cursor */
     else if (is_visible( win ) != old_visible && win->parent && win->parent == win->desktop->top_window)
