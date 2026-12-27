@@ -152,7 +152,7 @@ static inline BOOL is_bitmapobj_dib( const BITMAPOBJ *bmp )
 /* bitblt.c */
 extern DWORD convert_bits( const BITMAPINFO *src_info, struct bitblt_coords *src,
                            BITMAPINFO *dst_info, struct gdi_image_bits *bits );
-extern BOOL intersect_vis_rectangles( struct bitblt_coords *dst, struct bitblt_coords *src );
+extern BOOL intersect_vis_rectangles( struct bitblt_coords *dst, struct bitblt_coords *src, BOOL halftone );
 extern DWORD stretch_bits( const BITMAPINFO *src_info, struct bitblt_coords *src,
                            BITMAPINFO *dst_info, struct bitblt_coords *dst,
                            struct gdi_image_bits *bits, int mode );

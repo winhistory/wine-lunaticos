@@ -32,6 +32,7 @@
 #include "wingdi.h"
 #include "ntgdi_private.h"
 #include "wine/debug.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(bitblt);
 
@@ -40,7 +41,7 @@ static inline BOOL rop_uses_src( DWORD rop )
     return ((rop >> 2) & 0x330000) != (rop & 0x330000);
 }
 
-BOOL intersect_vis_rectangles( struct bitblt_coords *dst, struct bitblt_coords *src )
+BOOL intersect_vis_rectangles( struct bitblt_coords *dst, struct bitblt_coords *src, BOOL halftone )
 {
     RECT rect;
 
@@ -105,8 +106,11 @@ BOOL intersect_vis_rectangles( struct bitblt_coords *dst, struct bitblt_coords *
         /* avoid rounding errors */
         rect.left--;
         rect.top--;
-        rect.right++;
-        rect.bottom++;
+        /* HALFTONE needs the next sample for bilinear interpolation. The
+         * right/bottom coordinates are exclusive, so rounding alone is not
+         * enough when the visible destination ends inside a source pixel. */
+        rect.right += halftone && win4wine_external_shell() ? 2 : 1;
+        rect.bottom += halftone && win4wine_external_shell() ? 2 : 1;
         if (!intersect_rect( &src->visrect, &rect, &src->visrect )) return FALSE;
     }
     return TRUE;
@@ -160,7 +164,7 @@ static BOOL get_vis_rectangles( DC *dc_dst, struct bitblt_coords *dst,
     if (!clip_device_rect( dc_src, &src->visrect, &rect )) return FALSE;
     if (IsRectEmpty( &dst->visrect )) return FALSE;
 
-    return intersect_vis_rectangles( dst, src );
+    return intersect_vis_rectangles( dst, src, dc_dst->attr->stretch_blt_mode == HALFTONE );
 }
 
 void free_heap_bits( struct gdi_image_bits *bits )

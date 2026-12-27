@@ -578,7 +578,7 @@ INT nulldrv_StretchDIBits( PHYSDEV dev, INT xDst, INT yDst, INT widthDst, INT he
 
     if (!clip_visrect( dc, &dst.visrect, &rect )) goto done;
 
-    if (!intersect_vis_rectangles( &dst, &src )) goto done;
+    if (!intersect_vis_rectangles( &dst, &src, dc->attr->stretch_blt_mode == HALFTONE )) goto done;
 
     if (clip) NtGdiOffsetRgn( clip, dst.x - src.x, dst.y - src.y );
 
