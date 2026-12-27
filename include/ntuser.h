@@ -1463,6 +1463,7 @@ enum
     NtUserCallHwndParam_SetRawWindowPos,
     NtUserCallHwndParam_GetPrivateData,
     NtUserCallHwndParam_SetPrivateData,
+    NtUserCallHwndParam_HoldFrame,
 };
 
 struct get_window_rects_params

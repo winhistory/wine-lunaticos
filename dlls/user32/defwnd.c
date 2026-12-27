@@ -373,6 +373,18 @@ static LRESULT external_shell_print( HWND hwnd, HDC dc, LPARAM flags )
     return 0;
 }
 
+/* Whether DefWindowProc paints a frame for MSG, the classic one and then the
+ * themed one over it: the window's surface is held back from the screen in
+ * between, as other threads flush it whenever they wait. */
+static BOOL external_shell_hold_frame( HWND hwnd, UINT msg )
+{
+    if (!win4wine_external_shell()) return FALSE;
+    if (msg != WM_NCPAINT && msg != WM_NCACTIVATE && msg != WM_SETTEXT && msg != WM_SETICON) return FALSE;
+    if ((GetWindowLongW( hwnd, GWL_STYLE ) & WS_CAPTION) != WS_CAPTION) return FALSE;
+    NtUserCallHwndParam( hwnd, TRUE, NtUserCallHwndParam_HoldFrame );
+    return TRUE;
+}
+
 /* The external shell's frames after DefWindowProc's own handling of MSG. */
 static LRESULT external_shell_defwnd( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, LRESULT result )
 {
@@ -423,6 +435,7 @@ LRESULT WINAPI DefWindowProcA( HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 {
     LRESULT result = 0;
     HWND full_handle;
+    BOOL held;
 
     if (!(full_handle = WIN_IsCurrentProcess( hwnd )))
     {
@@ -433,6 +446,7 @@ LRESULT WINAPI DefWindowProcA( HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
     hwnd = full_handle;
 
     SPY_EnterMessage( SPY_DEFWNDPROC, hwnd, msg, wParam, lParam );
+    held = external_shell_hold_frame( hwnd, msg );
 
     switch(msg)
     {
@@ -479,6 +493,7 @@ LRESULT WINAPI DefWindowProcA( HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
     }
 
     result = external_shell_defwnd( hwnd, msg, wParam, lParam, result );
+    if (held) NtUserCallHwndParam( hwnd, FALSE, NtUserCallHwndParam_HoldFrame );
 
     SPY_ExitMessage( SPY_RESULT_DEFWND, hwnd, msg, result, wParam, lParam );
     return result;
@@ -502,6 +517,7 @@ LRESULT WINAPI DefWindowProcW(
 {
     LRESULT result = 0;
     HWND full_handle;
+    BOOL held;
 
     if (!(full_handle = WIN_IsCurrentProcess( hwnd )))
     {
@@ -511,6 +527,7 @@ LRESULT WINAPI DefWindowProcW(
     }
     hwnd = full_handle;
     SPY_EnterMessage( SPY_DEFWNDPROC, hwnd, msg, wParam, lParam );
+    held = external_shell_hold_frame( hwnd, msg );
 
     switch(msg)
     {
@@ -555,6 +572,7 @@ LRESULT WINAPI DefWindowProcW(
         break;
     }
     result = external_shell_defwnd( hwnd, msg, wParam, lParam, result );
+    if (held) NtUserCallHwndParam( hwnd, FALSE, NtUserCallHwndParam_HoldFrame );
 
     SPY_ExitMessage( SPY_RESULT_DEFWND, hwnd, msg, result, wParam, lParam );
     return result;

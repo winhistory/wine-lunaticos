@@ -659,6 +659,72 @@ void hold_window_surface( struct window_surface *surface, HWND hwnd )
     pthread_mutex_unlock( &held_surfaces_lock );
 }
 
+/* win4wine: surfaces whose window frame is being painted, in two passes (the
+ * classic frame here, then the themed one over it in user32). */
+#define FRAME_HOLD_MS 300
+static struct
+{
+    struct window_surface *surface;  /* compared only, never used */
+    unsigned int count;
+    DWORD until;
+} held_frames[HELD_SURFACES];
+
+/*******************************************************************
+ *           hold_window_frame
+ *
+ * win4wine: keep the surface that HWND draws into off the screen while its
+ * frame is painted (HOLD), until the matching call without HOLD, for at most
+ * FRAME_HOLD_MS. Any thread that waits flushes every surface of the process,
+ * and a flush between the two passes showed XP's Explorer's windows with
+ * classic frames for a moment. Calls nest.
+ */
+void hold_window_frame( HWND hwnd, BOOL hold )
+{
+    struct window_surface *surface;
+    DWORD now = NtGetTickCount();
+    unsigned int i, slot = HELD_SURFACES;
+    WND *win;
+
+    if (!(win = get_win_ptr( NtUserGetAncestor( hwnd, GA_ROOT ) ))) return;
+    if (win == WND_OTHER_PROCESS || win == WND_DESKTOP) return;
+    surface = win->surface;
+    release_win_ptr( win );
+    if (!surface) return;
+
+    pthread_mutex_lock( &held_surfaces_lock );
+    for (i = 0; i < HELD_SURFACES; i++)
+    {
+        BOOL expired = !held_frames[i].count || (int)(now - held_frames[i].until) >= 0;
+        if (held_frames[i].surface == surface && !expired) { slot = i; break; }
+        if (slot == HELD_SURFACES && expired) slot = i;
+    }
+    if (slot < HELD_SURFACES)
+    {
+        if (held_frames[slot].surface != surface || (int)(now - held_frames[slot].until) >= 0)
+            held_frames[slot].count = 0;
+        held_frames[slot].surface = surface;
+        if (hold)
+        {
+            if (!held_frames[slot].count++) held_frames[slot].until = now + FRAME_HOLD_MS;
+        }
+        else if (held_frames[slot].count) held_frames[slot].count--;
+    }
+    pthread_mutex_unlock( &held_surfaces_lock );
+}
+
+static BOOL frame_held( struct window_surface *surface )
+{
+    DWORD now = NtGetTickCount();
+    unsigned int i;
+    BOOL ret = FALSE;
+
+    pthread_mutex_lock( &held_surfaces_lock );
+    for (i = 0; i < HELD_SURFACES && !ret; i++)
+        ret = held_frames[i].surface == surface && held_frames[i].count && (int)(now - held_frames[i].until) < 0;
+    pthread_mutex_unlock( &held_surfaces_lock );
+    return ret;
+}
+
 /* Whether SURFACE is held: its window or a child still has to paint. */
 static BOOL surface_held( struct window_surface *surface )
 {
@@ -698,7 +764,7 @@ void window_surface_flush( struct window_surface *surface )
     void *color_bits;
 
     /* the bounds stay dirty, for the flush after its paint */
-    if (win4wine_external_shell() && surface_held( surface )) return;
+    if (win4wine_external_shell() && (frame_held( surface ) || surface_held( surface ))) return;
 
     window_surface_lock( surface );
 
