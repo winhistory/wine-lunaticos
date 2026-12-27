@@ -28,6 +28,7 @@
 #include "dbt.h"
 #include "wine/debug.h"
 #include "wine/plugplay.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(win);
 WINE_DECLARE_DEBUG_CHANNEL(keyboard);
@@ -405,6 +406,17 @@ HKL WINAPI LoadKeyboardLayoutW( const WCHAR *name, UINT flags )
         RegCloseKey( hkey );
     }
 
+    /* In the XP shell the user's input languages are Preload's layouts
+     * (win32u): the layout is the name's, which Text Services and Input
+     * Languages then passes to SPI_SETDEFAULTINPUTLANG, as those of
+     * GetKeyboardLayoutList are. */
+    if (win4wine_shell() == WIN4WINE_SHELL_XP)
+    {
+        layout = UlongToHandle( MAKELONG( LOWORD( tmp ), id ) );
+        if (flags & KLF_ACTIVATE) NtUserActivateKeyboardLayout( layout, 0 );
+        return layout;
+    }
+
     layout = UlongToHandle( MAKELONG( locale, id ) );
     if ((flags & KLF_ACTIVATE) && NtUserActivateKeyboardLayout( layout, 0 )) return layout;
 
@@ -445,6 +457,16 @@ HKL WINAPI LoadKeyboardLayoutEx( HKL layout, const WCHAR *name, UINT flags )
  */
 BOOL WINAPI UnloadKeyboardLayout( HKL layout )
 {
+    /* In the XP shell the input languages are Preload's (win32u), which Text
+     * Services and Input Languages rewrites after it has unloaded the ones it
+     * removes; it reports an error when that fails. Wine keeps no loaded
+     * layouts: the caller's thread leaves the layout. */
+    if (win4wine_shell() == WIN4WINE_SHELL_XP)
+    {
+        TRACE_(keyboard)( "layout %p\n", layout );
+        if (layout == NtUserGetKeyboardLayout( 0 )) NtUserActivateKeyboardLayout( (HKL)HKL_NEXT, 0 );
+        return TRUE;
+    }
     FIXME_(keyboard)( "layout %p, stub!\n", layout );
     SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
     return FALSE;

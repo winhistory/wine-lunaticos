@@ -6028,7 +6028,12 @@ void sysparams_init(void)
 
     if ((hkey = reg_create_ascii_key( hkcu_key, "Keyboard Layout\\Preload", 0, NULL )))
     {
-        if (NtUserGetKeyboardLayoutName( layout ))
+        char buffer[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + KL_NAMELENGTH * sizeof(WCHAR)];
+
+        /* The user's input languages, as XP's Regional and Language Options
+         * writes them, are kept; only a missing first one is filled in. */
+        if (!query_reg_ascii_value( hkey, "1", (KEY_VALUE_PARTIAL_INFORMATION *)buffer, sizeof(buffer) ) &&
+            NtUserGetKeyboardLayoutName( layout ))
             set_reg_value( hkey, oneW, REG_SZ, (const BYTE *)layout,
                            (lstrlenW(layout) + 1) * sizeof(WCHAR) );
         NtClose( hkey );
@@ -6741,7 +6746,10 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
         }
         break;
 
-    WINE_SPI_FIXME(SPI_SETDEFAULTINPUTLANG);
+    case SPI_SETDEFAULTINPUTLANG:
+        if (!ptr || !(ret = set_default_input_lang( *(HKL *)ptr )))
+            FIXME( "Unimplemented action: %u (SPI_SETDEFAULTINPUTLANG)\n", action );
+        break;
     WINE_SPI_FIXME(SPI_SETLANGTOGGLE);
 
     case SPI_GETWINDOWSEXTENSION:

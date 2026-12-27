@@ -1075,11 +1075,85 @@ DWORD get_last_input_time(void)
 }
 
 /***********************************************************************
+ *           get_preload_layouts
+ *
+ * The XP shell's input languages: HKCU\Keyboard Layout\Preload in
+ * order, with their substitutes, as Windows loads them at logon. The keys
+ * themselves follow the session's own keyboard (XKB).
+ */
+static UINT get_preload_layouts( HKL *layouts, UINT size )
+{
+    char buffer[4096];
+    KEY_VALUE_PARTIAL_INFORMATION *value = (KEY_VALUE_PARTIAL_INFORMATION *)buffer;
+    HKEY preload, substitutes, hkey, subkey;
+    UINT count = 0, i, id, lang, device, len;
+    WCHAR klid[KL_NAMELENGTH];
+    char name[12];
+
+    if (win4wine_shell() != WIN4WINE_SHELL_XP || !(preload = reg_open_hkcu_key( "Keyboard Layout\\Preload" ))) return 0;
+    substitutes = reg_open_hkcu_key( "Keyboard Layout\\Substitutes" );
+    hkey = reg_open_key( NULL, keyboard_layouts_keyW, sizeof(keyboard_layouts_keyW) );
+    for (i = 1; count < size; i++)
+    {
+        snprintf( name, sizeof(name), "%u", i );
+        if (!(len = query_reg_ascii_value( preload, name, value, sizeof(buffer) )) || value->Type != REG_SZ) break;
+        len = min( len / sizeof(WCHAR), KL_NAMELENGTH - 1 );
+        memcpy( klid, value->Data, len * sizeof(WCHAR) );
+        klid[len] = 0;
+        lang = LOWORD( wcstoul( klid, NULL, 16 ) );
+        if (substitutes && (len = query_reg_value( substitutes, klid, value, sizeof(buffer) )) && value->Type == REG_SZ)
+        {
+            len = min( len / sizeof(WCHAR), KL_NAMELENGTH - 1 );
+            memcpy( klid, value->Data, len * sizeof(WCHAR) );
+            klid[len] = 0;
+        }
+        id = wcstoul( klid, NULL, 16 );
+        device = LOWORD( id );
+        /* A layout variant (00010409, US-Dvorak) is known by its layout id. */
+        if (HIWORD( id ) && hkey && (subkey = reg_open_key( hkey, klid, lstrlenW( klid ) * sizeof(WCHAR) )))
+        {
+            if (query_reg_ascii_value( subkey, "Layout Id", value, sizeof(buffer) ) && value->Type == REG_SZ)
+                device = 0xf000 | (wcstoul( (const WCHAR *)value->Data, NULL, 16 ) & 0xfff);
+            NtClose( subkey );
+        }
+        if (lang) layouts[count++] = UlongToHandle( MAKELONG( lang, device ) );
+    }
+    if (hkey) NtClose( hkey );
+    if (substitutes) NtClose( substitutes );
+    NtClose( preload );
+    return count;
+}
+
+/***********************************************************************
+ *           set_default_input_lang
+ *
+ * SystemParametersInfo's SPI_SETDEFAULTINPUTLANG in the XP shell: Text
+ * Services and Input Languages sets the default input language (one of the
+ * user's, which it has written first in Preload) after OK and reports an
+ * error when it fails. The caller's thread takes it. Preload's layouts are
+ * the XP shell's only (get_preload_layouts).
+ */
+BOOL set_default_input_lang( HKL layout )
+{
+    HKL preload[64];
+    UINT i, count;
+
+    count = get_preload_layouts( preload, ARRAY_SIZE(preload) );
+    for (i = 0; i < count; i++)
+        if (preload[i] == layout) return NtUserActivateKeyboardLayout( layout, 0 ) != 0;
+    return FALSE;
+}
+
+/***********************************************************************
  *           get_locale_kbd_layout
  */
 static HKL get_locale_kbd_layout(void)
 {
     LCID layout;
+    HKL preload;
+
+    /* The XP shell's first input language. */
+    if (get_preload_layouts( &preload, 1 )) return preload;
 
     /* FIXME:
      *
@@ -1108,7 +1182,16 @@ HKL WINAPI NtUserGetKeyboardLayout( DWORD thread_id )
     if (thread_id && thread_id != GetCurrentThreadId())
         FIXME( "couldn't return keyboard layout for thread %04x\n", thread_id );
 
-    if (!layout) return get_locale_kbd_layout();
+    if (!layout)
+    {
+        layout = get_locale_kbd_layout();
+        /* In the XP shell a thread keeps the default input language it was
+         * first given, as a Windows thread takes it when it starts: Preload
+         * is read once per thread, not 5 or 6 times per key event. A change
+         * in Text Services and Input Languages reaches the threads that
+         * start later, ActivateKeyboardLayout changes it. */
+        if (win4wine_shell() == WIN4WINE_SHELL_XP) thread->kbd_layout = layout;
+    }
     return layout;
 }
 
@@ -1456,7 +1539,8 @@ HKL WINAPI NtUserActivateKeyboardLayout( HKL layout, UINT flags )
         return 0;
     }
 
-    if (LOWORD(layout) != MAKELANGID(LANG_INVARIANT, SUBLANG_DEFAULT) &&
+    /* The XP shell's session switches between its input languages (Preload). */
+    if (win4wine_shell() != WIN4WINE_SHELL_XP && LOWORD(layout) != MAKELANGID(LANG_INVARIANT, SUBLANG_DEFAULT) &&
         (NtQueryDefaultLocale( TRUE, &locale ) || LOWORD(layout) != locale))
     {
         RtlSetLastWin32Error( ERROR_CALL_NOT_IMPLEMENTED );
@@ -1516,6 +1600,17 @@ UINT WINAPI NtUserGetKeyboardLayoutList( INT size, HKL *layouts )
     TRACE_(keyboard)( "size %d, layouts %p.\n", size, layouts );
 
     if ((count = user_driver->pGetKeyboardLayoutList( size, layouts )) != ~0) return count;
+
+    {
+        HKL preload[32];
+        if ((count = get_preload_layouts( preload, ARRAY_SIZE(preload) )))
+        {
+            if (!size || !layouts) return count;
+            count = min( count, size );
+            memcpy( layouts, preload, count * sizeof(*layouts) );
+            return count;
+        }
+    }
 
     layout = get_locale_kbd_layout();
     count = 0;
