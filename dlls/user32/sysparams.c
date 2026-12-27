@@ -615,6 +615,34 @@ LONG WINAPI ChangeDisplaySettingsExA( LPCSTR devname, LPDEVMODEA devmode, HWND h
 }
 
 
+/* win4wine: a display mode kept in the registry, as Display Properties keeps
+ * one, is the Linux system's too: the session's settings helper
+ * (WIN4WINE_SETTINGS, session/settings.c) records the outputs' modes, which
+ * the session sets again at the next logon. A mode that a program sets for
+ * itself only (without CDS_UPDATEREGISTRY) is not recorded, as on Windows. */
+static void linux_display_settings( const DEVMODEW *devmode, DWORD flags )
+{
+    static LONG saved; /* modes put in the registry for later (CDS_NORESET) */
+    char helper[1024], display[] = "display", *argv[3];
+
+    if (flags & CDS_TEST) return;
+    if (devmode && (flags & CDS_UPDATEREGISTRY) && (flags & CDS_NORESET))
+    {
+        InterlockedExchange( &saved, 1 );
+        return;
+    }
+    /* A new mode for the registry, or the registry's new modes applied (a
+     * program that restores its own changes applies them too). */
+    if (devmode ? !(flags & CDS_UPDATEREGISTRY) || (flags & CDS_NORESET)
+                : !InterlockedExchange( &saved, 0 ))
+        return;
+    if (!GetEnvironmentVariableA( "WIN4WINE_SETTINGS", helper, sizeof(helper) ) || !helper[0]) return;
+    argv[0] = helper;
+    argv[1] = display;
+    argv[2] = NULL;
+    __wine_unix_spawnvp( argv, FALSE );
+}
+
 /***********************************************************************
  *		ChangeDisplaySettingsExW (USER32.@)
  */
@@ -622,8 +650,12 @@ LONG WINAPI ChangeDisplaySettingsExW( LPCWSTR devname, LPDEVMODEW devmode, HWND 
                                       DWORD flags, LPVOID lparam )
 {
     UNICODE_STRING str;
+    LONG ret;
+
     RtlInitUnicodeString( &str, devname );
-    return NtUserChangeDisplaySettings( &str, devmode, hwnd, flags, lparam );
+    ret = NtUserChangeDisplaySettings( &str, devmode, hwnd, flags, lparam );
+    if (ret == DISP_CHANGE_SUCCESSFUL) linux_display_settings( devmode, flags );
+    return ret;
 }
 
 

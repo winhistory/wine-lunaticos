@@ -303,6 +303,7 @@ union sysparam_all_entry
 UINT system_dpi;
 static RECT work_area;
 static BOOL work_area_explicit;
+static RECT work_area_monitor;  /* the primary monitor's rect when the work area was set */
 static DWORD process_layout = ~0u;
 
 static HDC display_dc;
@@ -6610,6 +6611,7 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
         spi_idx = SPI_SETWORKAREA_IDX;
         work_area = *(RECT*)ptr;
         work_area_explicit = TRUE;
+        work_area_monitor = get_primary_monitor_rect( 0 );
         spi_loaded[spi_idx] = TRUE;
         ret = TRUE;
         break;
@@ -6622,6 +6624,13 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
         if (!ptr) return FALSE;
 
         spi_idx = SPI_SETWORKAREA_IDX;
+        /* As on Windows, a display mode change drops the work area set
+         * before it; the taskbar sets its own again. */
+        if (win4wine_external_shell() && work_area_explicit)
+        {
+            RECT monitor_rect = get_primary_monitor_rect( 0 );
+            if (!EqualRect( &monitor_rect, &work_area_monitor )) work_area_explicit = FALSE;
+        }
         if (!spi_loaded[spi_idx] ||
             (win4wine_external_shell() && !work_area_explicit))
         {
