@@ -2411,7 +2411,10 @@ static LRESULT call_window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
     prev_source = thread_info->client_info->msg_source;
     thread_info->client_info->msg_source = msg_source_unavailable;
 
-    packed_size = user_message_size( hwnd, msg, wparam, lparam, type == MSG_OTHER_PROCESS, ansi, &reply_size );
+    /* A notify message's string (a broadcast WM_SETTINGCHANGE) was unpacked into a buffer of
+     * ours, which a 32-bit window procedure cannot reach: copy it as from another process. */
+    packed_size = user_message_size( hwnd, msg, wparam, lparam,
+                                     type == MSG_OTHER_PROCESS || type == MSG_NOTIFY, ansi, &reply_size );
 
     /* first the WH_CALLWNDPROC hook */
     cwp.lParam  = lparam;
@@ -4313,6 +4316,8 @@ static BOOL is_message_broadcastable( UINT msg )
     return msg < WM_USER || msg >= 0xc000;
 }
 
+static BOOL process_message( struct send_message_info *info, DWORD_PTR *res_ptr, BOOL ansi );
+
 /***********************************************************************
  *           broadcast_message
  */
@@ -4343,9 +4348,13 @@ static BOOL broadcast_message( struct send_message_info *info, DWORD_PTR *res_pt
                                       info->flags, info->timeout, TRUE );
                 break;
             case MSG_NOTIFY:
-                NtUserMessageCall( list[i], info->msg, info->wparam, info->lparam,
-                                   0, NtUserSendNotifyMessage, FALSE );
+            {
+                /* not through send_notify_message, which refuses pointers for one window */
+                struct send_message_info notify = *info;
+                notify.hwnd = list[i];
+                process_message( &notify, NULL, FALSE );
                 break;
+            }
             case MSG_CALLBACK:
                 {
                     struct send_message_callback_params params =
@@ -4881,15 +4890,34 @@ LRESULT send_message( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
     return send_message_timeout( hwnd, msg, wparam, lparam, SMTO_NORMAL, 0, FALSE );
 }
 
+/* Windows 7 takes these with their string in SendNotifyMessage to HWND_BROADCAST (each
+ * receiving thread gets a copy), but not for one window. The Windows 7 taskbar's properties
+ * tell the taskbar to read its settings again this way ("TraySettings"). */
+static BOOL is_broadcast_string_message( HWND hwnd, UINT msg )
+{
+    return is_broadcast( hwnd ) && (msg == WM_SETTINGCHANGE || msg == WM_DEVMODECHANGE);
+}
+
 /* see SendNotifyMessageW */
 BOOL send_notify_message( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, BOOL ansi )
 {
     struct send_message_info info;
 
-    if (is_pointer_message( msg, wparam ))
+    if (is_pointer_message( msg, wparam ) && !is_broadcast_string_message( hwnd, msg ))
     {
         RtlSetLastWin32Error( ERROR_MESSAGE_SYNC_ONLY );
         return FALSE;
+    }
+    if (ansi && lparam && is_broadcast_string_message( hwnd, msg ))
+    {
+        /* the copies for other threads are packed as Unicode */
+        WCHAR *str = towstr( (const char *)lparam );
+        BOOL ret;
+
+        if (!str) return FALSE;
+        ret = send_notify_message( hwnd, msg, wparam, (LPARAM)str, FALSE );
+        free( str );
+        return ret;
     }
 
     info.type    = MSG_NOTIFY;
