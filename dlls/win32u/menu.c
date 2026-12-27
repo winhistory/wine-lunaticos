@@ -4194,6 +4194,23 @@ void end_menu( HWND hwnd )
 }
 
 /***********************************************************************
+ *           end_minimized_menu
+ *
+ * win4wine: end the menu that the minimized window or a child of it opened.
+ */
+void end_minimized_menu( HWND hwnd )
+{
+    struct menu *menu;
+    HWND owner;
+
+    if (!top_popup_hmenu || !(menu = grab_menu_ptr( top_popup_hmenu ))) return;
+    /* a menu bar has no owner: its window is the one with the bar */
+    owner = menu->hwndOwner ? menu->hwndOwner : menu->hWnd;
+    release_menu_ptr( menu );
+    if (owner && NtUserGetAncestor( owner, GA_ROOT ) == hwnd) NtUserEndMenu();
+}
+
+/***********************************************************************
  *           menu_mouse_move
  *
  * Return TRUE if we can go on with menu tracking.

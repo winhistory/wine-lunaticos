@@ -5744,6 +5744,10 @@ static BOOL show_window( HWND hwnd, INT cmd )
             NtUserNotifyWinEvent( EVENT_SYSTEM_MINIMIZEEND, hwnd, OBJID_WINDOW, 0 );
     }
 
+    /* win4wine: as on Windows, a menu of the window goes with it (Win+D with a
+     * menu open left the menu alone on the desktop) */
+    if (win4wine_external_shell() && !(style & WS_MINIMIZE) && (new_style & WS_MINIMIZE)) end_minimized_menu( hwnd );
+
     /* win4wine: as on Windows, minimizing the active window activates the next
      * window in the Z order (the taskbar button of the active window, its
      * Minimize button); Wine left the minimized window active and the
