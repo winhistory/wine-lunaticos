@@ -23,6 +23,7 @@
 #include "controls.h"
 #include "wine/asm.h"
 #include "wine/debug.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(system);
 
@@ -245,6 +246,63 @@ BOOL WINAPI SystemParametersInfoForDpi( UINT action, UINT val, PVOID ptr, UINT w
 /***********************************************************************
  *		SystemParametersInfoW (USER32.@)
  */
+/* win4wine: XP's and Windows 7's visual styles hook GetSystemMetrics and
+ * SystemParametersInfo for programs, and the buttons drawn and hit tested
+ * with them follow.
+ * XP with Luna: SM_CXSIZE and SPI_GETNONCLIENTMETRICS' iCaptionWidth are the
+ * style's caption bar height and SM_CXSMSIZE its small caption button width,
+ * scaled to the DPI, whatever was set: 25 and 17 at 96 DPI and 31 and 21 at
+ * 120 DPI, 29 and 19 with Large Fonts, also after SPI_SETNONCLIENTMETRICS
+ * set a width of 12 or 30 (the reference XP machine).
+ * Windows 7 with Aero or Windows 7 Basic: SM_CXSIZE and iCaptionWidth are as
+ * wide for the caption height as the style's close button image (28x17: 35
+ * for 21, 49 for 30), and SM_CXSMSIZE for the small caption height as its
+ * small close button image (13x13: 20 for 20); iSmCaptionWidth stays the
+ * stored one (17), also after SPI_SETNONCLIENTMETRICS set widths of 12, 21
+ * or 50 (cbset.exe on the reference Windows 7 SP1). Personalization's themes
+ * set 21, which made the buttons square.
+ * The stored widths stay as they were, and uxtheme's Classic functions use
+ * those. uxtheme notes the style's sizes in the theme manager's key. */
+static BOOL theme_button_width( BOOL is_small, int height, int *width )
+{
+    static const WCHAR key_name[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\ThemeManager";
+    static const WCHAR *names[4] =
+    {
+        L"Win4WineCaptionButtonWidth", L"Win4WineSmCaptionButtonWidth",     /* XP's widths at 96 DPI */
+        L"Win4WineCaptionButtonImage", L"Win4WineSmCaptionButtonImage",     /* Windows 7's MAKELONG(cx, cy) */
+    };
+    static DWORD read_tick, values[4];
+    static BOOL read;
+    DWORD now = GetTickCount(), value;
+    enum win4wine_shell shell = win4wine_shell();
+    int i;
+
+    if (shell != WIN4WINE_SHELL_XP && shell != WIN4WINE_SHELL_WIN7) return FALSE;
+    /* the style can change in another process */
+    if (!read || now - read_tick > 500)
+    {
+        for (i = 0; i < 4; i++)
+        {
+            DWORD size = sizeof(values[i]);
+            if (RegGetValueW( HKEY_CURRENT_USER, key_name, names[i], RRF_RT_REG_DWORD, NULL, &values[i], &size ))
+                values[i] = 0;
+        }
+        read_tick = now;
+        read = TRUE;
+    }
+    if (shell == WIN4WINE_SHELL_XP)
+    {
+        if (!values[0] || !values[1]) return FALSE;
+        *width = MulDiv( values[is_small], GetDpiForSystem(), USER_DEFAULT_SCREEN_DPI );
+        return TRUE;
+    }
+    value = values[2 + is_small];
+    if (!LOWORD(value) || !HIWORD(value) || height <= 0) return FALSE;
+    *width = MulDiv( height, LOWORD(value), HIWORD(value) );
+    return TRUE;
+}
+
+
 /* win4wine: the mouse and keyboard settings that the Linux system applies too
  * (Mouse and Keyboard Properties), passed to the session's settings helper
  * (WIN4WINE_SETTINGS, session/settings.c), which sets the X server's or the
@@ -288,6 +346,11 @@ static void linux_input_settings( UINT action )
 BOOL WINAPI SystemParametersInfoW( UINT action, UINT val, void *ptr, UINT winini )
 {
     BOOL ret = NtUserSystemParametersInfo( action, val, ptr, winini );
+    if (ret && action == SPI_GETNONCLIENTMETRICS && ptr)
+    {
+        NONCLIENTMETRICSW *metrics = ptr;
+        theme_button_width( FALSE, metrics->iCaptionHeight, &metrics->iCaptionWidth );
+    }
     if (ret && (action == SPI_SETDESKWALLPAPER || action == SPI_SETDESKPATTERN))
         ret = update_desktop_wallpaper();
     if (ret) linux_input_settings( action );
@@ -439,6 +502,12 @@ BOOL WINAPI SystemParametersInfoA( UINT uiAction, UINT uiParam,
  */
 INT WINAPI GetSystemMetrics( INT index )
 {
+    int width;
+
+    if ((index == SM_CXSIZE || index == SM_CXSMSIZE) &&
+        theme_button_width( index == SM_CXSMSIZE, NtUserGetSystemMetrics( index == SM_CXSMSIZE ? SM_CYSMSIZE : SM_CYSIZE ),
+                            &width ))
+        return width;
     return NtUserGetSystemMetrics( index );
 }
 

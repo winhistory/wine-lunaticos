@@ -35,6 +35,7 @@
 
 #include "wine/debug.h"
 #include "wine/win4wine.h"
+#include "ntuser.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(uxtheme);
 
@@ -363,7 +364,7 @@ static BOOL UXTHEME_GetSystemMetrics(struct system_metrics *metrics)
 
     memset(&metrics->non_client_metrics, 0, sizeof(metrics->non_client_metrics));
     metrics->non_client_metrics.cbSize = sizeof(metrics->non_client_metrics);
-    if (!SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(metrics->non_client_metrics),
+    if (!NtUserSystemParametersInfo(SPI_GETNONCLIENTMETRICS, sizeof(metrics->non_client_metrics),
                                &metrics->non_client_metrics, 0))
         goto done;
     memset(&metrics->icon_title_font, 0, sizeof(metrics->icon_title_font));
@@ -533,6 +534,104 @@ static void UXTHEME_SaveSystemMetrics(struct system_metrics *metrics, BOOL send_
     SetThreadDpiAwarenessContext(old_context);
 }
 
+/* XP's and Windows 7's visual styles make SM_CXSIZE, SM_CXSMSIZE and
+ * iCaptionWidth the style's for programs (see user32's GetSystemMetrics):
+ * note XP's caption bar height and small caption button width for 96 DPI,
+ * and Windows 7's close button images (MAKELONG(cx, cy)), while a style is
+ * active */
+static void UXTHEME_NoteButtonWidths(void)
+{
+    static const struct { int id; const WCHAR *name; } widths[] =
+    {
+        {TMT_CAPTIONBARHEIGHT, L"Win4WineCaptionButtonWidth"},
+        {TMT_SMCAPTIONBARWIDTH, L"Win4WineSmCaptionButtonWidth"},
+    };
+    static const struct { int part; const WCHAR *name; } images[] =
+    {
+        {WP_CLOSEBUTTON, L"Win4WineCaptionButtonImage"},
+        {WP_SMALLCLOSEBUTTON, L"Win4WineSmCaptionButtonImage"},
+    };
+    PTHEME_PROPERTY tp;
+    PTHEME_CLASS window = NULL;
+    unsigned int i;
+    HKEY key;
+
+    if (win4wine_shell() == WIN4WINE_SHELL_WIN7)
+    {
+        if (RegCreateKeyW(HKEY_CURRENT_USER, szThemeManager, &key)) return;
+        if (bThemeActive && MSSTYLES_ActiveThemeFormat4()) window = MSSTYLES_OpenThemeClass(NULL, L"Window", 96);
+        for (i = 0; i < ARRAY_SIZE(images); i++)
+        {
+            DWORD value = 0, old = 0, size = sizeof(old);
+            SIZE image;
+
+            if (window && SUCCEEDED(GetThemePartSize((HTHEME)window, NULL, images[i].part, CBS_NORMAL, NULL,
+                                                     TS_TRUE, &image)) && image.cx > 0 && image.cy > 0)
+                value = MAKELONG(image.cx, image.cy);
+            if (!value) RegDeleteValueW(key, images[i].name);
+            else if (RegQueryValueExW(key, images[i].name, NULL, NULL, (BYTE *)&old, &size) || old != value)
+                RegSetValueExW(key, images[i].name, 0, REG_DWORD, (const BYTE *)&value, sizeof(value));
+        }
+        if (window) MSSTYLES_CloseThemeClass(window);
+        RegCloseKey(key);
+        return;
+    }
+    if (win4wine_shell() != WIN4WINE_SHELL_XP || RegCreateKeyW(HKEY_CURRENT_USER, szThemeManager, &key)) return;
+    for (i = 0; i < ARRAY_SIZE(widths); i++)
+    {
+        DWORD value = 0, old = 0, size = sizeof(old);
+        int width;
+
+        if (bThemeActive && (tp = MSSTYLES_FindMetric(TMT_SIZE, widths[i].id))
+            && SUCCEEDED(MSSTYLES_GetPropertyInt(tp, &width)) && width > 0)
+            value = width;
+        if (!value) RegDeleteValueW(key, widths[i].name);
+        else if (RegQueryValueExW(key, widths[i].name, NULL, NULL, (BYTE *)&old, &size) || old != value)
+            RegSetValueExW(key, widths[i].name, 0, REG_DWORD, (const BYTE *)&value, sizeof(value));
+    }
+    RegCloseKey(key);
+}
+
+/***********************************************************************
+ *      ClassicGetSystemMetrics                            (UXTHEME.43)
+ *
+ * GetSystemMetrics without the visual style's values.
+ */
+INT WINAPI ClassicGetSystemMetrics(INT index)
+{
+    return NtUserGetSystemMetrics(index);
+}
+
+/***********************************************************************
+ *      ClassicSystemParametersInfoW                       (UXTHEME.45)
+ *
+ * SystemParametersInfoW without the visual style's values (see
+ * UXTHEME_NoteButtonWidths).
+ */
+BOOL WINAPI ClassicSystemParametersInfoW(UINT action, UINT param, void *ptr, UINT winini)
+{
+    if (action == SPI_GETNONCLIENTMETRICS) return NtUserSystemParametersInfo(action, param, ptr, winini);
+    return SystemParametersInfoW(action, param, ptr, winini);
+}
+
+/***********************************************************************
+ *      ClassicSystemParametersInfoA                       (UXTHEME.44)
+ */
+BOOL WINAPI ClassicSystemParametersInfoA(UINT action, UINT param, void *ptr, UINT winini)
+{
+    BOOL ret = SystemParametersInfoA(action, param, ptr, winini);
+
+    if (ret && action == SPI_GETNONCLIENTMETRICS && ptr)
+    {
+        NONCLIENTMETRICSW metrics;
+
+        metrics.cbSize = FIELD_OFFSET(NONCLIENTMETRICSW, iPaddedBorderWidth);
+        if (NtUserSystemParametersInfo(action, metrics.cbSize, &metrics, 0))
+            ((NONCLIENTMETRICSA *)ptr)->iCaptionWidth = metrics.iCaptionWidth;
+    }
+    return ret;
+}
+
 /***********************************************************************
  *      UXTHEME_SetActiveTheme
  *
@@ -569,7 +668,11 @@ HRESULT UXTHEME_SetActiveTheme(PTHEME_FILE tf)
             RegCloseKey(hKey);
         }
         if (loaded_before && same_theme)
-            return MSSTYLES_SetActiveTheme(tf, FALSE);
+        {
+            hr = MSSTYLES_SetActiveTheme(tf, FALSE);
+            UXTHEME_NoteButtonWidths();
+            return hr;
+        }
 
         if (!loaded_before && ret)
             UXTHEME_SaveUnthemedSystemMetrics(&metrics);
@@ -607,6 +710,7 @@ HRESULT UXTHEME_SetActiveTheme(PTHEME_FILE tf)
         TRACE("Failed to open theme registry key\n");
 
     hr = MSSTYLES_SetActiveTheme(tf, TRUE);
+    UXTHEME_NoteButtonWidths();
     if (bThemeActive)
     {
         if (SUCCEEDED(hr)) UXTHEME_ApplyExternalFonts(tf);

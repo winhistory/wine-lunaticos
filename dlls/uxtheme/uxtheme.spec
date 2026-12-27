@@ -32,9 +32,9 @@
 34 stdcall -noname ThemeHooksInstall()
 35 stdcall -noname ThemeHooksRemove()
 36 stub -noname RefreshThemeForTS
-43 stdcall -noname ClassicGetSystemMetrics(long) user32.GetSystemMetrics
-44 stdcall -noname ClassicSystemParametersInfoA(long long ptr long) user32.SystemParametersInfoA
-45 stdcall -noname ClassicSystemParametersInfoW(long long ptr long) user32.SystemParametersInfoW
+43 stdcall -noname ClassicGetSystemMetrics(long)
+44 stdcall -noname ClassicSystemParametersInfoA(long long ptr long)
+45 stdcall -noname ClassicSystemParametersInfoW(long long ptr long)
 46 stdcall -noname ClassicAdjustWindowRectEx(ptr long long long) user32.AdjustWindowRectEx
 47 stdcall DrawThemeBackgroundEx(ptr ptr long long ptr ptr)
 48 stdcall -noname GetThemeParseErrorInfo(ptr)

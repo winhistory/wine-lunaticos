@@ -38,6 +38,7 @@
 #include "wine/exception.h"
 #include "wine/debug.h"
 #include "wine/win4wine.h"
+#include "ntuser.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(uxtheme);
 
@@ -875,7 +876,7 @@ struct PARSENONCLIENTSTATE
     NONCLIENTMETRICSW metrics;
     BOOL metricsDirty;
     LOGFONTW iconTitleFont;
-    SIZE captionButton, smallCaptionButton;   /* format 4: the close buttons' image sizes */
+    SIZE captionButton;   /* format 4: the close button's image size */
 };
 
 static inline void parse_init_nonclient (struct PARSENONCLIENTSTATE* state)
@@ -886,7 +887,7 @@ static inline void parse_init_nonclient (struct PARSENONCLIENTSTATE* state)
 
     memset (state, 0, sizeof (*state));
     state->metrics.cbSize = sizeof (NONCLIENTMETRICSW);
-    SystemParametersInfoW (SPI_GETNONCLIENTMETRICS, sizeof (NONCLIENTMETRICSW),
+    NtUserSystemParametersInfo (SPI_GETNONCLIENTMETRICS, sizeof (NONCLIENTMETRICSW),
         &state->metrics, 0);
     SystemParametersInfoW (SPI_GETICONTITLELOGFONT, sizeof (LOGFONTW),
         &state->iconTitleFont, 0);
@@ -1004,9 +1005,11 @@ static BOOL parse_handle_nonclient_size (struct PARSENONCLIENTSTATE* state,
 
 /* Windows 7 sizes the caption buttons by its visual style: a button is as
  * high as the caption and as wide as the close button's image is for that
- * height (Aero's 28x17 gives 35 for the 21 pixel caption, its small close
- * button 13x13 a square), whatever width the metrics give (measured with
- * SPI_SETNONCLIENTMETRICS and GetSystemMetrics on Windows 7 SP1). */
+ * height (Aero's 28x17 gives 35 for the 21 pixel caption), whatever width
+ * the metrics give (measured with SPI_SETNONCLIENTMETRICS and
+ * GetSystemMetrics on Windows 7 SP1). user32 gives programs that width (see
+ * UXTHEME_NoteButtonWidths); the stored width follows it here for Wine's own
+ * uses. The small caption width stays the stored one, as on Windows 7. */
 static void caption_button_widths(struct PARSENONCLIENTSTATE *state)
 {
     PTHEME_CLASS window;
@@ -1016,10 +1019,7 @@ static void caption_button_widths(struct PARSENONCLIENTSTATE *state)
     if (SUCCEEDED(GetThemePartSize((HTHEME)window, NULL, WP_CLOSEBUTTON, CBS_NORMAL, NULL, TS_TRUE, &size)) &&
         size.cy > 0)
         state->captionButton = size;
-    if (SUCCEEDED(GetThemePartSize((HTHEME)window, NULL, WP_SMALLCLOSEBUTTON, CBS_NORMAL, NULL, TS_TRUE, &size)) &&
-        size.cy > 0)
-        state->smallCaptionButton = size;
-    if (state->captionButton.cy || state->smallCaptionButton.cy) state->metricsDirty = TRUE;
+    if (state->captionButton.cy) state->metricsDirty = TRUE;
     MSSTYLES_CloseThemeClass(window);
 }
 
@@ -1033,17 +1033,13 @@ static void parse_apply_nonclient (struct PARSENONCLIENTSTATE* state)
         SystemParametersInfoW (SPI_SETNONCLIENTMETRICS, sizeof (state->metrics),
             &state->metrics, 0);
         applied_padded_border = state->metrics.iPaddedBorderWidth;
-        if (state->captionButton.cy || state->smallCaptionButton.cy)
+        if (state->captionButton.cy)
         {
-            /* the caption heights as the fonts raised them (Meiryo's small caption is 20, not 17) */
+            /* the caption height as the fonts raised it */
             NONCLIENTMETRICSW metrics = {sizeof(metrics)};
-            SystemParametersInfoW (SPI_GETNONCLIENTMETRICS, sizeof (metrics), &metrics, 0);
-            if (state->captionButton.cy)
-                state->metrics.iCaptionWidth = MulDiv (metrics.iCaptionHeight, state->captionButton.cx,
-                                                       state->captionButton.cy);
-            if (state->smallCaptionButton.cy)
-                state->metrics.iSmCaptionWidth = MulDiv (metrics.iSmCaptionHeight, state->smallCaptionButton.cx,
-                                                         state->smallCaptionButton.cy);
+            NtUserSystemParametersInfo (SPI_GETNONCLIENTMETRICS, sizeof (metrics), &metrics, 0);
+            state->metrics.iCaptionWidth = MulDiv (metrics.iCaptionHeight, state->captionButton.cx,
+                                                   state->captionButton.cy);
             SystemParametersInfoW (SPI_SETNONCLIENTMETRICS, sizeof (state->metrics), &state->metrics, 0);
         }
         SystemParametersInfoW (SPI_SETICONTITLELOGFONT, sizeof (state->iconTitleFont),

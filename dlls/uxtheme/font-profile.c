@@ -17,6 +17,7 @@
 #include "uxtheme.h"
 #include "vssym32.h"
 #include "msstyles.h"
+#include "ntuser.h"
 #include "wine/win4wine.h"
 
 static BOOL read_dword(HKEY key, const WCHAR *name, DWORD *value)
@@ -157,7 +158,7 @@ void UXTHEME_ApplyExternalFonts(PTHEME_FILE file)
     previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_UNAWARE);
     /* The structure without iPaddedBorderWidth keeps the padded border on SET */
     metrics.cbSize = FIELD_OFFSET(NONCLIENTMETRICSW, iPaddedBorderWidth);
-    if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, metrics.cbSize, &metrics, 0))
+    if (NtUserSystemParametersInfo(SPI_GETNONCLIENTMETRICS, metrics.cbSize, &metrics, 0))
     {
         dirty |= read_font(key, L"CaptionFont", 96, &metrics.lfCaptionFont);
         dirty |= read_font(key, L"SmallCaptionFont", 96, &metrics.lfSmCaptionFont);
