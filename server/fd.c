@@ -100,9 +100,11 @@
 #include "handle.h"
 #include "process.h"
 #include "request.h"
+#include "security.h"
 
 #include "winternl.h"
 #include "winioctl.h"
+#include "wine/win4wine.h"
 #include "ddk/ntifs.h"
 #include "ddk/wdm.h"
 
@@ -2423,6 +2425,84 @@ static int xattr_fremove( int filedes, const char *name )
     errno = ENOSYS;
     return -1;
 #endif
+}
+
+#define XATTR_DACL XATTR_USER_PREFIX "wine.dacl"
+
+/* In the XP shell session and with the Windows 7 shell, the DACL given to a
+ * file or directory is kept in an extended attribute and returned instead of the
+ * one made from the Unix mode: their shell32 checks the DACL of the recycle bin
+ * folders it creates. */
+static int stored_dacl_enabled(void)
+{
+    enum win4wine_shell shell = win4wine_shell();
+
+    return shell == WIN4WINE_SHELL_XP || shell == WIN4WINE_SHELL_WIN7;
+}
+
+/* Written by store_dacl from task 5 of plans/acl-overhaul.md on: the lists written before it are judged by the old rules
+ * when the new ones are checked (task 13). Kept out of the descriptor, whose control has only the flags below. */
+#define STORED_DACL_NEW_RULES 0x80000000
+#define STORED_DACL_BUFFER (sizeof(unsigned int) + 65536)  /* an ACL is at most 65535 bytes */
+
+int store_dacl( int unix_fd, const struct security_descriptor *sd )
+{
+    const struct acl *dacl;
+    unsigned int control;
+    char *buffer;
+    int present, ret;
+
+    if (!stored_dacl_enabled() || unix_fd == -1) return 0;
+    dacl = sd_get_dacl( sd, &present );
+    if (!present || !dacl || sd->dacl_len < sizeof(*dacl) || dacl->size > sd->dacl_len) return 0;
+    if (!(buffer = malloc( sizeof(control) + dacl->size ))) return 0;
+    control = (sd->control & (SE_DACL_AUTO_INHERITED | SE_DACL_PROTECTED)) | STORED_DACL_NEW_RULES;
+    memcpy( buffer, &control, sizeof(control) );
+    memcpy( buffer + sizeof(control), dacl, dacl->size );
+    ret = !xattr_fset( unix_fd, XATTR_DACL, buffer, sizeof(control) + dacl->size );
+    free( buffer );
+    return ret;
+}
+
+/* returns a copy of mode_sd with the stored DACL, or NULL if there is none or it is broken */
+struct security_descriptor *get_stored_dacl_sd( int unix_fd, const struct security_descriptor *mode_sd )
+{
+    struct security_descriptor *sd = NULL;
+    const struct acl *dacl;
+    unsigned int control;
+    char *buffer, *ptr;
+    int size;
+
+    if (!stored_dacl_enabled() || unix_fd == -1) return NULL;
+    if (!(buffer = malloc( STORED_DACL_BUFFER ))) return NULL;
+    size = xattr_fget( unix_fd, XATTR_DACL, buffer, STORED_DACL_BUFFER );
+    if (size < (int)(sizeof(control) + sizeof(*dacl))) goto done;
+    memcpy( &control, buffer, sizeof(control) );
+    dacl = (const struct acl *)(buffer + sizeof(control));
+    if (dacl->size != size - sizeof(control)) goto done;
+
+    if (!(sd = mem_alloc( sizeof(*sd) + mode_sd->owner_len + mode_sd->group_len + dacl->size ))) goto done;
+    sd->control = SE_DACL_PRESENT | (control & (SE_DACL_AUTO_INHERITED | SE_DACL_PROTECTED));
+    sd->owner_len = mode_sd->owner_len;
+    sd->group_len = mode_sd->group_len;
+    sd->sacl_len = 0;
+    sd->dacl_len = dacl->size;
+    ptr = (char *)(sd + 1);
+    memcpy( ptr, sd_get_owner( mode_sd ), sd->owner_len );
+    ptr += sd->owner_len;
+    if (sd->group_len) memcpy( ptr, sd_get_group( mode_sd ), sd->group_len );
+    ptr += sd->group_len;
+    memcpy( ptr, dacl, dacl->size );
+    /* a list made by a program that wrote the attribute by hand must not reach the rest of the server */
+    if (!sd_is_valid( sd, sizeof(*sd) + sd->owner_len + sd->group_len + sd->dacl_len ))
+    {
+        free( sd );
+        sd = NULL;
+    }
+
+done:
+    free( buffer );
+    return sd;
 }
 
 static void set_reparse_point( struct fd *fd, struct async *async )

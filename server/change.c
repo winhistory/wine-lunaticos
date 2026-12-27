@@ -320,7 +320,7 @@ static struct security_descriptor *dir_get_sd( struct object *obj )
     struct dir *dir = (struct dir *)obj;
     int unix_fd;
     struct stat st;
-    struct security_descriptor *sd;
+    struct security_descriptor *sd, *stored;
     assert( obj->ops == &dir_ops );
 
     unix_fd = get_dir_unix_fd( dir );
@@ -338,6 +338,11 @@ static struct security_descriptor *dir_get_sd( struct object *obj )
                      security_unix_uid_to_sid( st.st_uid ),
                      token_get_primary_group( current->process->token ));
     if (!sd) return obj->sd;
+    if ((stored = get_stored_dacl_sd( unix_fd, sd )))
+    {
+        free( sd );
+        sd = stored;
+    }
 
     dir->mode = st.st_mode;
     dir->uid = st.st_uid;
@@ -389,6 +394,11 @@ static int dir_set_sd( struct object *obj, const struct security_descriptor *sd,
         {
             file_set_error();
             return 0;
+        }
+        if (store_dacl( unix_fd, sd ))
+        {
+            free( obj->sd );
+            obj->sd = NULL;
         }
     }
     return 1;
