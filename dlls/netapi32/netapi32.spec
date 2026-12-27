@@ -109,6 +109,7 @@
 @ stub NetGroupGetUsers
 @ stub NetGroupSetInfo
 @ stub NetGroupSetUsers
+@ stdcall NetJoinDomain(wstr wstr wstr wstr wstr long)
 @ stdcall NetLocalGroupAdd(wstr long ptr ptr)
 @ stdcall NetLocalGroupAddMember(wstr wstr ptr)
 @ stdcall NetLocalGroupAddMembers(wstr wstr long ptr long)
@@ -128,6 +129,7 @@
 @ stdcall NetQueryDisplayInformation(wstr long long long long ptr ptr)
 @ stub NetRemoteComputerSupports
 @ stdcall NetRemoteTOD(wstr ptr)
+@ stdcall NetRenameMachineInDomain(wstr wstr wstr wstr long)
 @ stub NetReplExportDirAdd
 @ stub NetReplExportDirDel
 @ stub NetReplExportDirEnum
@@ -182,7 +184,7 @@
 @ stdcall NetServerEnum(wstr long ptr long ptr ptr long wstr ptr)
 @ stdcall NetServerEnumEx(wstr long ptr long ptr ptr long wstr wstr)
 @ stdcall NetServerGetInfo(wstr long ptr)
-@ stub NetServerSetInfo
+@ stdcall NetServerSetInfo(wstr long ptr ptr)
 @ stub NetServerTransportAdd
 @ stub NetServerTransportAddEx
 @ stub NetServerTransportDel
@@ -203,6 +205,7 @@
 @ stdcall NetShareGetInfo(wstr wstr long ptr)
 @ stdcall NetShareSetInfo(wstr wstr long ptr ptr)
 @ stdcall NetStatisticsGet(wstr wstr long long ptr)
+@ stdcall NetUnjoinDomain(wstr wstr wstr long)
 @ stdcall NetUseAdd(wstr long ptr ptr) wkscli.NetUseAdd
 @ stdcall NetUseDel(wstr wstr long) wkscli.NetUseDel
 @ stdcall NetUseEnum(wstr long ptr long ptr ptr ptr) wkscli.NetUseEnum
@@ -218,6 +221,7 @@
 @ stub NetUserModalsSet
 @ stub NetUserSetGroups
 @ stdcall NetUserSetInfo(wstr wstr long ptr ptr)
+@ stdcall NetValidateName(wstr wstr wstr wstr long)
 @ stdcall NetValidatePasswordPolicy(wstr ptr long ptr ptr)
 @ stdcall NetValidatePasswordPolicyFree(ptr)
 @ stdcall NetWkstaGetInfo(wstr long ptr)

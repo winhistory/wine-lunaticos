@@ -1707,3 +1707,36 @@ void WINAPI RtlRunDecodeUnicodeString( UCHAR seed, UNICODE_STRING *str )
     TRACE( "seed %#x, %s\n", seed, debugstr_us( str ) );
     run_xor_unicode_string( &seed, str );
 }
+
+/*********************************************************************
+ *	RtlLockBootStatusData  (NTDLL.@)
+ *
+ * win4wine: there is no boot status file (bootstat.dat), which Windows XP's
+ * Startup and Recovery asks for: answered as Windows does without one.
+ */
+NTSTATUS WINAPI RtlLockBootStatusData( HANDLE *handle )
+{
+    TRACE( "(%p)\n", handle );
+    if (handle) *handle = 0;
+    return STATUS_OBJECT_NAME_NOT_FOUND;
+}
+
+/*********************************************************************
+ *	RtlUnlockBootStatusData  (NTDLL.@)
+ */
+NTSTATUS WINAPI RtlUnlockBootStatusData( HANDLE handle )
+{
+    TRACE( "(%p)\n", handle );
+    return handle ? NtClose( handle ) : STATUS_INVALID_HANDLE;
+}
+
+/*********************************************************************
+ *	RtlGetSetBootStatusData  (NTDLL.@)
+ */
+NTSTATUS WINAPI RtlGetSetBootStatusData( HANDLE handle, BOOLEAN write, ULONG type, void *buffer,
+                                         ULONG size, ULONG *ret_size )
+{
+    TRACE( "(%p, %u, %lu, %p, %lu, %p)\n", handle, write, type, buffer, size, ret_size );
+    if (ret_size) *ret_size = 0;
+    return STATUS_INVALID_HANDLE;
+}

@@ -70,9 +70,9 @@
 @ stdcall DnsModifyRecordsInSet_UTF8(ptr ptr long ptr ptr ptr)
 @ stdcall DnsModifyRecordsInSet_W(ptr ptr long ptr ptr ptr)
 @ stdcall DnsNameCompare_A(str str)
-@ stub DnsNameCompareEx_A
-@ stub DnsNameCompareEx_UTF8
-@ stub DnsNameCompareEx_W
+@ stdcall DnsNameCompareEx_A(str str long)
+@ stdcall DnsNameCompareEx_UTF8(str str long)
+@ stdcall DnsNameCompareEx_W(wstr wstr long)
 @ stdcall DnsNameCompare_W(wstr wstr)
 @ stub DnsNameCopy
 @ stub DnsNameCopyAllocate
@@ -119,7 +119,7 @@
 @ stdcall DnsServiceResolve(ptr ptr)
 @ stdcall DnsServiceResolveCancel(ptr)
 @ stub DnsSetMaxNumberOfAddressesToRegister
-@ stub DnsStatusString
+@ cdecl DnsStatusString(long)
 @ stdcall DnsStartMulticastQuery(ptr ptr)
 @ stdcall DnsStopMulticastQuery(ptr)
 @ stub DnsStringCopyAllocateEx

@@ -64,6 +64,7 @@
 #include <ntstatus.h>
 #include <windows.h>
 #include <ws2tcpip.h>
+#include <iphlpapi.h>
 #include <winternl.h>
 #include <ddk/wdm.h>
 #include <sddl.h>
@@ -884,6 +885,43 @@ static void create_computer_name_keys(void)
         }
     }
     RegCloseKey( key );
+}
+
+/* win4wine: TCP/IP's bindings to the network adapters, as Windows keeps them,
+ * written again at each start (adapters come and go). Windows XP's System
+ * Properties offers the full computer name and its DNS suffix only when TCP/IP
+ * exports a device. The loopback adapter counts: TCP/IP is there anyway. */
+static void create_tcpip_linkage(void)
+{
+    static const WCHAR *names[] = {L"Bind", L"Export", L"Route"};
+    static const WCHAR *formats[] = {L"\\Device\\%S", L"\\Device\\Tcpip_%S", L"\"%S\""};
+    IP_ADAPTER_ADDRESSES *adapters = NULL, *adapter;
+    ULONG size = 0, flags = GAA_FLAG_SKIP_UNICAST | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST |
+                            GAA_FLAG_SKIP_DNS_SERVER | GAA_FLAG_SKIP_FRIENDLY_NAME;
+    WCHAR *lists[3] = {NULL}, *end[3];
+    unsigned int count = 0, i;
+    HKEY key;
+
+    if (GetAdaptersAddresses( AF_UNSPEC, flags, NULL, NULL, &size ) != ERROR_BUFFER_OVERFLOW) return;
+    if (!(adapters = malloc( size ))) return;
+    if (GetAdaptersAddresses( AF_UNSPEC, flags, NULL, adapters, &size )) goto done;
+    for (adapter = adapters; adapter; adapter = adapter->Next) count++;
+    for (i = 0; i < 3; i++)
+    {
+        if (!(lists[i] = end[i] = calloc( count * 64 + 1, sizeof(WCHAR) ))) goto done;
+        for (adapter = adapters; adapter; adapter = adapter->Next)
+            end[i] += swprintf( end[i], 64, formats[i], adapter->AdapterName ) + 1;
+    }
+    if (!RegCreateKeyExW( HKEY_LOCAL_MACHINE, L"System\\CurrentControlSet\\Services\\Tcpip\\Linkage", 0, NULL, 0,
+                          KEY_SET_VALUE, NULL, &key, NULL ))
+    {
+        for (i = 0; i < 3; i++)
+            RegSetValueExW( key, names[i], 0, REG_MULTI_SZ, (BYTE *)lists[i], (end[i] - lists[i] + 1) * sizeof(WCHAR) );
+        RegCloseKey( key );
+    }
+done:
+    for (i = 0; i < 3; i++) free( lists[i] );
+    free( adapters );
 }
 
 static void create_volatile_environment_registry_key(void)
@@ -2058,6 +2096,7 @@ int __cdecl main( int argc, char *argv[] )
     if (init || update) update_wineprefix( update );
 
     create_volatile_environment_registry_key();
+    create_tcpip_linkage();
     create_known_dlls();
     initialize_internet();
     create_sqmclient_registry_key();

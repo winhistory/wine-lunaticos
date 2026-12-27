@@ -35,6 +35,23 @@ typedef enum tagNETSETUP_JOIN_STATUS
     NetSetupDomainName
 } NETSETUP_JOIN_STATUS, *PNETSETUP_JOIN_STATUS;
 
+typedef enum _NETSETUP_NAME_TYPE
+{
+    NetSetupUnknown = 0,
+    NetSetupMachine,
+    NetSetupWorkgroup,
+    NetSetupDomain,
+    NetSetupNonExistentDomain,
+    NetSetupDnsMachine
+} NETSETUP_NAME_TYPE, *PNETSETUP_NAME_TYPE;
+
+#define NETSETUP_JOIN_DOMAIN    0x00000001
+#define NETSETUP_ACCT_CREATE    0x00000002
+#define NETSETUP_ACCT_DELETE    0x00000004
+#define NETSETUP_WIN9X_UPGRADE  0x00000010
+#define NETSETUP_DOMAIN_JOIN_IF_JOINED 0x00000020
+#define NETSETUP_JOIN_UNSECURE  0x00000040
+
 typedef enum _DSREG_JOIN_TYPE
 {
     DSREG_UNKNOWN_JOIN = 0,
@@ -69,6 +86,34 @@ NET_API_STATUS NET_API_FUNCTION NetGetJoinInformation(
     LPCWSTR Server,
     LPWSTR *Name,
     PNETSETUP_JOIN_STATUS type);
+
+NET_API_STATUS NET_API_FUNCTION NetJoinDomain(
+    LPCWSTR lpServer,
+    LPCWSTR lpDomain,
+    LPCWSTR lpAccountOU,
+    LPCWSTR lpAccount,
+    LPCWSTR lpPassword,
+    DWORD fJoinOptions);
+
+NET_API_STATUS NET_API_FUNCTION NetUnjoinDomain(
+    LPCWSTR lpServer,
+    LPCWSTR lpAccount,
+    LPCWSTR lpPassword,
+    DWORD fUnjoinOptions);
+
+NET_API_STATUS NET_API_FUNCTION NetRenameMachineInDomain(
+    LPCWSTR lpServer,
+    LPCWSTR lpNewMachineName,
+    LPCWSTR lpAccount,
+    LPCWSTR lpPassword,
+    DWORD fRenameOptions);
+
+NET_API_STATUS NET_API_FUNCTION NetValidateName(
+    LPCWSTR lpServer,
+    LPCWSTR lpName,
+    LPCWSTR lpAccount,
+    LPCWSTR lpPassword,
+    NETSETUP_NAME_TYPE NameType);
 
 HRESULT NET_API_FUNCTION NetGetAadJoinInformation(
     LPCWSTR pcszTenantId,

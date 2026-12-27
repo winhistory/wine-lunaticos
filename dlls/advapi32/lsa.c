@@ -119,13 +119,14 @@ static void* ADVAPI_GetDomainName(unsigned sz, unsigned ofs)
     }
     if (!ptr)
     {
-        ptr = calloc(1, sz + sizeof(L"DOMAIN"));
+        /* win4wine: Windows XP's workgroup until another is chosen */
+        ptr = calloc(1, sz + sizeof(L"WORKGROUP"));
         if (!ptr) return NULL;
         ustr = (UNICODE_STRING*)(ptr + ofs);
-        ustr->MaximumLength = sizeof(L"DOMAIN");
+        ustr->MaximumLength = sizeof(L"WORKGROUP");
         ustr->Buffer = (WCHAR*)(ptr + sz);
-        ustr->Length = sizeof(L"DOMAIN") - sizeof(WCHAR);
-        memcpy(ustr->Buffer, L"DOMAIN", sizeof(L"DOMAIN"));
+        ustr->Length = sizeof(L"WORKGROUP") - sizeof(WCHAR);
+        memcpy(ustr->Buffer, L"WORKGROUP", sizeof(L"WORKGROUP"));
     }
     return ptr;
 }

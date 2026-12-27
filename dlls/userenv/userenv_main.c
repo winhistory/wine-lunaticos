@@ -725,3 +725,26 @@ HRESULT WINAPI CreateAppContainerProfile(PCWSTR container_name, PCWSTR display_n
 
     return E_NOTIMPL;
 }
+
+/******************************************************************************
+ *              DeleteProfileW   [USERENV.@]
+ *
+ * win4wine: a profile is a Linux account's home, which is not deleted from
+ * here (Windows XP's User Profiles offers it): refused.
+ */
+BOOL WINAPI DeleteProfileW( LPCWSTR sid, LPCWSTR path, LPCWSTR computer )
+{
+    FIXME( "(%s, %s, %s): not deleting\n", debugstr_w(sid), debugstr_w(path), debugstr_w(computer) );
+    SetLastError( ERROR_ACCESS_DENIED );
+    return FALSE;
+}
+
+/******************************************************************************
+ *              DeleteProfileA   [USERENV.@]
+ */
+BOOL WINAPI DeleteProfileA( LPCSTR sid, LPCSTR path, LPCSTR computer )
+{
+    FIXME( "(%s, %s, %s): not deleting\n", debugstr_a(sid), debugstr_a(path), debugstr_a(computer) );
+    SetLastError( ERROR_ACCESS_DENIED );
+    return FALSE;
+}

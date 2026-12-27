@@ -899,6 +899,33 @@ static struct process_entry *get_winedevice_process(struct service_entry *servic
     return NULL;
 }
 
+/* win4wine: the running process of another service that shares its process
+ * and has the same command line (svchost -k GROUP), as Windows starts the
+ * services of an svchost group in one process; svchost dispatches them all. */
+static struct process_entry *get_shared_process(struct service_entry *service_entry)
+{
+    struct service_entry *other;
+
+    if (!(service_entry->config.dwServiceType & SERVICE_WIN32_SHARE_PROCESS) ||
+        !service_entry->config.lpBinaryPathName)
+        return NULL;
+
+    LIST_FOR_EACH_ENTRY(other, &service_entry->db->services, struct service_entry, entry)
+    {
+        if (other == service_entry || !other->process) continue;
+        if (other->status.dwCurrentState != SERVICE_START_PENDING &&
+            other->status.dwCurrentState != SERVICE_RUNNING) continue;
+        if (!(other->config.dwServiceType & SERVICE_WIN32_SHARE_PROCESS)) continue;
+        if (!other->config.lpBinaryPathName) continue;
+        if (wcsicmp(other->config.lpBinaryPathName, service_entry->config.lpBinaryPathName)) continue;
+        if (!other->process->process || WaitForSingleObject(other->process->process, 0) != WAIT_TIMEOUT) continue;
+
+        return grab_process(other->process);
+    }
+
+    return NULL;
+}
+
 static DWORD add_winedevice_service(const struct service_entry *service, WCHAR *path, BOOL is_wow64,
                                     struct service_entry **entry)
 {
@@ -1037,6 +1064,29 @@ found:
 
         err = WaitForSingleObject(process->control_mutex, 30000);
         if (err != WAIT_OBJECT_0)
+        {
+            release_process(process);
+            return ERROR_SERVICE_REQUEST_TIMEOUT;
+        }
+
+        *new_process = process;
+        return ERROR_SUCCESS;
+    }
+
+    if ((process = get_shared_process(service_entry)))
+    {
+        free(path);
+        service_entry->status.dwCurrentState = SERVICE_START_PENDING;
+        service_entry->status.dwControlsAccepted = 0;
+        ResetEvent(service_entry->status_changed_event);
+
+        service_entry->process = grab_process(process);
+        /* svchost's dispatcher takes the service's own messages, not winedevice's forwarded ones */
+        service_entry->shared_process = *shared_process = FALSE;
+        process->use_count++;
+        service_unlock(service_entry);
+
+        if (WaitForSingleObject(process->control_mutex, 30000) != WAIT_OBJECT_0)
         {
             release_process(process);
             return ERROR_SERVICE_REQUEST_TIMEOUT;

@@ -20,6 +20,7 @@
 #include "ntstatus.h"
 #include "windef.h"
 #include "winbase.h"
+#include "ntsecapi.h"
 
 #include "lm.h"
 
@@ -27,25 +28,65 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(wkscli);
 
+static BOOL is_local_computer( const WCHAR *name )
+{
+    WCHAR computer[MAX_COMPUTERNAME_LENGTH + 1];
+    DWORD size = ARRAY_SIZE(computer);
+
+    if (!name || !name[0]) return TRUE;
+    if (name[0] == '\\' && name[1] == '\\') name += 2;
+    return GetComputerNameW( computer, &size ) && !wcsicmp( name, computer );
+}
+
+/* win4wine: the workgroup this computer is in (the LSA's primary domain, kept
+ * as Windows 9x did, HKLM\System\CurrentControlSet\Services\VxD\VNETSUP),
+ * in a buffer from NetApiBufferAllocate. */
+static NET_API_STATUS get_workgroup( WCHAR **name )
+{
+    LSA_OBJECT_ATTRIBUTES attributes = {0};
+    POLICY_PRIMARY_DOMAIN_INFO *info;
+    LSA_HANDLE policy;
+    NET_API_STATUS ret;
+    NTSTATUS status;
+
+    if ((status = LsaOpenPolicy( NULL, &attributes, POLICY_VIEW_LOCAL_INFORMATION, &policy )))
+        return LsaNtStatusToWinError( status );
+    status = LsaQueryInformationPolicy( policy, PolicyPrimaryDomainInformation, (void **)&info );
+    LsaClose( policy );
+    if (status) return LsaNtStatusToWinError( status );
+    if (!(ret = NetApiBufferAllocate( info->Name.Length + sizeof(WCHAR), (void **)name )))
+    {
+        memcpy( *name, info->Name.Buffer, info->Name.Length );
+        (*name)[info->Name.Length / sizeof(WCHAR)] = 0;
+    }
+    LsaFreeMemory( info );
+    return ret;
+}
+
 /************************************************************
  *                NetGetJoinInformation (wkscli.@)
+ *
+ * win4wine: the workgroup that System Properties' Computer Name set, not a
+ * fixed "Workgroup"; never a domain.
  */
 NET_API_STATUS NET_API_FUNCTION NetGetJoinInformation(
     LPCWSTR Server,
     LPWSTR *Name,
     PNETSETUP_JOIN_STATUS type)
 {
-    static const WCHAR workgroupW[] = L"Workgroup";
+    NET_API_STATUS ret;
 
-    FIXME("Semi-stub %s %p %p\n", wine_dbgstr_w(Server), Name, type);
+    TRACE("%s %p %p\n", wine_dbgstr_w(Server), Name, type);
 
     if (!Name || !type)
         return ERROR_INVALID_PARAMETER;
-
-    NetApiBufferAllocate(sizeof(workgroupW), (LPVOID *)Name);
-    lstrcpyW(*Name, workgroupW);
+    if (!is_local_computer(Server))
+    {
+        FIXME("remote computers not supported\n");
+        return ERROR_NOT_SUPPORTED;
+    }
+    if ((ret = get_workgroup(Name))) return ret;
     *type = NetSetupWorkgroupName;
-
     return NERR_Success;
 }
 

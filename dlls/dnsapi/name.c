@@ -75,6 +75,95 @@ BOOL WINAPI DnsNameCompare_W( const WCHAR *name1, const WCHAR *name2 )
     return CompareStringOrdinal( name1, p - name1, name2, q - name2, TRUE ) == CSTR_EQUAL;
 }
 
+/* What DnsNameCompareEx_* answer (DNS_NAME_COMPARE_STATUS). */
+enum
+{
+    DnsNameCompareNotEqual,
+    DnsNameCompareEqual,
+    DnsNameCompareLeftParent,
+    DnsNameCompareRightParent,
+    DnsNameCompareInvalid
+};
+
+/* Whether PARENT is a domain above NAME: NAME ends with "." and PARENT. */
+static BOOL is_parent( const WCHAR *parent, int parent_len, const WCHAR *name, int name_len )
+{
+    return parent_len && name_len > parent_len && name[name_len - parent_len - 1] == '.' &&
+           !wcsnicmp( name + name_len - parent_len, parent, parent_len );
+}
+
+/* The length of NAME without one dot at the end. */
+static int name_length( const WCHAR *name )
+{
+    int len = wcslen( name );
+    return len && name[len - 1] == '.' ? len - 1 : len;
+}
+
+/******************************************************************************
+ * DnsNameCompareEx_W             [DNSAPI.@]
+ *
+ * As Windows XP answers: whether the names are the same, case and a dot at the
+ * end aside, or one is a domain above the other; a name that is not a valid
+ * domain name is DnsNameCompareInvalid. The root (".") is no one's parent.
+ */
+DWORD WINAPI DnsNameCompareEx_W( const WCHAR *name1, const WCHAR *name2, DWORD reserved )
+{
+    DNS_STATUS status1, status2;
+    int len1, len2;
+
+    TRACE( "(%s, %s, %#lx)\n", debugstr_w(name1), debugstr_w(name2), reserved );
+
+    if (!name1 || !name2) return DnsNameCompareInvalid;
+    status1 = DnsValidateName_W( name1, DnsNameDomain );
+    status2 = DnsValidateName_W( name2, DnsNameDomain );
+    if ((status1 && status1 != DNS_ERROR_NON_RFC_NAME) || (status2 && status2 != DNS_ERROR_NON_RFC_NAME))
+        return DnsNameCompareInvalid;
+    len1 = name_length( name1 );
+    len2 = name_length( name2 );
+    if (len1 == len2 && !wcsnicmp( name1, name2, len1 )) return DnsNameCompareEqual;
+    if (is_parent( name1, len1, name2, len2 )) return DnsNameCompareLeftParent;
+    if (is_parent( name2, len2, name1, len1 )) return DnsNameCompareRightParent;
+    return DnsNameCompareNotEqual;
+}
+
+/******************************************************************************
+ * DnsNameCompareEx_A             [DNSAPI.@]
+ */
+DWORD WINAPI DnsNameCompareEx_A( const char *name1, const char *name2, DWORD reserved )
+{
+    WCHAR *name1W = strdup_aw( name1 ), *name2W = strdup_aw( name2 );
+    DWORD ret = DnsNameCompareEx_W( name1W, name2W, reserved );
+
+    free( name1W );
+    free( name2W );
+    return ret;
+}
+
+/******************************************************************************
+ * DnsNameCompareEx_UTF8          [DNSAPI.@]
+ */
+DWORD WINAPI DnsNameCompareEx_UTF8( const char *name1, const char *name2, DWORD reserved )
+{
+    WCHAR *name1W = strdup_uw( name1 ), *name2W = strdup_uw( name2 );
+    DWORD ret = DnsNameCompareEx_W( name1W, name2W, reserved );
+
+    free( name1W );
+    free( name2W );
+    return ret;
+}
+
+/******************************************************************************
+ * DnsStatusString                [DNSAPI.@]
+ *
+ * As Windows XP answers: "UNKNOWN", whatever the status. A cdecl function:
+ * Windows XP's leaves its argument on the stack.
+ */
+const char * CDECL DnsStatusString( DNS_STATUS status )
+{
+    TRACE( "(%ld)\n", status );
+    return "UNKNOWN";
+}
+
 /******************************************************************************
  * DnsValidateName_A              [DNSAPI.@]
  *
@@ -149,7 +238,8 @@ DNS_STATUS WINAPI DnsValidateName_W( const WCHAR *name, DNS_NAME_FORMAT format )
 
         if (j > 62) state |= HAS_LONG_LABEL;
 
-        if (wcschr( invalid, *p )) state |= HAS_INVALID;
+        /* win4wine: Windows XP also takes control characters as invalid. */
+        if (wcschr( invalid, *p ) || *p < 0x20) state |= HAS_INVALID;
         else if ((unsigned)*p > 127) state |= HAS_EXTENDED;
         else if (*p == ' ') state |= HAS_SPACE;
         else if (*p == '_') state |= HAS_UNDERSCORE;

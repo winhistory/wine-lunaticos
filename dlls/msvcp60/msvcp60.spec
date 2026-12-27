@@ -3138,12 +3138,12 @@
 @ cdecl -arch=arm ?assign@?$basic_string@GU?$char_traits@G@std@@V?$allocator@G@2@@std@@QAAAAV12@PBGI@Z(ptr ptr long) MSVCP_basic_string_wchar_assign_cstr_len
 @ thiscall -arch=i386 ?assign@?$basic_string@GU?$char_traits@G@std@@V?$allocator@G@2@@std@@QAEAAV12@PBGI@Z(ptr ptr long) MSVCP_basic_string_wchar_assign_cstr_len
 @ cdecl -arch=win64 ?assign@?$basic_string@GU?$char_traits@G@std@@V?$allocator@G@2@@std@@QEAAAEAV12@_KG@Z(ptr long long) MSVCP_basic_string_wchar_assignn
-@ stub -arch=win32 ?assign@?$char_traits@D@std@@SAPADPADIABD@Z
-@ stub -arch=win64 ?assign@?$char_traits@D@std@@SAPEADPEAD_KAEBD@Z
+@ cdecl -arch=win32 ?assign@?$char_traits@D@std@@SAPADPADIABD@Z(ptr long ptr) MSVCP_char_traits_char_assignn_ref
+@ cdecl -arch=win64 ?assign@?$char_traits@D@std@@SAPEADPEAD_KAEBD@Z(ptr long ptr) MSVCP_char_traits_char_assignn_ref
 @ cdecl -arch=win32 ?assign@?$char_traits@D@std@@SAXAADABD@Z(ptr ptr) msvcp90.?assign@?$char_traits@D@std@@SAXAADABD@Z
 @ cdecl -arch=win64 ?assign@?$char_traits@D@std@@SAXAEADAEBD@Z(ptr ptr) msvcp90.?assign@?$char_traits@D@std@@SAXAEADAEBD@Z
-@ stub -arch=win32 ?assign@?$char_traits@G@std@@SAPAGPAGIABG@Z
-@ stub -arch=win64 ?assign@?$char_traits@G@std@@SAPEAGPEAG_KAEBG@Z
+@ cdecl -arch=win32 ?assign@?$char_traits@G@std@@SAPAGPAGIABG@Z(ptr long ptr) MSVCP_char_traits_wchar_assignn_ref
+@ cdecl -arch=win64 ?assign@?$char_traits@G@std@@SAPEAGPEAG_KAEBG@Z(ptr long ptr) MSVCP_char_traits_wchar_assignn_ref
 @ cdecl -arch=win32 ?assign@?$char_traits@G@std@@SAXAAGABG@Z(ptr ptr) msvcp90.?assign@?$char_traits@G@std@@SAXAAGABG@Z
 @ cdecl -arch=win64 ?assign@?$char_traits@G@std@@SAXAEAGAEBG@Z(ptr ptr) msvcp90.?assign@?$char_traits@G@std@@SAXAEAGAEBG@Z
 @ cdecl -arch=arm ?at@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAAAADI@Z(ptr long) MSVCP_basic_string_char_at

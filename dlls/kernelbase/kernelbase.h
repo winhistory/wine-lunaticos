@@ -38,6 +38,7 @@ extern void init_startup_info( RTL_USER_PROCESS_PARAMETERS *params );
 extern void init_locale( HMODULE module );
 extern void init_console(void);
 extern BOOL is_console_handle( HANDLE );
+extern int linux_setting_status( const char *arg, const WCHAR *value );
 
 extern const WCHAR windows_dir[];
 extern const WCHAR system_dir[];

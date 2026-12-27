@@ -214,6 +214,146 @@ NET_API_STATUS WINAPI NetServerDiskEnum(
 /************************************************************
  *                NetServerGetInfo  (NETAPI32.@)
  */
+/* win4wine: the computer's description (System Properties' "Computer
+ * description"), in the registry where Windows keeps it, and in the session
+ * the Linux system's "pretty" host name, which session/settings.c sets
+ * through systemd-hostnamed. */
+#define SERVER_PARAMETERS L"System\\CurrentControlSet\\Services\\LanmanServer\\Parameters"
+
+static BOOL settings_helper(void)
+{
+    char helper[8];
+    return GetEnvironmentVariableA( "WIN4WINE_SETTINGS", helper, sizeof(helper) ) > 0;
+}
+
+/* The value of PRETTY_HOSTNAME in /etc/machine-info, which systemd writes
+ * like a shell assignment (quoted, with \ before " \ ` $), or NULL. */
+static WCHAR *pretty_hostname(void)
+{
+    char *data, *line, *next, *in, *out, quote;
+    WCHAR *ret = NULL;
+    DWORD size, read;
+    HANDLE file;
+    int len;
+
+    file = CreateFileW( L"\\\\?\\unix\\etc\\machine-info", GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL );
+    if (file == INVALID_HANDLE_VALUE) return NULL;
+    size = GetFileSize( file, NULL );
+    if (size == INVALID_FILE_SIZE || size > 65536 || !(data = malloc( size + 1 )))
+    {
+        CloseHandle( file );
+        return NULL;
+    }
+    if (!ReadFile( file, data, size, &read, NULL )) read = 0;
+    CloseHandle( file );
+    data[read] = 0;
+
+    for (line = data; line; line = next)
+    {
+        if ((next = strchr( line, '\n' ))) *next++ = 0;
+        if (strncmp( line, "PRETTY_HOSTNAME=", 16 )) continue;
+        for (in = out = line + 16, quote = 0; *in; in++)
+        {
+            if (!quote && (*in == '"' || *in == '\''))
+            {
+                quote = *in;
+                continue;
+            }
+            if (quote && *in == quote)
+            {
+                quote = 0;
+                continue;
+            }
+            if (*in == '\\' && in[1] && quote != '\'') in++;
+            *out++ = *in;
+        }
+        *out = 0;
+        free( ret );
+        len = MultiByteToWideChar( CP_UTF8, 0, line + 16, -1, NULL, 0 );
+        if ((ret = malloc( len * sizeof(WCHAR) ))) MultiByteToWideChar( CP_UTF8, 0, line + 16, -1, ret, len );
+    }
+    free( data );
+    return ret;
+}
+
+/* The description: the Linux one in the session, else the registry's. */
+static WCHAR *server_comment(void)
+{
+    DWORD size = 0;
+    WCHAR *ret;
+
+    if (settings_helper()) return pretty_hostname();
+    if (RegGetValueW( HKEY_LOCAL_MACHINE, SERVER_PARAMETERS, L"srvcomment", RRF_RT_REG_SZ, NULL, NULL, &size ) ||
+        !(ret = malloc( size )))
+        return NULL;
+    if (RegGetValueW( HKEY_LOCAL_MACHINE, SERVER_PARAMETERS, L"srvcomment", RRF_RT_REG_SZ, NULL, ret, &size ))
+    {
+        free( ret );
+        return NULL;
+    }
+    return ret;
+}
+
+/* Set the description: on the Linux system first, in the session (polkit may
+ * ask for a password), then in the registry. */
+static NET_API_STATUS set_server_comment( const WCHAR *comment )
+{
+    char helper[1024], description[] = "description", *argv[4], *utf8;
+    NET_API_STATUS ret;
+    int len;
+
+    if (!comment) comment = L"";
+    if (GetEnvironmentVariableA( "WIN4WINE_SETTINGS", helper, sizeof(helper) ) && helper[0])
+    {
+        WCHAR *current = pretty_hostname();
+        BOOL same = !wcscmp( current ? current : L"", comment );
+
+        free( current );
+        if (same) return NERR_Success; /* no password asked for nothing */
+        len = WideCharToMultiByte( CP_UTF8, 0, comment, -1, NULL, 0, NULL, NULL );
+        if (!(utf8 = malloc( len ))) return ERROR_NOT_ENOUGH_MEMORY;
+        WideCharToMultiByte( CP_UTF8, 0, comment, -1, utf8, len, NULL, NULL );
+        argv[0] = helper;
+        argv[1] = description;
+        argv[2] = utf8;
+        argv[3] = NULL;
+        ret = __wine_unix_spawnvp( argv, TRUE ) ? ERROR_ACCESS_DENIED : NERR_Success;
+        free( utf8 );
+        if (ret) return ret;
+    }
+    return RegSetKeyValueW( HKEY_LOCAL_MACHINE, SERVER_PARAMETERS, L"srvcomment", REG_SZ, comment,
+                            (lstrlenW( comment ) + 1) * sizeof(WCHAR) );
+}
+
+/************************************************************
+ *                NetServerSetInfo  (NETAPI32.@)
+ *
+ * win4wine: the description of this computer (levels 101, 102 and 1005),
+ * which System Properties' Computer Name sets.
+ */
+NET_API_STATUS WINAPI NetServerSetInfo(LMSTR servername, DWORD level, LPBYTE buf, LPDWORD parm_err)
+{
+    TRACE("%s %ld %p %p\n", debugstr_w( servername ), level, buf, parm_err );
+
+    if (parm_err) *parm_err = 0;
+    if (!buf) return ERROR_INVALID_PARAMETER;
+    if (!NETAPI_IsLocalComputer( servername ))
+    {
+        FIXME( "remote computers not supported\n" );
+        return ERROR_NOT_SUPPORTED;
+    }
+    switch (level)
+    {
+    case 101:
+    case 102: /* SERVER_INFO_102 starts as 101 does */
+        return set_server_comment( ((SERVER_INFO_101 *)buf)->sv101_comment );
+    case 1005:
+        return set_server_comment( ((SERVER_INFO_1005 *)buf)->sv1005_comment );
+    }
+    FIXME( "level %ld unimplemented\n", level );
+    return ERROR_INVALID_LEVEL;
+}
+
 NET_API_STATUS WINAPI NetServerGetInfo(LMSTR servername, DWORD level, LPBYTE* bufptr)
 {
     NET_API_STATUS ret;
@@ -249,13 +389,14 @@ NET_API_STATUS WINAPI NetServerGetInfo(LMSTR servername, DWORD level, LPBYTE* bu
         {
             DWORD computerNameLen, size;
             WCHAR computerName[MAX_COMPUTERNAME_LENGTH + 1];
+            WCHAR *comment = level == 101 ? server_comment() : NULL;
 
             computerNameLen = MAX_COMPUTERNAME_LENGTH + 1;
             GetComputerNameW(computerName, &computerNameLen);
             computerNameLen++; /* include NULL terminator */
 
-            /* Plus 1 for empty comment */
-            size = sizeof(SERVER_INFO_101) + (computerNameLen + 1) * sizeof(WCHAR);
+            /* Plus the comment, the description (win4wine), or 1 for an empty one */
+            size = sizeof(SERVER_INFO_101) + (computerNameLen + 1 + (comment ? lstrlenW(comment) : 0)) * sizeof(WCHAR);
             ret = NetApiBufferAllocate(size, (LPVOID *)bufptr);
             if (ret == NERR_Success)
             {
@@ -275,8 +416,9 @@ NET_API_STATUS WINAPI NetServerGetInfo(LMSTR servername, DWORD level, LPBYTE* bu
                 info->sv101_type = SV_TYPE_NT;
                 info->sv101_comment = (LMSTR)(*bufptr + sizeof(SERVER_INFO_101)
                                               + computerNameLen * sizeof(WCHAR));
-                info->sv101_comment[0] = '\0';
+                lstrcpyW(info->sv101_comment, comment ? comment : L"");
             }
+            free(comment);
             break;
         }
 
@@ -1061,8 +1203,38 @@ NET_API_STATUS WINAPI I_NetNameCompare(LPVOID p1, LPWSTR wkgrp, LPWSTR comp,
     return ERROR_INVALID_PARAMETER;
 }
 
-/* The kind of name that I_NetNameValidate is asked about (icanon.h). */
+/* win4wine: the characters that NetBIOS names may not have, as Windows XP
+ * refuses them. */
+static const WCHAR netbios_invalid[] = L"\"*+,/:;<=>?[\\]|";
+
+enum name_length { LENGTH_ANY, LENGTH_CHARS, LENGTH_OEM };
+
+/* Whether NAME is a NetBIOS name that Windows XP takes: not empty, not only
+ * dots, without the characters above or control characters; with SPACES 0 no
+ * space at all, 1 none at either end (a computer's), 2 anywhere; with LENGTH
+ * at most 15 characters or 15 bytes in the OEM code page. */
+static BOOL valid_netbios_name( const WCHAR *name, int spaces, enum name_length length )
+{
+    const WCHAR *p;
+    int len = lstrlenW( name );
+
+    if (!len || wcsspn( name, L"." ) == len) return FALSE;
+    if (length == LENGTH_CHARS && len > MAX_COMPUTERNAME_LENGTH) return FALSE;
+    if (length == LENGTH_OEM &&
+        WideCharToMultiByte( CP_OEMCP, 0, name, -1, NULL, 0, NULL, NULL ) - 1 > MAX_COMPUTERNAME_LENGTH)
+        return FALSE;
+    if (spaces == 0 && wcschr( name, ' ' )) return FALSE;
+    if (spaces == 1 && (name[0] == ' ' || name[len - 1] == ' ')) return FALSE;
+    for (p = name; *p; p++)
+        if (*p < ' ' || wcschr( netbios_invalid, *p )) return FALSE;
+    return TRUE;
+}
+
+/* The kinds of name that I_NetNameValidate is asked about (icanon.h). */
+#define NAMETYPE_COMPUTER 4
+#define NAMETYPE_DOMAIN 6
 #define NAMETYPE_SHARE 9
+#define NAMETYPE_WORKGROUP 13
 
 NET_API_STATUS WINAPI I_NetNameValidate(LPVOID p1, LPWSTR wkgrp, LPVOID p3,
  LPVOID p4)
@@ -1077,6 +1249,18 @@ NET_API_STATUS WINAPI I_NetNameValidate(LPVOID p1, LPWSTR wkgrp, LPVOID p3,
         for (p = name; *p; p++)
             if (*p < ' ') return ERROR_INVALID_NAME;
         return NERR_Success;
+    }
+    /* win4wine: as Windows XP answers, which netid.dll asks for a computer's name */
+    switch (PtrToUlong(p3))
+    {
+    case NAMETYPE_COMPUTER:
+        TRACE("(%p %s %p %p)\n", p1, debugstr_w(name), p3, p4);
+        return name && valid_netbios_name(name, 1, LENGTH_ANY) ? NERR_Success : ERROR_INVALID_NAME;
+    case NAMETYPE_DOMAIN:
+    case NAMETYPE_WORKGROUP:
+        TRACE("(%p %s %p %p)\n", p1, debugstr_w(name), p3, p4);
+        return name && valid_netbios_name(name, PtrToUlong(p3) == NAMETYPE_DOMAIN ? 0 : 2, LENGTH_OEM)
+               ? NERR_Success : ERROR_INVALID_NAME;
     }
     FIXME("(%p %s %p %p): stub\n", p1, debugstr_w(wkgrp), p3, p4);
     return ERROR_INVALID_PARAMETER;
@@ -1177,6 +1361,108 @@ NET_API_STATUS WINAPI NetWkstaGetInfo( LMSTR servername, DWORD level,
             ret = ERROR_INVALID_LEVEL;
     }
     return ret;
+}
+
+/* Whether NAME has digits and dots only, with a digit (DNS_ERROR_NUMERIC_NAME). */
+static BOOL numeric_name( const WCHAR *name )
+{
+    return name[wcsspn( name, L"0123456789." )] == 0 && wcspbrk( name, L"0123456789" );
+}
+
+/************************************************************
+ *                NetValidateName (NETAPI32.@)
+ *
+ * win4wine: as Windows XP answers for a computer that is in no domain and
+ * reaches no domain controller.
+ */
+NET_API_STATUS NET_API_FUNCTION NetValidateName(LPCWSTR server, LPCWSTR name, LPCWSTR account,
+                                                LPCWSTR password, NETSETUP_NAME_TYPE type)
+{
+    DNS_STATUS status;
+
+    TRACE("%s %s %s %p %d\n", debugstr_w(server), debugstr_w(name), debugstr_w(account), password, type);
+
+    if (!NETAPI_IsLocalComputer(server))
+    {
+        FIXME("remote computers not supported\n");
+        return ERROR_NOT_SUPPORTED;
+    }
+    switch (type)
+    {
+    case NetSetupMachine:
+        return name && valid_netbios_name(name, 1, LENGTH_CHARS) ? NERR_Success : NERR_InvalidComputer;
+    case NetSetupWorkgroup:
+        return name && valid_netbios_name(name, 2, LENGTH_OEM) ? NERR_Success : NERR_InvalidWorkgroupName;
+    case NetSetupDnsMachine:
+        if (!name || !name[0]) return ERROR_INVALID_NAME;
+        status = DnsValidateName_W(name, DnsNameHostnameFull);
+        if (status == DNS_ERROR_NON_RFC_NAME) status = ERROR_SUCCESS;
+        if (!status && numeric_name(name)) status = DNS_ERROR_NUMERIC_NAME;
+        return status;
+    case NetSetupDomain:
+    case NetSetupNonExistentDomain:
+        if (!name || !name[0]) return ERROR_INVALID_NAME;
+        status = DnsValidateName_W(name, DnsNameDomain);
+        if (status && status != DNS_ERROR_NON_RFC_NAME) return status;
+        if (type == NetSetupDomain) return ERROR_NO_SUCH_DOMAIN;
+        return lstrlenW(name) > MAX_COMPUTERNAME_LENGTH ? ERROR_INVALID_DOMAINNAME : ERROR_NETWORK_UNREACHABLE;
+    default:
+        return ERROR_INVALID_PARAMETER;
+    }
+}
+
+/************************************************************
+ *                NetJoinDomain (NETAPI32.@)
+ *
+ * win4wine: joins a workgroup, which System Properties' Computer Name does;
+ * there is no domain to join.
+ */
+NET_API_STATUS NET_API_FUNCTION NetJoinDomain(LPCWSTR server, LPCWSTR domain, LPCWSTR account_ou,
+                                              LPCWSTR account, LPCWSTR password, DWORD options)
+{
+    NET_API_STATUS ret;
+    HKEY key;
+
+    TRACE("%s %s %s %s %p %#lx\n", debugstr_w(server), debugstr_w(domain), debugstr_w(account_ou),
+          debugstr_w(account), password, options);
+
+    if (!domain) return ERROR_INVALID_PARAMETER;
+    if (!NETAPI_IsLocalComputer(server))
+    {
+        FIXME("remote computers not supported\n");
+        return ERROR_NOT_SUPPORTED;
+    }
+    if (options & NETSETUP_JOIN_DOMAIN)
+    {
+        FIXME("domains not supported\n");
+        return NetValidateName(NULL, domain, NULL, NULL, NetSetupDomain);
+    }
+    if ((ret = NetValidateName(NULL, domain, NULL, NULL, NetSetupWorkgroup))) return ret;
+    if ((ret = RegCreateKeyExW(HKEY_LOCAL_MACHINE, L"System\\CurrentControlSet\\Services\\VxD\\VNETSUP", 0,
+                               NULL, 0, KEY_SET_VALUE, NULL, &key, NULL)))
+        return ret;
+    ret = RegSetValueExW(key, L"Workgroup", 0, REG_SZ, (const BYTE *)domain, (lstrlenW(domain) + 1) * sizeof(WCHAR));
+    RegCloseKey(key);
+    return ret;
+}
+
+/************************************************************
+ *                NetUnjoinDomain (NETAPI32.@)
+ */
+NET_API_STATUS NET_API_FUNCTION NetUnjoinDomain(LPCWSTR server, LPCWSTR account, LPCWSTR password, DWORD options)
+{
+    TRACE("%s %s %p %#lx\n", debugstr_w(server), debugstr_w(account), password, options);
+    return NERR_SetupNotJoined;
+}
+
+/************************************************************
+ *                NetRenameMachineInDomain (NETAPI32.@)
+ */
+NET_API_STATUS NET_API_FUNCTION NetRenameMachineInDomain(LPCWSTR server, LPCWSTR name, LPCWSTR account,
+                                                         LPCWSTR password, DWORD options)
+{
+    TRACE("%s %s %s %p %#lx\n", debugstr_w(server), debugstr_w(name), debugstr_w(account), password, options);
+    return NERR_SetupNotJoined;
 }
 
 /************************************************************

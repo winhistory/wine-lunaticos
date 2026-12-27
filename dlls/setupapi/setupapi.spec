@@ -586,6 +586,7 @@
 @ stub pSetupAppendStringToMultiSz
 @ stub pSetupDestroyRunOnceNodeList
 @ stub pSetupDirectoryIdToPath
+@ stdcall pSetupDoesUserHavePrivilege(wstr) DoesUserHavePrivilege
 @ stdcall pSetupFree(ptr) MyFree
 @ stdcall pSetupGetField(ptr long)
 @ stdcall pSetupGetGlobalFlags()

@@ -135,6 +135,15 @@ char* CDECL MSVCP_char_traits_char_assignn(char *str, size_t num, char c)
     return memset(str, c, num);
 }
 
+/* win4wine: the older form, the character passed by reference, which
+ * Windows XP's netid.dll calls */
+/* ?assign@?$char_traits@D@std@@SAPADPADIABD@Z */
+/* ?assign@?$char_traits@D@std@@SAPEADPEAD_KAEBD@Z */
+char* CDECL MSVCP_char_traits_char_assignn_ref(char *str, size_t num, const char *c)
+{
+    return MSVCP_char_traits_char_assignn(str, num, *c);
+}
+
 /* ?compare@?$char_traits@_W@std@@SAHPB_W0I@Z */
 /* ?compare@?$char_traits@_W@std@@SAHPEB_W0_K@Z */
 int CDECL MSVCP_char_traits_wchar_compare(const wchar_t *s1,
@@ -225,6 +234,14 @@ wchar_t* CDECL MSVCP_char_traits_wchar_assignn(wchar_t *str,
         str[i] = c;
 
     return str;
+}
+
+/* win4wine: the same, the character passed by reference */
+/* ?assign@?$char_traits@G@std@@SAPAGPAGIABG@Z */
+/* ?assign@?$char_traits@G@std@@SAPEAGPEAG_KAEBG@Z */
+wchar_t* CDECL MSVCP_char_traits_wchar_assignn_ref(wchar_t *str, size_t num, const wchar_t *c)
+{
+    return MSVCP_char_traits_wchar_assignn(str, num, *c);
 }
 
 static bool basic_string_char_inside(

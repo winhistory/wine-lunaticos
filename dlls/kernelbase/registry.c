@@ -3416,6 +3416,26 @@ BOOL WINAPI DECLSPEC_HOTPATCH SetComputerNameExA( COMPUTER_NAME_FORMAT type, con
 }
 
 
+/* win4wine: System Properties' Computer Name renames the Linux system too,
+ * through the session's settings helper (session/settings.c), which asks
+ * systemd-hostnamed; the registry follows only when it did. A name that is
+ * already the computer's is left alone: wineboot sets the Linux one at each
+ * start. The helper's exit status 3 is a name that Linux does not take. */
+static BOOL linux_hostname( const WCHAR *name )
+{
+    WCHAR current[256];
+    DWORD size = sizeof(current);
+    int status;
+
+    if (!RegGetValueW( HKEY_LOCAL_MACHINE, L"System\\CurrentControlSet\\Services\\Tcpip\\Parameters",
+                       L"Hostname", RRF_RT_REG_SZ, NULL, current, &size ) && !wcscmp( current, name ))
+        return TRUE;
+    status = linux_setting_status( "hostname", name );
+    if (status <= 0) return TRUE; /* changed, or no helper */
+    SetLastError( status == 3 ? ERROR_INVALID_COMPUTERNAME : ERROR_ACCESS_DENIED );
+    return FALSE;
+}
+
 /***********************************************************************
  * SetComputerNameExW   (kernelbase.@)
  */
@@ -3432,6 +3452,7 @@ BOOL WINAPI DECLSPEC_HOTPATCH SetComputerNameExW( COMPUTER_NAME_FORMAT type, con
     {
     case ComputerNameDnsHostname:
     case ComputerNamePhysicalDnsHostname:
+        if (!linux_hostname( name )) return FALSE;
         ret = RegCreateKeyExW( HKEY_LOCAL_MACHINE, L"System\\CurrentControlSet\\Services\\Tcpip\\Parameters",
                                0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, NULL );
         if (ret) break;

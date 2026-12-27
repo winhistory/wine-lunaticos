@@ -147,6 +147,7 @@ AddService=TermService,0,TerminalServices
 AddService=PlugPlay,0x800,PlugPlayService
 AddService=FontCache3.0.0.0,0,WPFFontCacheService
 AddService=LanmanServer,0,LanmanServerService
+AddService=LanmanWorkstation,0x800,LanmanWorkstationService
 AddService=FontCache,0,FontCacheService
 AddService=Schedule,0,TaskSchedulerService
 AddService=Winmgmt,0,WinmgmtService
@@ -168,6 +169,7 @@ AddService=TermService,0,TerminalServices
 AddService=PlugPlay,0x800,PlugPlayService
 AddService=FontCache3.0.0.0,0,WPFFontCacheService
 AddService=LanmanServer,0,LanmanServerService
+AddService=LanmanWorkstation,0x800,LanmanWorkstationService
 AddService=FontCache,0,FontCacheService
 AddService=Schedule,0,TaskSchedulerService
 AddService=Winmgmt,0,WinmgmtService
@@ -189,6 +191,7 @@ AddService=TermService,0,TerminalServices
 AddService=PlugPlay,0x800,PlugPlayService
 AddService=FontCache3.0.0.0,0,WPFFontCacheService
 AddService=LanmanServer,0,LanmanServerService
+AddService=LanmanWorkstation,0x800,LanmanWorkstationService
 AddService=FontCache,0,FontCacheService
 AddService=Schedule,0,TaskSchedulerService
 AddService=Winmgmt,0,WinmgmtService
@@ -210,6 +213,7 @@ AddService=TermService,0,TerminalServices
 AddService=PlugPlay,0x800,PlugPlayService
 AddService=FontCache3.0.0.0,0,WPFFontCacheService
 AddService=LanmanServer,0,LanmanServerService
+AddService=LanmanWorkstation,0x800,LanmanWorkstationService
 AddService=FontCache,0,FontCacheService
 AddService=Schedule,0,TaskSchedulerService
 AddService=Winmgmt,0,WinmgmtService
@@ -1093,6 +1097,22 @@ ErrorControl=1
 [LanmanServerServiceKeys]
 HKR,Parameters,"ServiceDll",,"%11%\srvsvc.dll"
 HKLM,%CurrentVersionNT%\SvcHost,"netsvcs",0x00010008,"lanmanserver"
+
+; win4wine: Windows XP's System Properties lets the workgroup change only
+; while the Workstation service runs. In the group of EventLog, which starts
+; anyway: no process more.
+[LanmanWorkstationService]
+AddReg=LanmanWorkstationServiceKeys
+Description="Workstation"
+DisplayName="Workstation"
+ServiceBinary="%11%\svchost.exe -k LocalServiceNetworkRestricted"
+ServiceType=32
+StartType=2
+ErrorControl=1
+
+[LanmanWorkstationServiceKeys]
+HKR,Parameters,"ServiceDll",,"%11%\srvsvc.dll"
+HKLM,%CurrentVersionNT%\SvcHost,"LocalServiceNetworkRestricted",0x00010008,"LanmanWorkstation"
 
 [FontCacheService]
 AddReg=FontCacheServiceKeys

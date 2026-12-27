@@ -782,7 +782,7 @@
 @ stdcall RtlGetSaclSecurityDescriptor(ptr ptr ptr ptr)
 @ stdcall RtlGetSearchPath(ptr)
 # @ stub RtlGetSecurityDescriptorRMControl
-# @ stub RtlGetSetBootStatusData
+@ stdcall RtlGetSetBootStatusData(long long long ptr long ptr)
 @ stdcall RtlGetSystemPreferredUILanguages(long long ptr ptr ptr)
 @ stdcall -ret64 RtlGetSystemTimePrecise()
 @ stdcall RtlGetThreadErrorMode()
@@ -899,7 +899,7 @@
 @ stdcall RtlLocateExtendedFeature(ptr long ptr)
 @ stdcall RtlLocateExtendedFeature2(ptr long ptr ptr)
 @ stdcall RtlLocateLegacyContext(ptr ptr)
-# @ stub RtlLockBootStatusData
+@ stdcall RtlLockBootStatusData(ptr)
 @ stdcall RtlLockHeap(long)
 # @ stub RtlLockMemoryStreamRegion
 # @ stub RtlLogStackBackTrace
@@ -1101,7 +1101,7 @@
 @ stdcall RtlUnicodeToOemN(ptr long ptr ptr long)
 @ stdcall RtlUnicodeToUTF8N(ptr long ptr ptr long)
 @ stdcall RtlUniform(ptr)
-# @ stub RtlUnlockBootStatusData
+@ stdcall RtlUnlockBootStatusData(long)
 @ stdcall RtlUnlockHeap(long)
 # @ stub RtlUnlockMemoryStreamRegion
 @ stdcall -norelay RtlUnwind(ptr ptr ptr ptr)

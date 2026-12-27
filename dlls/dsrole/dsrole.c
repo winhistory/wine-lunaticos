@@ -28,6 +28,7 @@
 #include "windef.h"
 #include "winbase.h"
 #include "ntsecapi.h"
+#include "lm.h"
 
 #include "dsrole.h"
 #include "wine/debug.h"
@@ -52,7 +53,7 @@ DWORD WINAPI DsRoleGetPrimaryDomainInformation(
 {
     DWORD ret;
 
-    FIXME("(%p, %d, %p) stub\n", lpServer, InfoLevel, Buffer);
+    TRACE("(%p, %d, %p)\n", lpServer, InfoLevel, Buffer);
 
     /* Check some input parameters */
 
@@ -64,44 +65,40 @@ DWORD WINAPI DsRoleGetPrimaryDomainInformation(
     {
         case DsRolePrimaryDomainInfoBasic:
         {
-            LSA_OBJECT_ATTRIBUTES ObjectAttributes;
-            LSA_HANDLE PolicyHandle;
-            PPOLICY_ACCOUNT_DOMAIN_INFO DomainInfo;
-            NTSTATUS NtStatus;
-            int logon_domain_sz;
-            DWORD size;
+            /* win4wine: as Windows XP, the workgroup, not the computer's name */
             PDSROLE_PRIMARY_DOMAIN_INFO_BASIC basic;
+            NETSETUP_JOIN_STATUS status;
+            WCHAR *workgroup;
+            DWORD size;
 
-            ZeroMemory(&ObjectAttributes, sizeof(ObjectAttributes));
-            NtStatus = LsaOpenPolicy(NULL, &ObjectAttributes,
-             POLICY_VIEW_LOCAL_INFORMATION, &PolicyHandle);
-            if (NtStatus != STATUS_SUCCESS)
-            {
-                TRACE("LsaOpenPolicyFailed with NT status %lx\n",
-                    LsaNtStatusToWinError(NtStatus));
-                return ERROR_OUTOFMEMORY;
-            }
-            LsaQueryInformationPolicy(PolicyHandle,
-             PolicyAccountDomainInformation, (PVOID*)&DomainInfo);
-            logon_domain_sz = lstrlenW(DomainInfo->DomainName.Buffer) + 1;
-            LsaClose(PolicyHandle);
-
-            size = sizeof(DSROLE_PRIMARY_DOMAIN_INFO_BASIC) +
-             logon_domain_sz * sizeof(WCHAR);
+            if ((ret = NetGetJoinInformation(NULL, &workgroup, &status))) return ret;
+            size = sizeof(DSROLE_PRIMARY_DOMAIN_INFO_BASIC) + (lstrlenW(workgroup) + 1) * sizeof(WCHAR);
             basic = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size);
             if (basic)
             {
                 basic->MachineRole = DsRole_RoleStandaloneWorkstation;
                 basic->DomainNameFlat = (LPWSTR)((LPBYTE)basic +
                  sizeof(DSROLE_PRIMARY_DOMAIN_INFO_BASIC));
-                lstrcpyW(basic->DomainNameFlat, DomainInfo->DomainName.Buffer);
+                lstrcpyW(basic->DomainNameFlat, workgroup);
                 ret = ERROR_SUCCESS;
             }
             else
                 ret = ERROR_OUTOFMEMORY;
             *Buffer = (PBYTE)basic;
-            LsaFreeMemory(DomainInfo);
+            NetApiBufferFree(workgroup);
         }
+        break;
+    case DsRoleUpgradeStatus:
+        /* win4wine: as Windows XP, no upgrade going on */
+        if (!(*Buffer = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(DSROLE_UPGRADE_STATUS_INFO))))
+            return ERROR_OUTOFMEMORY;
+        ret = ERROR_SUCCESS;
+        break;
+    case DsRoleOperationState:
+        /* win4wine: as Windows XP, idle */
+        if (!(*Buffer = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(DSROLE_OPERATION_STATE_INFO))))
+            return ERROR_OUTOFMEMORY;
+        ret = ERROR_SUCCESS;
         break;
     default:
         ret = ERROR_CALL_NOT_IMPLEMENTED;

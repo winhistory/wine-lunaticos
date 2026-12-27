@@ -312,6 +312,8 @@
 #define NERR_DfsBadRenamePath             (NERR_BASE + 571)
 #define NERR_DfsVolumeIsOffline           (NERR_BASE + 572)
 #define NERR_DfsInternalError             (NERR_BASE + 590)
+#define NERR_SetupNotJoined               (NERR_BASE + 592)
+#define NERR_InvalidWorkgroupName         (NERR_BASE + 595)
 
 #define MAX_NERR                          (NERR_BASE + 899)
 

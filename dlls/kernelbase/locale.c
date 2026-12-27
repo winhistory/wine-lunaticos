@@ -7406,16 +7406,17 @@ BOOL WINAPI DECLSPEC_HOTPATCH SetThreadPreferredUILanguages( DWORD flags, PCZZWS
 
 
 /* win4wine: the session's settings helper (WIN4WINE_SETTINGS), which makes the
- * change on the Linux system, run with ARG and VALUE; whether it did. */
-static BOOL linux_setting( const char *arg, const WCHAR *value )
+ * change on the Linux system, run with ARG and VALUE: its exit status, or -1
+ * when there is none or it could not run. */
+int linux_setting_status( const char *arg, const WCHAR *value )
 {
     char helper[1024], *utf8, *argv[4];
     int len;
     NTSTATUS status;
 
-    if (!GetEnvironmentVariableA( "WIN4WINE_SETTINGS", helper, sizeof(helper) ) || !helper[0]) return FALSE;
+    if (!GetEnvironmentVariableA( "WIN4WINE_SETTINGS", helper, sizeof(helper) ) || !helper[0]) return -1;
     len = WideCharToMultiByte( CP_UTF8, 0, value, -1, NULL, 0, NULL, NULL );
-    if (!(utf8 = HeapAlloc( GetProcessHeap(), 0, len ))) return FALSE;
+    if (!(utf8 = HeapAlloc( GetProcessHeap(), 0, len ))) return -1;
     WideCharToMultiByte( CP_UTF8, 0, value, -1, utf8, len, NULL, NULL );
     argv[0] = helper;
     argv[1] = (char *)arg;
@@ -7423,7 +7424,14 @@ static BOOL linux_setting( const char *arg, const WCHAR *value )
     argv[3] = NULL;
     status = __wine_unix_spawnvp( argv, TRUE );
     HeapFree( GetProcessHeap(), 0, utf8 );
-    return !status;
+    /* an exit status, or an NTSTATUS when it could not run */
+    return status <= 255 ? status : -1;
+}
+
+/* Whether the helper made the change. */
+static BOOL linux_setting( const char *arg, const WCHAR *value )
+{
+    return !linux_setting_status( arg, value );
 }
 
 static BOOL settings_helper(void)

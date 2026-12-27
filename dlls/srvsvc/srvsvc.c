@@ -1,5 +1,5 @@
 /*
- * LanmanServer Service
+ * LanmanServer and LanmanWorkstation Services
  *
  * Copyright 2022 Dmitry Timoshkov
  *
@@ -27,10 +27,18 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(lanman);
 
-static SERVICE_STATUS_HANDLE svc_handle;
-static HANDLE done_event;
+/* win4wine: the Workstation service (LanmanWorkstation) too, which does
+ * nothing more either; each its own state, in case they share a process. */
+struct service
+{
+    const WCHAR *name;
+    SERVICE_STATUS_HANDLE handle;
+    HANDLE done_event;
+};
 
-static void svc_update_status(DWORD state)
+static struct service services[] = {{L"LanmanServer"}, {L"LanmanWorkstation"}};
+
+static void svc_update_status(struct service *service, DWORD state)
 {
     SERVICE_STATUS status;
 
@@ -42,46 +50,55 @@ static void svc_update_status(DWORD state)
     status.dwWaitHint = 0;
     status.dwCurrentState = state;
 
-    SetServiceStatus(svc_handle, &status);
+    SetServiceStatus(service->handle, &status);
 }
 
-static void WINAPI svc_handler(DWORD control)
+static DWORD WINAPI svc_handler(DWORD control, DWORD type, void *data, void *context)
 {
-    TRACE("%#lx\n", control);
+    struct service *service = context;
+
+    TRACE("%s %#lx\n", debugstr_w(service->name), control);
 
     switch (control)
     {
     case SERVICE_CONTROL_STOP:
     case SERVICE_CONTROL_SHUTDOWN:
-        svc_update_status(SERVICE_STOP_PENDING);
-        SetEvent(done_event);
+        svc_update_status(service, SERVICE_STOP_PENDING);
+        SetEvent(service->done_event);
         break;
 
     default:
-        svc_update_status(SERVICE_RUNNING);
+        svc_update_status(service, SERVICE_RUNNING);
         break;
     }
+    return NO_ERROR;
 }
 
 void WINAPI ServiceMain(DWORD argc, LPWSTR *argv)
 {
-    TRACE("Starting LanmanServer\n");
+    struct service *service = &services[0];
+    unsigned int i;
 
-    svc_handle = RegisterServiceCtrlHandlerW(L"LanmanServer", svc_handler);
-    if (!svc_handle)
+    for (i = 0; argc && i < ARRAY_SIZE(services); i++)
+        if (!wcsicmp(argv[0], services[i].name)) service = &services[i];
+
+    TRACE("Starting %s\n", debugstr_w(service->name));
+
+    service->handle = RegisterServiceCtrlHandlerExW(service->name, svc_handler, service);
+    if (!service->handle)
     {
         ERR("RegisterServiceCtrlHandler error %ld\n", GetLastError());
         return;
     }
 
-    svc_update_status(SERVICE_START_PENDING);
-    done_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    svc_update_status(service, SERVICE_START_PENDING);
+    service->done_event = CreateEventW(NULL, TRUE, FALSE, NULL);
 
-    svc_update_status(SERVICE_RUNNING);
-    WaitForSingleObject(done_event, INFINITE);
-    CloseHandle(done_event);
+    svc_update_status(service, SERVICE_RUNNING);
+    WaitForSingleObject(service->done_event, INFINITE);
+    CloseHandle(service->done_event);
 
-    svc_update_status(SERVICE_STOPPED);
+    svc_update_status(service, SERVICE_STOPPED);
 
-    TRACE("Exiting LanmanServer\n");
+    TRACE("Exiting %s\n", debugstr_w(service->name));
 }
