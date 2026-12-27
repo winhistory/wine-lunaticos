@@ -148,6 +148,7 @@ AddService=PlugPlay,0x800,PlugPlayService
 AddService=FontCache3.0.0.0,0,WPFFontCacheService
 AddService=LanmanServer,0,LanmanServerService
 AddService=LanmanWorkstation,0x800,LanmanWorkstationService
+AddService=W32Time,0,W32TimeService
 AddService=FontCache,0,FontCacheService
 AddService=Schedule,0,TaskSchedulerService
 AddService=Winmgmt,0,WinmgmtService
@@ -170,6 +171,7 @@ AddService=PlugPlay,0x800,PlugPlayService
 AddService=FontCache3.0.0.0,0,WPFFontCacheService
 AddService=LanmanServer,0,LanmanServerService
 AddService=LanmanWorkstation,0x800,LanmanWorkstationService
+AddService=W32Time,0,W32TimeService
 AddService=FontCache,0,FontCacheService
 AddService=Schedule,0,TaskSchedulerService
 AddService=Winmgmt,0,WinmgmtService
@@ -192,6 +194,7 @@ AddService=PlugPlay,0x800,PlugPlayService
 AddService=FontCache3.0.0.0,0,WPFFontCacheService
 AddService=LanmanServer,0,LanmanServerService
 AddService=LanmanWorkstation,0x800,LanmanWorkstationService
+AddService=W32Time,0,W32TimeService
 AddService=FontCache,0,FontCacheService
 AddService=Schedule,0,TaskSchedulerService
 AddService=Winmgmt,0,WinmgmtService
@@ -214,6 +217,7 @@ AddService=PlugPlay,0x800,PlugPlayService
 AddService=FontCache3.0.0.0,0,WPFFontCacheService
 AddService=LanmanServer,0,LanmanServerService
 AddService=LanmanWorkstation,0x800,LanmanWorkstationService
+AddService=W32Time,0,W32TimeService
 AddService=FontCache,0,FontCacheService
 AddService=Schedule,0,TaskSchedulerService
 AddService=Winmgmt,0,WinmgmtService
@@ -331,6 +335,10 @@ HKLM,System\CurrentControlSet\Control\Class\{745a17a0-74d3-11d0-b6fe-00a0c90f57d
 HKLM,System\CurrentControlSet\Control\Class\{745a17a0-74d3-11d0-b6fe-00a0c90f57da},"Class",,"HIDClass"
 
 [CurrentVersion]
+; win4wine: Internet Time's servers (the Windows Time service, dlls/w32time,
+; adds the Linux system's), for 64-bit and 32-bit Date and Time
+HKLM,%CurrentVersion%\DateTime\Servers,,2,"1"
+HKLM,%CurrentVersion%\DateTime\Servers,"1",2,"time.windows.com"
 HKCU,%CurrentVersion%\Explorer\Advanced,,16
 HKCU,%CurrentVersion%\Explorer\FileExts,,16
 HKCU,%CurrentVersion%\ImmersiveShell,"TabletMode",0x10003,0
@@ -1113,6 +1121,26 @@ ErrorControl=1
 [LanmanWorkstationServiceKeys]
 HKR,Parameters,"ServiceDll",,"%11%\srvsvc.dll"
 HKLM,%CurrentVersionNT%\SvcHost,"LocalServiceNetworkRestricted",0x00010008,"LanmanWorkstation"
+
+; win4wine: Windows Time. Date and Time's Internet Time asks it how the
+; clock is synchronized; it stands for the Linux system's NTP client
+; (dlls/w32time). In EventLog's and LanmanWorkstation's group: no process more.
+[W32TimeService]
+AddReg=W32TimeServiceKeys
+Description="Maintains date and time synchronization with the system's network time servers."
+DisplayName="Windows Time"
+ServiceBinary="%11%\svchost.exe -k LocalServiceNetworkRestricted"
+ServiceType=32
+StartType=2
+ErrorControl=1
+
+[W32TimeServiceKeys]
+HKR,Parameters,"ServiceDll",,"%11%\w32time.dll"
+HKR,Parameters,"ServiceMain",,"SvchostEntry_W32Time"
+HKR,Parameters,"Type",2,"NTP"
+HKR,Parameters,"NtpServer",2,"time.windows.com,0x9"
+HKR,TimeProviders\NtpClient,"SpecialPollInterval",0x10003,604800
+HKLM,%CurrentVersionNT%\SvcHost,"LocalServiceNetworkRestricted",0x00010008,"W32Time"
 
 [FontCacheService]
 AddReg=FontCacheServiceKeys

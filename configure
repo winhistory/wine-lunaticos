@@ -1571,6 +1571,7 @@ enable_vulkan_1
 enable_vwin32_vxd
 enable_w32skrnl
 enable_w32sys
+enable_w32time
 enable_wbemdisp
 enable_wbemprox
 enable_wdscore
@@ -22905,6 +22906,8 @@ wine_fn_config_makefile dlls/vulkan-1/tests enable_tests
 wine_fn_config_makefile dlls/vwin32.vxd enable_vwin32_vxd
 wine_fn_config_makefile dlls/w32skrnl enable_w32skrnl
 wine_fn_config_makefile dlls/w32sys.dll16 enable_w32sys
+wine_fn_config_makefile dlls/w32time enable_w32time
+wine_fn_config_makefile dlls/w32time/tests enable_tests
 wine_fn_config_makefile dlls/wbemdisp enable_wbemdisp
 wine_fn_config_makefile dlls/wbemdisp/tests enable_tests
 wine_fn_config_makefile dlls/wbemprox enable_wbemprox

@@ -1124,6 +1124,23 @@ found:
             RtlInitUnicodeString( &value, val );
             RtlSetEnvironmentVariable( (WCHAR **)&environment, &name, &value );
         }
+        /* win4wine: a service started in a session finds the session's
+         * settings helper (W32Time, patch 0226), which a block made from
+         * the registry leaves out */
+        if (environment && GetEnvironmentVariableW( L"WIN4WINE_SETTINGS", NULL, 0 ))
+        {
+            UNICODE_STRING name = RTL_CONSTANT_STRING(L"WIN4WINE_SETTINGS");
+            UNICODE_STRING value;
+            DWORD size = GetEnvironmentVariableW( L"WIN4WINE_SETTINGS", NULL, 0 );
+            WCHAR *helper = malloc( size * sizeof(WCHAR) );
+
+            if (helper && GetEnvironmentVariableW( L"WIN4WINE_SETTINGS", helper, size ) == size - 1)
+            {
+                RtlInitUnicodeString( &value, helper );
+                RtlSetEnvironmentVariable( (WCHAR **)&environment, &name, &value );
+            }
+            free( helper );
+        }
         CloseHandle(token);
     }
 
