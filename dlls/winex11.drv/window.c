@@ -526,6 +526,7 @@ static int get_window_attributes( struct x11drv_win_data *data, XSetWindowAttrib
     attr->bit_gravity       = NorthWestGravity;
     attr->backing_store     = NotUseful;
     attr->border_pixel      = 0;
+    if (data->preserve_no_redraw) attr->background_pixmap = None;
     attr->event_mask        = (ExposureMask | KeyPressMask | KeyReleaseMask |
                                FocusChangeMask | KeymapStateMask | StructureNotifyMask | PropertyChangeMask);
     /* for transparent windows, exclude mouse events to allow mouse pass-through */
@@ -533,6 +534,7 @@ static int get_window_attributes( struct x11drv_win_data *data, XSetWindowAttrib
                                                               ButtonReleaseMask | EnterWindowMask);
 
     return (CWSaveUnder | CWColormap | CWBorderPixel |
+            (data->preserve_no_redraw ? CWBackPixmap : 0) |
             CWEventMask | CWBitGravity | CWBackingStore);
 }
 
@@ -3240,6 +3242,15 @@ BOOL X11DRV_WindowPosChanging( HWND hwnd, UINT swp_flags, BOOL shaped, const str
 
     if (!data && !(data = X11DRV_create_win_data( hwnd, rects ))) return FALSE; /* use default surface */
     data->shaped = shaped;
+    data->no_redraw_rect = rects->visible;
+    if (!(NtUserGetWindowLongW( hwnd, GWL_STYLE ) & WS_POPUP) ||
+        (NtUserGetWindowLongW( hwnd, GWL_EXSTYLE ) & WS_EX_LAYERED))
+        data->preserve_no_redraw = FALSE;
+    else if (swp_flags & SWP_SHOWWINDOW)
+        /* A popup whose class has no background brush never erases what lies
+         * under it either; XP's shut down screen reads that back to dim it. */
+        data->preserve_no_redraw = win4wine_external_shell() &&
+            ((swp_flags & SWP_NOREDRAW) || !NtUserGetClassLongPtrW( hwnd, GCLP_HBRBACKGROUND ));
 
     ret = !!data->whole_window; /* use default surface if we don't have a window */
     release_win_data( data );

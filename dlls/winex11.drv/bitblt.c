@@ -1907,6 +1907,38 @@ static struct window_surface *create_surface( HWND hwnd, Window window, const XV
 
     if (!(image = x11drv_image_create( info, vis ))) return NULL;
 
+    /* Preserve the screen under a newly shown no-redraw popup before any
+     * shape/exposure flush transfers its otherwise uninitialized bitmap. */
+    {
+        struct x11drv_win_data *data = get_win_data( hwnd );
+        if (data)
+        {
+            if (data->preserve_no_redraw)
+            {
+                POINT origin = virtual_screen_to_root( 0, 0 );
+                LONGLONG x = (LONGLONG)origin.x + data->no_redraw_rect.left + rect->left;
+                LONGLONG y = (LONGLONG)origin.y + data->no_redraw_rect.top + rect->top;
+                XWindowAttributes attrs;
+                if (XGetWindowAttributes( gdi_display, root_window, &attrs ) && attrs.depth == vis->depth)
+                {
+                    LONGLONG left = max( x, 0 ), top = max( y, 0 );
+                    LONGLONG right = min( x + width, attrs.width );
+                    LONGLONG bottom = min( y + height, attrs.height );
+                    /* A nonempty intersection bounds source coordinates by the
+                     * root size and destination offsets by the image size. */
+                    if (right > left && bottom > top)
+                    {
+                        X11DRV_expect_error( gdi_display, XGetImage_handler, NULL );
+                        XGetSubImage( gdi_display, root_window, left, top, right-left, bottom-top,
+                                      AllPlanes, ZPixmap, image->ximage, left-x, top-y );
+                        if (X11DRV_check_error()) WARN( "Cannot preserve root pixels for hwnd %p\n", hwnd );
+                    }
+                }
+            }
+            release_win_data( data );
+        }
+    }
+
     /* wrap the XImage data in a HBITMAP if we can write to the surface pixels directly */
     if ((byteswap = image_needs_byteswap( image->ximage, is_r8g8b8( vis ), info->bmiHeader.biBitCount )) ||
         info->bmiHeader.biBitCount <= 8 || !(d3d_format = get_dib_d3dddifmt( info )))

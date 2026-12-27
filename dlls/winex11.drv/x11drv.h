@@ -713,6 +713,8 @@ struct x11drv_win_data
     unsigned long configure_serial;    /* serial of last pending configure request */
     unsigned long net_wm_icon_serial;  /* serial of last pending _NET_WM_ICON request */
     unsigned long state_locks;         /* X11 state requests lock while updating win32 state */
+    BOOL preserve_no_redraw;          /* opt-in popup shown without redrawing */
+    RECT no_redraw_rect;              /* pending raw visible rectangle */
 };
 
 extern struct x11drv_win_data *get_win_data( HWND hwnd );
