@@ -24,6 +24,7 @@
 #endif
 
 #include <assert.h>
+#include <pthread.h>
 
 #include "ntstatus.h"
 #include "ntgdi_private.h"
@@ -1812,6 +1813,47 @@ int get_window_pixel_format( HWND hwnd )
     return ret;
 }
 
+/* GetProp answers, valid while the window's property serial in shared memory
+ * stays the same. comctl32's subclassing reads a property for every message a
+ * subclassed control gets, and each read was a server request. */
+#define PROP_CACHE_SIZE 32
+#define PROP_CACHE_NAME 64
+
+struct prop_cache_entry
+{
+    HWND        hwnd;
+    object_id_t id;                     /* the window's shared object, 0 if the entry is free */
+    UINT        serial;
+    ATOM        atom;                   /* an integer atom, or 0 for a string */
+    WCHAR       name[PROP_CACHE_NAME];
+    ULONG_PTR   data;
+    BOOL        absent;                 /* the name is no atom: the window has no such property */
+};
+
+static struct prop_cache_entry prop_cache[PROP_CACHE_SIZE];
+static unsigned int prop_cache_next;
+static pthread_mutex_t prop_cache_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static BOOL get_window_prop_serial( HWND hwnd, object_id_t *id, UINT *serial )
+{
+    struct object_lock lock = OBJECT_LOCK_INIT;
+    const window_shm_t *window_shm = NULL;
+    NTSTATUS status;
+
+    while ((status = get_shared_window( hwnd, &lock, &window_shm )) == STATUS_PENDING)
+        *serial = window_shm->prop_serial;
+    *id = lock.id;
+    return !status && lock.id;
+}
+
+static BOOL prop_cache_matches( const struct prop_cache_entry *entry, HWND hwnd, object_id_t id, UINT serial,
+                                const WCHAR *str, UINT len )
+{
+    if (entry->id != id || entry->hwnd != hwnd || entry->serial != serial) return FALSE;
+    if (IS_INTRESOURCE(str)) return entry->atom == LOWORD(str);
+    return !entry->atom && !memcmp( entry->name, str, (len + 1) * sizeof(WCHAR) );
+}
+
 /***********************************************************************
  *           NtUserGetProp   (win32u.@)
  *
@@ -1821,15 +1863,66 @@ int get_window_pixel_format( HWND hwnd )
 HANDLE WINAPI NtUserGetProp( HWND hwnd, const WCHAR *str )
 {
     ULONG_PTR ret = 0;
+    UINT len = IS_INTRESOURCE(str) ? 0 : lstrlenW( str ), serial = 0, i;
+    struct prop_cache_entry *entry;
+    object_id_t id = 0;
+    BOOL cacheable, found = FALSE, absent = FALSE;
+    NTSTATUS status;
+
+    /* the serial is read before the request: a change during it gives the entry a stale serial */
+    cacheable = (IS_INTRESOURCE(str) ? LOWORD(str) != 0 : len && len < PROP_CACHE_NAME) &&
+                get_window_prop_serial( hwnd, &id, &serial );
+    if (cacheable)
+    {
+        pthread_mutex_lock( &prop_cache_lock );
+        for (i = 0; i < PROP_CACHE_SIZE; i++)
+        {
+            if (!prop_cache_matches( &prop_cache[i], hwnd, id, serial, str, len )) continue;
+            ret = prop_cache[i].data;
+            absent = prop_cache[i].absent;
+            found = TRUE;
+            break;
+        }
+        pthread_mutex_unlock( &prop_cache_lock );
+        if (absent) RtlSetLastWin32Error( RtlNtStatusToDosError( STATUS_OBJECT_NAME_NOT_FOUND ) );
+        if (found) return (HANDLE)ret;
+    }
 
     SERVER_START_REQ( get_window_property )
     {
         req->window = wine_server_user_handle( hwnd );
         if (IS_INTRESOURCE(str)) req->atom = LOWORD(str);
-        else wine_server_add_data( req, str, lstrlenW(str) * sizeof(WCHAR) );
-        if (!wine_server_call_err( req )) ret = reply->data;
+        else wine_server_add_data( req, str, len * sizeof(WCHAR) );
+        if (!(status = wine_server_call_err( req ))) ret = reply->data;
+        /* A name that is no atom: no window has such a property, and this
+         * one gets it only with a SetProp, which changes its serial. */
+        else if (status == STATUS_OBJECT_NAME_NOT_FOUND) absent = TRUE;
+        else cacheable = FALSE;
     }
     SERVER_END_REQ;
+
+    if (cacheable)
+    {
+        pthread_mutex_lock( &prop_cache_lock );
+        /* replace an entry of the same window and name, or the oldest */
+        for (i = 0; i < PROP_CACHE_SIZE; i++)
+        {
+            entry = &prop_cache[i];
+            if (entry->hwnd != hwnd || entry->id != id) continue;
+            if (IS_INTRESOURCE(str) ? entry->atom == LOWORD(str) :
+                !entry->atom && !memcmp( entry->name, str, (len + 1) * sizeof(WCHAR) )) break;
+        }
+        if (i == PROP_CACHE_SIZE) i = prop_cache_next++ % PROP_CACHE_SIZE;
+        entry = &prop_cache[i];
+        entry->hwnd   = hwnd;
+        entry->id     = id;
+        entry->serial = serial;
+        entry->atom   = IS_INTRESOURCE(str) ? LOWORD(str) : 0;
+        if (!entry->atom) memcpy( entry->name, str, (len + 1) * sizeof(WCHAR) );
+        entry->data   = ret;
+        entry->absent = absent;
+        pthread_mutex_unlock( &prop_cache_lock );
+    }
     return (HANDLE)ret;
 }
 

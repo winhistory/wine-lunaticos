@@ -1128,6 +1128,8 @@ typedef volatile struct
     struct ratio         scale;            /* scale ratio of the window monitor */
     data_size_t          private_size;     /* length of private extra bytes range */
     data_size_t          extra_size;       /* size of the extra info */
+    unsigned int         prop_serial;      /* changed with every set or removed window property */
+    int                  __pad;
     struct window_info   info;             /* window info (GWLP_*) */
     char                 extra[];          /* extra bytes storage */
 } window_shm_t;

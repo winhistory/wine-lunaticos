@@ -556,6 +556,16 @@ static int add_handle_to_array( struct user_handle_array *array, user_handle_t h
     return 1;
 }
 
+/* tell the clients that cache GetProp answers that the window's properties changed */
+static void properties_changed( struct window *win )
+{
+    SHARED_WRITE_BEGIN( win->shared, window_shm_t )
+    {
+        shared->prop_serial++;
+    }
+    SHARED_WRITE_END;
+}
+
 /* set a window property */
 static void set_property( struct window *win, atom_t atom, lparam_t data, enum property_type type )
 {
@@ -575,6 +585,7 @@ static void set_property( struct window *win, atom_t atom, lparam_t data, enum p
         {
             win->properties[i].type = type;
             win->properties[i].data = data;
+            properties_changed( win );
             return;
         }
     }
@@ -602,6 +613,7 @@ static void set_property( struct window *win, atom_t atom, lparam_t data, enum p
     win->properties[free].atom = atom;
     win->properties[free].type = type;
     win->properties[free].data = data;
+    properties_changed( win );
 }
 
 /* remove a window property */
@@ -618,6 +630,7 @@ static lparam_t remove_property( struct window *win, atom_t atom )
         {
             if (prop->type == PROP_TYPE_STRING) release_atom( table, atom );
             prop->type = PROP_TYPE_FREE;
+            properties_changed( win );
             return prop->data;
         }
     }
@@ -776,6 +789,7 @@ static struct window *create_window( struct window *parent, struct window *owner
         shared->dpi             = dpi;
         shared->scale           = scale;
         shared->extra_size      = extra_size;
+        shared->prop_serial     = 0;
         memset( (void *)shared->extra, 0, extra_size );
     }
     SHARED_WRITE_END;

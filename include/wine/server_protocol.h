@@ -1112,6 +1112,8 @@ typedef volatile struct
     struct ratio         scale;
     data_size_t          private_size;
     data_size_t          extra_size;
+    unsigned int         prop_serial;
+    int                  __pad;
     struct window_info   info;
     char                 extra[];
 } window_shm_t;
@@ -7258,6 +7260,6 @@ union generic_reply
     struct get_shared_icon_reply get_shared_icon_reply;
 };
 
-#define SERVER_PROTOCOL_VERSION 994
+#define SERVER_PROTOCOL_VERSION 995
 
 #endif /* __WINE_WINE_SERVER_PROTOCOL_H */
