@@ -45,11 +45,17 @@ static LONG dpi_context; /* process DPI awareness context */
 
 static HKEY video_key, enum_key, control_key, config_key, volatile_base_key;
 
-static const char devicemap_video_keyA[] = "\\Registry\\Machine\\HARDWARE\\DEVICEMAP\\VIDEO";
-static const char enum_keyA[] = "\\Registry\\Machine\\System\\CurrentControlSet\\Enum";
-static const char control_keyA[] = "\\Registry\\Machine\\System\\CurrentControlSet\\Control";
-static const char config_keyA[] = "\\Registry\\Machine\\System\\CurrentControlSet\\Hardware Profiles\\Current";
-static const char directx_keyA[] = "\\Registry\\Machine\\Software\\Microsoft\\DirectX";
+/* where the displays are kept; a program's own desktop has them elsewhere, see init_display_root */
+static char devicemap_video_keyA[128] = "\\Registry\\Machine\\HARDWARE\\DEVICEMAP\\VIDEO";
+static char enum_keyA[128] = "\\Registry\\Machine\\System\\CurrentControlSet\\Enum";
+static char control_keyA[128] = "\\Registry\\Machine\\System\\CurrentControlSet\\Control";
+static char config_keyA[128] = "\\Registry\\Machine\\System\\CurrentControlSet\\Hardware Profiles\\Current";
+static char directx_keyA[128] = "\\Registry\\Machine\\Software\\Microsoft\\DirectX";
+/* the control key as programs see it */
+static const char device_keyA[] = "\\Registry\\Machine\\System\\CurrentControlSet\\Control";
+/* the size of a program's own desktop, from its name; see init_display_root */
+static DWORD own_desktop_width, own_desktop_height;
+static size_t display_root_len = sizeof("\\Registry\\Machine") - 1;
 
 static const char devpropkey_gpu_uuidA[] = "Properties\\{233A9EF3-AFC4-4ABD-B564-C32F21F1535C}\\0002";
 static const char devpropkey_gpu_luidA[] = "Properties\\{60B193CB-5276-4D0F-96FC-F173ABAD3EC6}\\0002";
@@ -699,7 +705,7 @@ static BOOL read_source_from_registry( unsigned int index, struct source *source
     if (!size || value->Type != REG_SZ) return FALSE;
 
     /* DeviceKey */
-    size = sizeof("\\Registry\\Machine");
+    size = display_root_len + 1;
     if (value->DataLength / sizeof(WCHAR) <= size) return FALSE;
     for (i = 0; i < value->DataLength / sizeof(WCHAR) - size; i++) source->path[i] = value_str[size + i];
     if (!(hkey = reg_open_ascii_key( config_key, source->path ))) return FALSE;
@@ -1918,7 +1924,7 @@ static void add_source( const char *name, UINT state_flags, UINT dpi, void *para
 
     /* Wine specific config key where source settings will be held, symlinked with the logically indexed config key */
     snprintf( source->path, sizeof(source->path), "%s\\%s\\Video\\%s\\Sources\\%s", config_keyA,
-              control_keyA + strlen( "\\Registry\\Machine" ), gpu->guid, name );
+              control_keyA + display_root_len, gpu->guid, name );
 
     if (!write_source_to_registry( source ))
     {
@@ -2116,12 +2122,14 @@ static SIZE *get_screen_sizes( const DEVMODEW *maximum, const DEVMODEW *modes, U
         /* 5:3 */
         {1280,  768},
     };
+    /* what old games set, for a program's own desktop */
+    static const SIZE small_sizes[] = { {320, 200}, {320, 240}, {400, 300}, {512, 384}, {640, 400} };
     UINT max_width = devmode_get( maximum, DM_PELSWIDTH ), max_height = devmode_get( maximum, DM_PELSHEIGHT );
     SIZE *sizes, max_size = {.cx = max( max_width, max_height ), .cy = min( max_width, max_height )};
     const DEVMODEW *mode;
     UINT i, count;
 
-    count = 1 + ARRAY_SIZE(default_sizes) + modes_count;
+    count = 1 + ARRAY_SIZE(default_sizes) + ARRAY_SIZE(small_sizes) + modes_count;
     if (!(sizes = malloc( count * sizeof(*sizes) ))) return NULL;
 
     count = add_screen_size( sizes, 0, max_size );
@@ -2130,6 +2138,8 @@ static SIZE *get_screen_sizes( const DEVMODEW *maximum, const DEVMODEW *modes, U
         if (default_sizes[i].cx > max_size.cx || default_sizes[i].cy > max_size.cy) continue;
         count += add_screen_size( sizes, count, default_sizes[i] );
     }
+    for (i = 0; own_desktop_width && i < ARRAY_SIZE(small_sizes); i++)
+        count += add_screen_size( sizes, count, small_sizes[i] );
 
     for (mode = modes; mode && modes_count; mode = NEXT_DEVMODEW(mode), modes_count--)
     {
@@ -2776,6 +2786,13 @@ static BOOL get_default_desktop_size( DWORD *width, DWORD *height )
     DWORD size;
     HKEY hkey;
 
+    if (own_desktop_width)
+    {
+        *width = own_desktop_width;
+        *height = own_desktop_height;
+        return TRUE;
+    }
+
     /* @@ Wine registry key: HKCU\Software\Wine\Explorer\Desktops */
     if (!(hkey = reg_open_hkcu_key( "Software\\Wine\\Explorer\\Desktops" ))) return FALSE;
 
@@ -2815,7 +2832,7 @@ static BOOL add_virtual_source( struct device_manager_ctx *ctx )
 
     /* Wine specific config key where source settings will be held, symlinked with the logically indexed config key */
     snprintf( source->path, sizeof(source->path), "%s\\%s\\Video\\%s\\Sources\\%s", config_keyA,
-              control_keyA + strlen( "\\Registry\\Machine" ), gpu->guid, "Virtual" );
+              control_keyA + display_root_len, gpu->guid, "Virtual" );
 
     if (!write_source_to_registry( source ))
     {
@@ -2908,6 +2925,47 @@ void reset_monitor_update_serial(void)
     pthread_mutex_unlock( &display_lock );
 }
 
+/* A program's own desktop, "Compat 640x480 program.exe" (named by ntdll for a compatibility setting),
+ * has one display of that size. Keep it apart from the real ones, which the programs on the other
+ * desktops go on using. The keys are volatile. display_lock must be held. */
+static void init_display_root(void)
+{
+    static const WCHAR prefixW[] = {'C','o','m','p','a','t',' '};
+    static BOOL init_done;
+    char *keys[] = { devicemap_video_keyA, enum_keyA, control_keyA, config_keyA, directx_keyA };
+    char root[64], path[ARRAY_SIZE(devicemap_video_keyA)];
+    WCHAR name[MAX_PATH], *p;
+    DWORD width, height;
+    unsigned int i, hash = 2166136261u;
+    HKEY hkey;
+
+    if (init_done) return;
+    init_done = TRUE;
+    if (!NtUserGetObjectInformation( NtUserGetThreadDesktop( GetCurrentThreadId() ), UOI_NAME, name, sizeof(name), NULL )) return;
+    if (wcsncmp( name, prefixW, ARRAY_SIZE(prefixW) )) return;
+
+    for (p = name; *p; p++) hash = (hash ^ (*p >= 'A' && *p <= 'Z' ? *p + 'a' - 'A' : *p)) * 16777619;
+    /* not in Software, which differs for 32-bit programs */
+    snprintf( root, sizeof(root), "\\Registry\\Machine\\System\\Wine Desktops\\%08x", hash );
+    if (!(hkey = reg_create_ascii_key( NULL, root, REG_OPTION_VOLATILE, NULL ))) return;
+    NtClose( hkey );
+
+    for (i = 0; i < ARRAY_SIZE(keys); i++)
+    {
+        snprintf( path, sizeof(path), "%s%s", root, keys[i] + display_root_len );
+        strcpy( keys[i], path );
+    }
+    display_root_len = strlen( root );
+    if ((p = wcschr( name + ARRAY_SIZE(prefixW), ' ' ))) *p = 0;
+    if (parse_size( name + ARRAY_SIZE(prefixW), &width, &height ) && width && height)
+    {
+        own_desktop_width = width;
+        own_desktop_height = height;
+    }
+    if (config_key) NtClose( config_key );
+    config_key = reg_create_ascii_key( NULL, config_keyA, REG_OPTION_VOLATILE, NULL );
+}
+
 static BOOL lock_display_devices( BOOL force )
 {
     static const WCHAR wine_service_station_name[] =
@@ -2925,6 +2983,7 @@ static BOOL lock_display_devices( BOOL force )
     init_display_driver(); /* make sure to load the driver before anything else */
 
     pthread_mutex_lock( &display_lock );
+    init_display_root();
 
     serial = get_monitor_update_serial();
     if (!force && monitor_update_serial >= serial) return TRUE;
@@ -4041,8 +4100,8 @@ NTSTATUS WINAPI NtUserEnumDisplayDevices( UNICODE_STRING *device, DWORD index,
         }
         if (info->cb >= offsetof(DISPLAY_DEVICEW, DeviceKey) + sizeof(info->DeviceKey))
         {
-            if (monitor) snprintf( buffer, sizeof(buffer), "%s\\Class\\%s\\%04X", control_keyA, guid_devclass_monitorA, monitor->output_id );
-            else snprintf( buffer, sizeof(buffer), "%s\\Video\\%s\\%04x", control_keyA, source->gpu->guid, source->id );
+            if (monitor) snprintf( buffer, sizeof(buffer), "%s\\Class\\%s\\%04X", device_keyA, guid_devclass_monitorA, monitor->output_id );
+            else snprintf( buffer, sizeof(buffer), "%s\\Video\\%s\\%04x", device_keyA, source->gpu->guid, source->id );
             asciiz_to_unicode( info->DeviceKey, buffer );
         }
     }

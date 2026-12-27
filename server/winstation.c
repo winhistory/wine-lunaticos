@@ -283,6 +283,8 @@ static bool desktop_init( struct object *obj, const void *init_data )
     desktop->clip_flags = 0;
     desktop->cursor_win = 0;
     desktop->alt_pressed = 0;
+    desktop->monitors = NULL;
+    desktop->monitor_count = 0;
     memset( &desktop->key_repeat, 0, sizeof(desktop->key_repeat) );
     list_init( &desktop->threads );
     list_init( &desktop->hotkeys );
@@ -374,6 +376,7 @@ static void desktop_destroy( struct object *obj )
     if (desktop->global_hooks) release_object( desktop->global_hooks );
     if (desktop->close_timeout) remove_timeout_user( desktop->close_timeout );
     if (desktop->key_repeat.timeout) remove_timeout_user( desktop->key_repeat.timeout );
+    free( desktop->monitors );
     release_object( desktop->winstation );
     if (desktop->shared) free_shared_object( desktop->shared );
 }
@@ -613,6 +616,25 @@ DECL_HANDLER(close_winstation)
 }
 
 
+/* set the monitors of a virtual desktop; the other desktops keep theirs */
+static unsigned __int64 set_desktop_monitors( struct desktop *desktop, const void *monitors, unsigned int size, int increment )
+{
+    unsigned int count = size / sizeof(*desktop->monitors);
+
+    if (increment || !desktop->monitors || desktop->monitor_count != count || memcmp( desktop->monitors, monitors, size ))
+    {
+        SHARED_WRITE_BEGIN( desktop->shared, desktop_shm_t )
+        {
+            shared->monitor_serial++;
+        }
+        SHARED_WRITE_END;
+    }
+    free( desktop->monitors );
+    desktop->monitors = size ? memdup( monitors, size ) : NULL;
+    desktop->monitor_count = desktop->monitors ? count : 0;
+    return desktop->shared->monitor_serial;
+}
+
 /* set the process current window station monitors */
 DECL_HANDLER(set_winstation_monitors)
 {
@@ -624,6 +646,20 @@ DECL_HANDLER(set_winstation_monitors)
                                                            0, &winstation_ops )))
         return;
 
+    if ((desktop = get_thread_desktop( current, 0 )))
+    {
+        int virtual = desktop->shared->flags & DF_WINE_VIRTUAL_DESKTOP;
+
+        if (virtual) reply->serial = set_desktop_monitors( desktop, get_req_data(), size, req->increment );
+        release_object( desktop );
+        if (virtual)
+        {
+            release_object( winstation );
+            return;
+        }
+    }
+    clear_error();
+
     if (req->increment || winstation->monitor_count != size / sizeof(*winstation->monitors) ||
         !winstation->monitors || memcmp( winstation->monitors, get_req_data(), size ))
         winstation->monitor_serial++;
@@ -634,6 +670,7 @@ DECL_HANDLER(set_winstation_monitors)
 
     LIST_FOR_EACH_ENTRY(desktop, &winstation->desktops, struct desktop, entry)
     {
+        if (desktop->monitors) continue;
         SHARED_WRITE_BEGIN( desktop->shared, desktop_shm_t )
         {
             shared->monitor_serial = winstation->monitor_serial;

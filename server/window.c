@@ -275,12 +275,24 @@ static inline void update_pixel_format_flags( struct window *win )
         win->paint_flags |= PAINT_PIXEL_FORMAT_CHILD;
 }
 
-static struct rectangle monitors_get_union_rect( struct winstation *winstation, int is_raw )
+/* the monitors of a desktop: its own if it is a virtual one, or those of the window station */
+static struct monitor_info *get_desktop_monitors( struct desktop *desktop, struct monitor_info **end )
+{
+    if (desktop->monitors)
+    {
+        *end = desktop->monitors + desktop->monitor_count;
+        return desktop->monitors;
+    }
+    *end = desktop->winstation->monitors + desktop->winstation->monitor_count;
+    return desktop->winstation->monitors;
+}
+
+static struct rectangle monitors_get_union_rect( struct desktop *desktop, int is_raw )
 {
     struct monitor_info *monitor, *end;
     struct rectangle rect = {0};
 
-    for (monitor = winstation->monitors, end = monitor + winstation->monitor_count; monitor < end; monitor++)
+    for (monitor = get_desktop_monitors( desktop, &end ); monitor < end; monitor++)
     {
         struct rectangle monitor_rect = is_raw ? monitor->raw : monitor->virt;
         if (monitor->flags & (MONITOR_FLAG_CLONE | MONITOR_FLAG_INACTIVE)) continue;
@@ -291,12 +303,12 @@ static struct rectangle monitors_get_union_rect( struct winstation *winstation, 
 }
 
 /* returns the largest intersecting or nearest monitor, keep in sync with win32u/sysparams.c */
-static struct monitor_info *get_monitor_from_rect( struct winstation *winstation, const struct rectangle *rect, bool is_raw )
+static struct monitor_info *get_monitor_from_rect( struct desktop *desktop, const struct rectangle *rect, bool is_raw )
 {
     struct monitor_info *monitor, *nearest = NULL, *found = NULL, *end;
     unsigned int max_area = 0, min_distance = -1;
 
-    for (monitor = winstation->monitors, end = monitor + winstation->monitor_count; monitor < end; monitor++)
+    for (monitor = get_desktop_monitors( desktop, &end ); monitor < end; monitor++)
     {
         struct rectangle intersect, target = is_raw ? monitor->raw : monitor->virt;
 
@@ -344,7 +356,7 @@ static void map_point_raw_to_virt( struct desktop *desktop, int *x, int *y )
     struct rectangle rect = {*x, *y, *x + 1, *y + 1};
     struct monitor_info *monitor;
 
-    if (!(monitor = get_monitor_from_rect( desktop->winstation, &rect, true ))) return;
+    if (!(monitor = get_monitor_from_rect( desktop, &rect, true ))) return;
     width_to = monitor->virt.right - monitor->virt.left;
     height_to = monitor->virt.bottom - monitor->virt.top;
     width_from = monitor->raw.right - monitor->raw.left;
@@ -460,7 +472,7 @@ static void set_window_monitor_dpi( struct window *win )
     struct monitor_info *info;
     struct window *child;
 
-    if (!(info = get_monitor_from_rect( win->desktop->winstation, &win->window_rect, false ))) return;
+    if (!(info = get_monitor_from_rect( win->desktop, &win->window_rect, false ))) return;
 
     SHARED_WRITE_BEGIN( win->shared, window_shm_t )
     {
@@ -677,7 +689,7 @@ struct process *get_top_window_owner( struct desktop *desktop )
 /* get the top window size of a given desktop */
 void get_virtual_screen_rect( struct desktop *desktop, struct rectangle *rect, int is_raw )
 {
-    *rect = monitors_get_union_rect( desktop->winstation, is_raw );
+    *rect = monitors_get_union_rect( desktop, is_raw );
 }
 
 /* post a message to the desktop window */
@@ -2440,7 +2452,7 @@ DECL_HANDLER(get_desktop_window)
 
     if (!desktop->top_window && req->force)  /* create it */
     {
-        if (!(info = get_monitor_from_rect( desktop->winstation, &desktop_rect, false ))) info = &default_info;
+        if (!(info = get_monitor_from_rect( desktop, &desktop_rect, false ))) info = &default_info;
         if ((desktop->top_window = create_window( NULL, NULL, DESKTOP_ATOM, 0, NTUSER_DPI_PER_MONITOR_AWARE, info->dpi, info->scale )))
         {
             SHARED_WRITE_BEGIN( desktop->top_window->shared, window_shm_t )
@@ -2463,7 +2475,7 @@ DECL_HANDLER(get_desktop_window)
         struct atom_table *table = get_user_atom_table();
         atom_t atom = add_atom( table, name );
 
-        if (!info && !(info = get_monitor_from_rect( desktop->winstation, &desktop_rect, false ))) info = &default_info;
+        if (!info && !(info = get_monitor_from_rect( desktop, &desktop_rect, false ))) info = &default_info;
         if (atom && (desktop->msg_window = create_window( NULL, NULL, atom, 0, NTUSER_DPI_PER_MONITOR_AWARE, info->dpi, info->scale )))
         {
             SHARED_WRITE_BEGIN( desktop->msg_window->shared, window_shm_t )

@@ -86,6 +86,8 @@ struct desktop
     unsigned int         clip_flags;       /* last cursor clip flags */
     user_handle_t        cursor_win;       /* window that contains the cursor */
     desktop_shm_t       *shared;           /* desktop session shared memory */
+    unsigned int         monitor_count;    /* number of monitors of a virtual desktop */
+    struct monitor_info *monitors;         /* a virtual desktop's own monitors, instead of the window station's */
 };
 
 /* user handles functions */

@@ -552,6 +552,9 @@ HKEY reg_create_key( HKEY root, const WCHAR *name, ULONG name_len,
     attr.SecurityQualityOfService = NULL;
 
     status = NtCreateKey( &ret, MAXIMUM_ALLOWED, &attr, 0, NULL, options, disposition );
+    /* below a volatile key, where the displays of a program's own desktop are */
+    if (status == STATUS_CHILD_MUST_BE_VOLATILE)
+        return reg_create_key( root, name, name_len, options | REG_OPTION_VOLATILE, disposition );
     if (status == STATUS_OBJECT_NAME_NOT_FOUND)
     {
         static const WCHAR registry_rootW[] = { '\\','R','e','g','i','s','t','r','y','\\' };
@@ -571,6 +574,12 @@ HKEY reg_create_key( HKEY root, const WCHAR *name, ULONG name_len,
             nameW.Buffer = (WCHAR *)name + pos;
             nameW.Length = (i - pos) * sizeof(WCHAR);
             status = NtCreateKey( &ret, MAXIMUM_ALLOWED, &attr, 0, NULL, subkey_options, disposition );
+            if (status == STATUS_CHILD_MUST_BE_VOLATILE)
+            {
+                options |= REG_OPTION_VOLATILE;
+                status = NtCreateKey( &ret, MAXIMUM_ALLOWED, &attr, 0, NULL,
+                                      subkey_options | REG_OPTION_VOLATILE, disposition );
+            }
 
             if (attr.RootDirectory != root) NtClose( attr.RootDirectory );
             if (!NT_SUCCESS(status)) return 0;
