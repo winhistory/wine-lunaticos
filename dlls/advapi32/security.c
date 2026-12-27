@@ -271,13 +271,62 @@ GetEffectiveRightsFromAclA( PACL pacl, PTRUSTEEA pTrustee, PACCESS_MASK pAccessR
     return 0;
 }
 
+/******************************************************************************
+ * GetEffectiveRightsFromAclW [ADVAPI32.@]
+ *
+ * The rights the entries of the ACL give the trustee: those for its own SID
+ * and for Everyone, an earlier entry before a later one.  The other groups the
+ * trustee is a member of are not looked up.
+ */
 DWORD WINAPI
 GetEffectiveRightsFromAclW( PACL pacl, PTRUSTEEW pTrustee, PACCESS_MASK pAccessRights )
 {
-    FIXME("%p %p %p - stub\n", pacl, pTrustee, pAccessRights);
+    BYTE world[SECURITY_MAX_SID_SIZE], named[SECURITY_MAX_SID_SIZE];
+    DWORD world_size = sizeof(world), sid_size = sizeof(named), domain_size, i;
+    ACCESS_MASK allowed = 0, denied = 0;
+    ACCESS_ALLOWED_ACE *ace;
+    SID_NAME_USE use;
+    WCHAR domain[256];
+    PSID sid;
 
-    *pAccessRights = STANDARD_RIGHTS_ALL | SPECIFIC_RIGHTS_ALL;
-    return 0;
+    TRACE("%p %p %p\n", pacl, pTrustee, pAccessRights);
+
+    if (!pTrustee || !pAccessRights) return ERROR_INVALID_PARAMETER;
+    switch (pTrustee->TrusteeForm)
+    {
+    case TRUSTEE_IS_SID:
+        sid = (PSID)pTrustee->ptstrName;
+        break;
+    case TRUSTEE_IS_NAME:
+        domain_size = ARRAY_SIZE(domain);
+        if (!LookupAccountNameW( NULL, pTrustee->ptstrName, named, &sid_size, domain, &domain_size, &use ))
+            return GetLastError();
+        sid = named;
+        break;
+    default:
+        FIXME("trustee form %d\n", pTrustee->TrusteeForm);
+        return ERROR_NOT_SUPPORTED;
+    }
+    if (!sid || !IsValidSid( sid )) return ERROR_INVALID_SID;
+    if (!pacl)
+    {
+        *pAccessRights = STANDARD_RIGHTS_ALL | SPECIFIC_RIGHTS_ALL;
+        return ERROR_SUCCESS;
+    }
+    if (!CreateWellKnownSid( WinWorldSid, NULL, world, &world_size )) return GetLastError();
+
+    for (i = 0; i < pacl->AceCount; i++)
+    {
+        if (!GetAce( pacl, i, (void **)&ace )) return GetLastError();
+        if (ace->Header.AceFlags & INHERIT_ONLY_ACE) continue;
+        if (ace->Header.AceType != ACCESS_ALLOWED_ACE_TYPE && ace->Header.AceType != ACCESS_DENIED_ACE_TYPE)
+            continue;
+        if (!EqualSid( &ace->SidStart, sid ) && !EqualSid( &ace->SidStart, world )) continue;
+        if (ace->Header.AceType == ACCESS_ALLOWED_ACE_TYPE) allowed |= ace->Mask & ~denied;
+        else denied |= ace->Mask & ~allowed;
+    }
+    *pAccessRights = allowed;
+    return ERROR_SUCCESS;
 }
 
 /*	##############################################
