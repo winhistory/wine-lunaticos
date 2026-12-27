@@ -61,6 +61,9 @@ extern NTSTATUS bluez_auth_agent_send_response( void *auth_agent, struct unix_na
 extern NTSTATUS bluez_device_disconnect( void *connection, const char *device_path );
 extern NTSTATUS bluez_device_set_service_state( void *connection, const char *device_path, const GUID *service,
                                                 BOOL enable );
+extern NTSTATUS bluez_device_get_services( void *connection, const char *device_path, GUID *services,
+                                           UINT32 *count );
+extern NTSTATUS bluez_device_set_alias( void *connection, const char *device_path, const char *alias );
 extern NTSTATUS bluez_device_start_pairing( void *dbus_connection, void *watcher_ctx, struct unix_name *device, IRP *irp );
 extern NTSTATUS bluez_watcher_init( void *connection, void **ctx );
 extern void bluez_gatt_characteristic_value_move( struct winebluetooth_gatt_characteristic_value *value, BYTE *buf );

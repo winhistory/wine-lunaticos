@@ -813,6 +813,17 @@ static void bluez_device_prop_from_dict_entry( const char *prop_name, DBusMessag
         props->name[ARRAYSIZE( props->name ) - 1] = '\0';
         *props_mask |= WINEBLUETOOTH_DEVICE_PROPERTY_NAME;
     }
+    else if (wanted_props_mask & WINEBLUETOOTH_DEVICE_PROPERTY_ALIAS &&
+             !strcmp( prop_name, "Alias" ) &&
+             p_dbus_message_iter_get_arg_type( variant ) == DBUS_TYPE_STRING)
+    {
+        const char *alias_str;
+
+        p_dbus_message_iter_get_basic( variant, &alias_str );
+        memcpy( props->alias, alias_str, min( strlen( alias_str ) + 1, ARRAYSIZE( props->alias ) ) );
+        props->alias[ARRAYSIZE( props->alias ) - 1] = '\0';
+        *props_mask |= WINEBLUETOOTH_DEVICE_PROPERTY_ALIAS;
+    }
     else if (wanted_props_mask & WINEBLUETOOTH_DEVICE_PROPERTY_ADDRESS &&
         !strcmp( prop_name, "Address" ) &&
         p_dbus_message_iter_get_arg_type( variant ) == DBUS_TYPE_STRING)
@@ -1885,6 +1896,132 @@ NTSTATUS bluez_device_set_service_state( void *connection, const char *device_pa
     return STATUS_SUCCESS;
 }
 
+/* The services a device offers are the UUIDs of its SDP records, which BlueZ keeps as Device1.UUIDs. They are read
+ * when asked for, not kept with the device's other properties. */
+NTSTATUS bluez_device_get_services( void *connection, const char *device_path, GUID *services, UINT32 *count )
+{
+    static const char *device_iface = BLUEZ_INTERFACE_DEVICE, *prop_name = "UUIDs";
+    DBusMessageIter iter, variant, array;
+    DBusMessage *request, *reply;
+    UINT32 room = *count;
+    NTSTATUS status;
+    DBusError error;
+
+    TRACE( "(%p, %s, %p, %u)\n", connection, debugstr_a( device_path ), services, room );
+
+    *count = 0;
+    request = p_dbus_message_new_method_call( BLUEZ_DEST, device_path, DBUS_INTERFACE_PROPERTIES, "Get" );
+    if (!request)
+        return STATUS_NO_MEMORY;
+    if (!p_dbus_message_append_args( request, DBUS_TYPE_STRING, &device_iface, DBUS_TYPE_STRING, &prop_name,
+                                     DBUS_TYPE_INVALID ))
+    {
+        p_dbus_message_unref( request );
+        return STATUS_NO_MEMORY;
+    }
+
+    p_dbus_error_init( &error );
+    status = bluez_dbus_send_and_wait_for_reply( connection, request, &reply, &error );
+    if (status)
+    {
+        p_dbus_error_free( &error );
+        return status;
+    }
+    if (!reply)
+    {
+        ERR( "Failed to get the UUIDs of device %s: %s: %s\n", debugstr_a( device_path ), debugstr_a( error.name ),
+             debugstr_a( error.message ) );
+        status = bluez_dbus_error_to_ntstatus( &error );
+        p_dbus_error_free( &error );
+        return status;
+    }
+    p_dbus_error_free( &error );
+
+    if (p_dbus_message_iter_init( reply, &iter ) && p_dbus_message_iter_get_arg_type( &iter ) == DBUS_TYPE_VARIANT)
+    {
+        p_dbus_message_iter_recurse( &iter, &variant );
+        if (p_dbus_message_iter_get_arg_type( &variant ) == DBUS_TYPE_ARRAY)
+        {
+            p_dbus_message_iter_recurse( &variant, &array );
+            while (p_dbus_message_iter_get_arg_type( &array ) == DBUS_TYPE_STRING)
+            {
+                const char *uuid_str;
+                GUID uuid;
+
+                p_dbus_message_iter_get_basic( &array, &uuid_str );
+                if (parse_uuid( &uuid, uuid_str ))
+                {
+                    if (*count < room)
+                        services[*count] = uuid;
+                    (*count)++;
+                }
+                else
+                    WARN( "Failed to parse UUID %s of device %s\n", debugstr_a( uuid_str ), debugstr_a( device_path ) );
+                p_dbus_message_iter_next( &array );
+            }
+        }
+    }
+    p_dbus_message_unref( reply );
+
+    return *count > room ? STATUS_BUFFER_OVERFLOW : STATUS_SUCCESS;
+}
+
+/* The name the local computer keeps for a device is BlueZ's Device1.Alias. An empty one makes BlueZ use the device's
+ * own name again. */
+NTSTATUS bluez_device_set_alias( void *connection, const char *device_path, const char *alias )
+{
+    static const char *device_iface = BLUEZ_INTERFACE_DEVICE, *prop_name = "Alias";
+    DBusMessage *request, *reply;
+    DBusMessageIter iter, variant;
+    NTSTATUS status;
+    DBusError error;
+
+    TRACE( "(%p, %s, %s)\n", connection, debugstr_a( device_path ), debugstr_a( alias ) );
+
+    request = p_dbus_message_new_method_call( BLUEZ_DEST, device_path, DBUS_INTERFACE_PROPERTIES, "Set" );
+    if (!request)
+        return STATUS_NO_MEMORY;
+    p_dbus_message_iter_init_append( request, &iter );
+    if (!p_dbus_message_iter_append_basic( &iter, DBUS_TYPE_STRING, &device_iface ) ||
+        !p_dbus_message_iter_append_basic( &iter, DBUS_TYPE_STRING, &prop_name ) ||
+        !p_dbus_message_iter_open_container( &iter, DBUS_TYPE_VARIANT, DBUS_TYPE_STRING_AS_STRING, &variant ))
+    {
+        p_dbus_message_unref( request );
+        return STATUS_NO_MEMORY;
+    }
+    if (!p_dbus_message_iter_append_basic( &variant, DBUS_TYPE_STRING, &alias ))
+    {
+        p_dbus_message_iter_abandon_container( &iter, &variant );
+        p_dbus_message_unref( request );
+        return STATUS_NO_MEMORY;
+    }
+    if (!p_dbus_message_iter_close_container( &iter, &variant ))
+    {
+        p_dbus_message_unref( request );
+        return STATUS_NO_MEMORY;
+    }
+
+    p_dbus_error_init( &error );
+    status = bluez_dbus_send_and_wait_for_reply( connection, request, &reply, &error );
+    if (status)
+    {
+        p_dbus_error_free( &error );
+        return status;
+    }
+    if (!reply)
+    {
+        ERR( "Failed to set the alias of device %s: %s: %s\n", debugstr_a( device_path ), debugstr_a( error.name ),
+             debugstr_a( error.message ) );
+        status = bluez_dbus_error_to_ntstatus( &error );
+        p_dbus_error_free( &error );
+        return status;
+    }
+    p_dbus_message_unref( reply );
+    p_dbus_error_free( &error );
+
+    return STATUS_SUCCESS;
+}
+
 static void bluez_device_pair_callback( DBusPendingCall *pending, void *param )
 {
     struct bluez_async_req_data *data = param;
@@ -2567,6 +2704,7 @@ static void bluez_signal_handler( DBusConnection *conn, DBusMessage *msg, const 
             DBusMessageIter changed_props_iter, invalid_props_iter, variant;
             const static struct bluez_object_property_masks device_prop_masks[] = {
                 { "Name", WINEBLUETOOTH_DEVICE_PROPERTY_NAME },
+                { "Alias", WINEBLUETOOTH_DEVICE_PROPERTY_ALIAS },
                 { "Address", WINEBLUETOOTH_DEVICE_PROPERTY_ADDRESS },
                 { "Connected", WINEBLUETOOTH_DEVICE_PROPERTY_CONNECTED },
                 { "Paired", WINEBLUETOOTH_DEVICE_PROPERTY_PAIRED },
@@ -2987,6 +3125,14 @@ NTSTATUS bluez_device_start_pairing( void *connection, void *watcher_ctx, struct
 void bluez_gatt_characteristic_value_move( struct winebluetooth_gatt_characteristic_value *value, BYTE *buf ) {}
 void bluez_gatt_characteristic_value_free( void *val ) {}
 NTSTATUS bluez_gatt_characteristic_read( void *connection, void *watcher, struct unix_name *characteristic, IRP *irp )
+{
+    return STATUS_NOT_SUPPORTED;
+}
+NTSTATUS bluez_device_get_services( void *connection, const char *device_path, GUID *services, UINT32 *count )
+{
+    return STATUS_NOT_SUPPORTED;
+}
+NTSTATUS bluez_device_set_alias( void *connection, const char *device_path, const char *alias )
 {
     return STATUS_NOT_SUPPORTED;
 }

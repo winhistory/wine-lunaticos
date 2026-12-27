@@ -422,6 +422,31 @@ static NTSTATUS bluetooth_remote_device_dispatch( DEVICE_OBJECT *device, struct 
     return status;
 }
 
+/* Finds a paired device of the radio by its address (in BlueZ's byte order) and returns a reference to it. */
+static BOOL bluetooth_radio_find_paired_device( struct bluetooth_radio *ext, BTH_ADDR address,
+                                                winebluetooth_device_t *handle )
+{
+    struct bluetooth_remote_device *device;
+    BOOL found = FALSE;
+
+    EnterCriticalSection( &device_list_cs );
+    LIST_FOR_EACH_ENTRY( device, &ext->remote_devices, struct bluetooth_remote_device, entry )
+    {
+        EnterCriticalSection( &device->props_cs );
+        found = device->props_mask & WINEBLUETOOTH_DEVICE_PROPERTY_ADDRESS &&
+                device->props.address.ullLong == address && device->props.paired;
+        LeaveCriticalSection( &device->props_cs );
+
+        if (found)
+        {
+            winebluetooth_device_dup(( *handle = device->device ));
+            break;
+        }
+    }
+    LeaveCriticalSection( &device_list_cs );
+    return found;
+}
+
 static NTSTATUS bluetooth_radio_dispatch( DEVICE_OBJECT *device, struct bluetooth_radio *ext, IRP *irp )
 {
     IO_STACK_LOCATION *stack = IoGetCurrentIrpStackLocation( irp );
@@ -761,6 +786,57 @@ static NTSTATUS bluetooth_radio_dispatch( DEVICE_OBJECT *device, struct bluetoot
             status = winebluetooth_device_set_service_state( device_handle, &params->service, params->enable );
             winebluetooth_device_free( device_handle );
         }
+        break;
+    }
+    case IOCTL_WINEBTH_RADIO_GET_DEVICE_SERVICES:
+    {
+        const SIZE_T min_size = offsetof( struct winebth_radio_get_device_services_params, services[0] );
+        struct winebth_radio_get_device_services_params *params = irp->AssociatedIrp.SystemBuffer;
+        winebluetooth_device_t device_handle;
+        ULONG count;
+
+        if (!params || insize < sizeof( params->address ) || outsize < min_size)
+        {
+            status = STATUS_INVALID_USER_BUFFER;
+            break;
+        }
+        if (!bluetooth_radio_find_paired_device( ext, params->address, &device_handle ))
+        {
+            status = STATUS_NOT_FOUND;
+            break;
+        }
+        count = (outsize - min_size) / sizeof( params->services[0] );
+        status = winebluetooth_device_get_services( device_handle, params->services, &count );
+        winebluetooth_device_free( device_handle );
+        if (!status || status == STATUS_BUFFER_OVERFLOW)
+        {
+            ULONG room = (outsize - min_size) / sizeof( params->services[0] );
+
+            params->count = count;
+            irp->IoStatus.Information = offsetof( struct winebth_radio_get_device_services_params,
+                                                  services[min( count, room )] );
+            status = count > room ? STATUS_MORE_ENTRIES : STATUS_SUCCESS;
+        }
+        break;
+    }
+    case IOCTL_WINEBTH_RADIO_SET_DEVICE_NAME:
+    {
+        struct winebth_radio_set_device_name_params *params = irp->AssociatedIrp.SystemBuffer;
+        winebluetooth_device_t device_handle;
+
+        if (!params || insize < sizeof( *params ))
+        {
+            status = STATUS_INVALID_PARAMETER;
+            break;
+        }
+        params->name[ARRAY_SIZE( params->name ) - 1] = '\0';
+        if (!bluetooth_radio_find_paired_device( ext, params->address, &device_handle ))
+        {
+            status = STATUS_NOT_FOUND;
+            break;
+        }
+        status = winebluetooth_device_set_name( device_handle, params->name );
+        winebluetooth_device_free( device_handle );
         break;
     }
     default:
@@ -1249,6 +1325,8 @@ static void bluetooth_radio_update_device_props( struct winebluetooth_watcher_ev
                 device->props_mask &= ~event.invalid_props_mask;
                 if (event.changed_props_mask & WINEBLUETOOTH_DEVICE_PROPERTY_NAME)
                     memcpy( device->props.name, event.props.name, sizeof( event.props.name ));
+                if (event.changed_props_mask & WINEBLUETOOTH_DEVICE_PROPERTY_ALIAS)
+                    memcpy( device->props.alias, event.props.alias, sizeof( event.props.alias ));
                 if (event.changed_props_mask & WINEBLUETOOTH_DEVICE_PROPERTY_ADDRESS)
                     device->props.address = event.props.address;
                 if (event.changed_props_mask & WINEBLUETOOTH_DEVICE_PROPERTY_CONNECTED)

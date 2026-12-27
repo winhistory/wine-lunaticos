@@ -102,6 +102,22 @@ struct bluetooth_device_set_service_state_params
     BOOL enable;
 };
 
+/* At most this many of a device's services are returned; BlueZ lists a dozen or so. */
+#define BLUETOOTH_MAX_DEVICE_SERVICES 64
+
+struct bluetooth_device_get_services_params
+{
+    unix_name_t device;
+    GUID services[BLUETOOTH_MAX_DEVICE_SERVICES];
+    UINT32 count;
+};
+
+struct bluetooth_device_set_alias_params
+{
+    unix_name_t device;
+    char alias[BLUETOOTH_MAX_NAME_SIZE];
+};
+
 struct bluetooth_adapter_get_unique_name_params
 {
     unix_name_t adapter;
@@ -179,6 +195,8 @@ enum bluetoothapis_funcs
     unix_bluetooth_device_disconnect,
     unix_bluetooth_device_start_pairing,
     unix_bluetooth_device_set_service_state,
+    unix_bluetooth_device_get_services,
+    unix_bluetooth_device_set_alias,
 
     unix_bluetooth_auth_agent_enable_incoming,
     unix_bluetooth_auth_send_response,

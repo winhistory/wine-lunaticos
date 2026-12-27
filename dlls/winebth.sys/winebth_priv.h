@@ -169,12 +169,13 @@ typedef UINT16 winebluetooth_device_props_mask_t;
 #define WINEBLUETOOTH_DEVICE_PROPERTY_LEGACY_PAIRING (1 << 4)
 #define WINEBLUETOOTH_DEVICE_PROPERTY_TRUSTED        (1 << 5)
 #define WINEBLUETOOTH_DEVICE_PROPERTY_CLASS          (1 << 6)
+#define WINEBLUETOOTH_DEVICE_PROPERTY_ALIAS          (1 << 7)
 
 #define WINEBLUETOOTH_DEVICE_ALL_PROPERTIES                                                 \
     (WINEBLUETOOTH_DEVICE_PROPERTY_NAME | WINEBLUETOOTH_DEVICE_PROPERTY_ADDRESS |           \
      WINEBLUETOOTH_DEVICE_PROPERTY_CONNECTED | WINEBLUETOOTH_DEVICE_PROPERTY_PAIRED |       \
      WINEBLUETOOTH_DEVICE_PROPERTY_LEGACY_PAIRING | WINEBLUETOOTH_DEVICE_PROPERTY_TRUSTED | \
-     WINEBLUETOOTH_DEVICE_PROPERTY_CLASS)
+     WINEBLUETOOTH_DEVICE_PROPERTY_CLASS | WINEBLUETOOTH_DEVICE_PROPERTY_ALIAS)
 
 union winebluetooth_property
 {
@@ -201,6 +202,8 @@ struct winebluetooth_device_properties
 {
     BLUETOOTH_ADDRESS address;
     CHAR name[BLUETOOTH_MAX_NAME_SIZE];
+    /* The name the user gave the device (BlueZ's Alias), else the device's own name. */
+    CHAR alias[BLUETOOTH_MAX_NAME_SIZE];
     BOOL connected;
     BOOL paired;
     BOOL legacy_pairing;
@@ -245,6 +248,8 @@ void winebluetooth_device_properties_to_info( winebluetooth_device_props_mask_t 
                                               BTH_DEVICE_INFO *info );
 NTSTATUS winebluetooth_device_disconnect( winebluetooth_device_t device );
 NTSTATUS winebluetooth_device_set_service_state( winebluetooth_device_t device, const GUID *service, BOOL enable );
+NTSTATUS winebluetooth_device_get_services( winebluetooth_device_t device, GUID *services, ULONG *count );
+NTSTATUS winebluetooth_device_set_name( winebluetooth_device_t device, const char *name );
 
 NTSTATUS winebluetooth_auth_send_response( winebluetooth_device_t device, BLUETOOTH_AUTHENTICATION_METHOD method,
                                            UINT32 numeric_or_passkey, const UCHAR *pin, UCHAR pin_length,

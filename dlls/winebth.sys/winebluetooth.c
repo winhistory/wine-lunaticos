@@ -20,6 +20,8 @@
  */
 
 #include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
 
 #include <ntstatus.h>
 
@@ -155,11 +157,67 @@ NTSTATUS winebluetooth_device_set_service_state( winebluetooth_device_t device, 
     return UNIX_BLUETOOTH_CALL( bluetooth_device_set_service_state, &args );
 }
 
+NTSTATUS winebluetooth_device_get_services( winebluetooth_device_t device, GUID *services, ULONG *count )
+{
+    struct bluetooth_device_get_services_params *args;
+    NTSTATUS status;
+
+    TRACE( "(%p, %p, %lu)\n", (void *)device.handle, services, *count );
+
+    if (!(args = calloc( 1, sizeof( *args ) )))
+        return STATUS_NO_MEMORY;
+    args->device = device.handle;
+    status = UNIX_BLUETOOTH_CALL( bluetooth_device_get_services, args );
+    if (!status || status == STATUS_BUFFER_OVERFLOW)
+    {
+        memcpy( services, args->services, min( *count, min( args->count, ARRAY_SIZE( args->services ) ) ) *
+                                          sizeof( *services ) );
+        status = args->count > *count ? STATUS_BUFFER_OVERFLOW : STATUS_SUCCESS;
+        *count = args->count;
+    }
+    free( args );
+    return status;
+}
+
+NTSTATUS winebluetooth_device_set_name( winebluetooth_device_t device, const char *name )
+{
+    struct bluetooth_device_set_alias_params args = {0};
+
+    TRACE( "(%p, %s)\n", (void *)device.handle, debugstr_a( name ) );
+
+    args.device = device.handle;
+    memcpy( args.alias, name, min( strlen( name ) + 1, sizeof( args.alias ) ) );
+    args.alias[ARRAY_SIZE( args.alias ) - 1] = '\0';
+    return UNIX_BLUETOOTH_CALL( bluetooth_device_set_alias, &args );
+}
+
+/* BlueZ's stand-in Alias for a device without a name is its address with dashes ("0C-A6-94-FB-01-F3"). */
+static BOOL alias_is_address( const char *alias )
+{
+    int i;
+
+    if (strlen( alias ) != 17)
+        return FALSE;
+    for (i = 0; i < 17; i++)
+    {
+        char c = alias[i];
+        if (i % 3 == 2 ? c != '-' : !((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f')))
+            return FALSE;
+    }
+    return TRUE;
+}
+
 void winebluetooth_device_properties_to_info( winebluetooth_device_props_mask_t props_mask,
                                               const struct winebluetooth_device_properties *props,
                                               BTH_DEVICE_INFO *info )
 {
-    if (props_mask & WINEBLUETOOTH_DEVICE_PROPERTY_NAME)
+    /* The name the user gave a device comes first, as on Windows. */
+    if (props_mask & WINEBLUETOOTH_DEVICE_PROPERTY_ALIAS && props->alias[0] && !alias_is_address( props->alias ))
+    {
+        info->flags |= BDIF_NAME;
+        memcpy( info->name, props->alias, sizeof( info->name ) );
+    }
+    else if (props_mask & WINEBLUETOOTH_DEVICE_PROPERTY_NAME)
     {
         info->flags |= BDIF_NAME;
         memcpy( info->name, props->name, sizeof( info->name ) );

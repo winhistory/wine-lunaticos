@@ -140,7 +140,7 @@ static void device_info_from_bth_info( BLUETOOTH_DEVICE_INFO *info, const BTH_DE
     info->fAuthenticated = !!(bth_info->flags & BDIF_PAIRED);
 
     if (bth_info->flags & BDIF_NAME)
-        MultiByteToWideChar( CP_ACP, 0, bth_info->name, -1, info->szName, ARRAY_SIZE( info->szName ) );
+        MultiByteToWideChar( CP_UTF8, 0, bth_info->name, -1, info->szName, ARRAY_SIZE( info->szName ) );
 }
 
 static BOOL device_find_next( struct bluetooth_find_device *find, BLUETOOTH_DEVICE_INFO *info )
@@ -755,7 +755,7 @@ static void bluetooth_auth_wizard_ask_response( struct bluetooth_auth_wizard_lis
     if (request->device_info.flags & BDIF_NAME)
     {
         resource_id = IDS_AUTH_WIZARD_NAMED_PAIR_REQUEST;
-        MultiByteToWideChar( CP_ACP, 0, request->device_info.name, -1, name_or_addr, ARRAY_SIZE( name_or_addr ) );
+        MultiByteToWideChar( CP_UTF8, 0, request->device_info.name, -1, name_or_addr, ARRAY_SIZE( name_or_addr ) );
     }
     else
     {
@@ -1259,6 +1259,158 @@ DWORD WINAPI BluetoothSetServiceState( HANDLE radio, const BLUETOOTH_DEVICE_INFO
         if (ret != ERROR_NOT_FOUND)
             break;
     } while (BluetoothFindNextRadio( radio_find, &radio ));
+    BluetoothFindRadioClose( radio_find );
+    return ret;
+}
+
+/* The services of a remote device that Linux's Bluetooth stack (BlueZ, with an audio server for the audio profiles)
+ * connects by itself, as Windows installs a service it has a driver for. By their 16-bit UUIDs. */
+static BOOL service_is_installable( const GUID *service )
+{
+    static const USHORT installable[] = {
+        0x1108, /* Headset */
+        0x110a, /* Audio Source */
+        0x110b, /* Audio Sink */
+        0x110c, /* A/V Remote Control Target */
+        0x110e, /* A/V Remote Control */
+        0x110f, /* A/V Remote Control Controller */
+        0x1115, /* PAN User */
+        0x1116, /* Network Access Point */
+        0x1117, /* Group Ad-hoc Network */
+        0x111e, /* Handsfree */
+        0x1124, /* Human Interface Device */
+    };
+    GUID base = BTH_LE_ATT_BLUETOOTH_BASE_GUID;
+    int i;
+
+    base.Data1 = service->Data1;
+    if (!IsEqualGUID( service, &base ))
+        return FALSE;
+    for (i = 0; i < ARRAY_SIZE( installable ); i++)
+        if (service->Data1 == installable[i])
+            return TRUE;
+    return FALSE;
+}
+
+/* The installed services of a device on one radio: ERROR_NOT_FOUND if the radio has no such paired device. */
+static DWORD radio_get_installed_services( HANDLE radio, BTH_ADDR address, GUID *services, DWORD *count )
+{
+    struct winebth_radio_get_device_services_params *params;
+    const DWORD room = 64;
+    DWORD size, bytes, i, ret = ERROR_SUCCESS;
+
+    size = offsetof( struct winebth_radio_get_device_services_params, services[room] );
+    if (!(params = calloc( 1, size )))
+        return ERROR_OUTOFMEMORY;
+    params->address = address;
+    if (!DeviceIoControl( radio, IOCTL_WINEBTH_RADIO_GET_DEVICE_SERVICES, params, sizeof( params->address ), params,
+                          size, &bytes, NULL ))
+    {
+        ret = GetLastError();
+        free( params );
+        return ret;
+    }
+
+    *count = 0;
+    for (i = 0; i < min( params->count, room ); i++)
+    {
+        if (!service_is_installable( &params->services[i] ))
+            continue;
+        services[(*count)++] = params->services[i];
+    }
+    free( params );
+    return ERROR_SUCCESS;
+}
+
+/*********************************************************************
+ *  BluetoothEnumerateInstalledServices
+ */
+DWORD WINAPI BluetoothEnumerateInstalledServices( HANDLE radio, const BLUETOOTH_DEVICE_INFO *device_info,
+                                                  DWORD *count, GUID *services )
+{
+    BLUETOOTH_FIND_RADIO_PARAMS find_params = {0};
+    HBLUETOOTH_RADIO_FIND radio_find;
+    GUID found[64];
+    DWORD found_count = 0, ret;
+    BTH_ADDR address;
+
+    TRACE( "(%p, %p, %p, %p)\n", radio, device_info, count, services );
+
+    if (!device_info || !count || (*count && !services))
+        return ERROR_INVALID_PARAMETER;
+    if (device_info->dwSize != sizeof( *device_info ))
+        return ERROR_REVISION_MISMATCH;
+
+    /* winebth.sys takes the address in BlueZ's byte order, as for IOCTL_WINEBTH_RADIO_START_AUTH. */
+    address = RtlUlonglongByteSwap( device_info->Address.ullLong ) >> 16;
+
+    if (radio)
+        ret = radio_get_installed_services( radio, address, found, &found_count );
+    else
+    {
+        find_params.dwSize = sizeof( find_params );
+        if (!(radio_find = BluetoothFindFirstRadio( &find_params, &radio )))
+            ret = GetLastError() == ERROR_NO_MORE_ITEMS ? ERROR_NOT_FOUND : GetLastError();
+        else
+        {
+            do {
+                ret = radio_get_installed_services( radio, address, found, &found_count );
+                CloseHandle( radio );
+                if (ret != ERROR_NOT_FOUND)
+                    break;
+            } while (BluetoothFindNextRadio( radio_find, &radio ));
+            BluetoothFindRadioClose( radio_find );
+        }
+    }
+    /* A device that is not paired has no services installed. */
+    if (ret == ERROR_NOT_FOUND)
+        found_count = 0;
+    else if (ret)
+        return ret;
+
+    if (services)
+        memcpy( services, found, min( *count, found_count ) * sizeof( *services ) );
+    ret = found_count > *count ? ERROR_MORE_DATA : ERROR_SUCCESS;
+    *count = found_count;
+    return ret;
+}
+
+/*********************************************************************
+ *  BluetoothUpdateDeviceRecord
+ */
+DWORD WINAPI BluetoothUpdateDeviceRecord( const BLUETOOTH_DEVICE_INFO *device_info )
+{
+    struct winebth_radio_set_device_name_params params = {0};
+    BLUETOOTH_FIND_RADIO_PARAMS find_params = {0};
+    HBLUETOOTH_RADIO_FIND radio_find;
+    DWORD bytes, ret = ERROR_NOT_FOUND;
+    HANDLE radio;
+
+    TRACE( "(%p)\n", device_info );
+
+    if (!device_info)
+        return ERROR_INVALID_PARAMETER;
+    if (device_info->dwSize != sizeof( *device_info ))
+        return ERROR_REVISION_MISMATCH;
+    TRACE( "address %s, name %s\n", debugstr_addr( device_info->Address.rgBytes ), debugstr_w( device_info->szName ) );
+
+    /* Only the name is updated, as Microsoft documents. Bluetooth names are UTF-8. */
+    params.address = RtlUlonglongByteSwap( device_info->Address.ullLong ) >> 16;
+    if (device_info->szName[0] &&
+        !WideCharToMultiByte( CP_UTF8, 0, device_info->szName, -1, params.name, sizeof( params.name ), NULL, NULL ))
+        return ERROR_INVALID_PARAMETER;
+
+    find_params.dwSize = sizeof( find_params );
+    if (!(radio_find = BluetoothFindFirstRadio( &find_params, &radio )))
+        return GetLastError() == ERROR_NO_MORE_ITEMS ? ERROR_NOT_FOUND : GetLastError();
+    do {
+        if (DeviceIoControl( radio, IOCTL_WINEBTH_RADIO_SET_DEVICE_NAME, &params, sizeof( params ), NULL, 0, &bytes,
+                             NULL ))
+            ret = ERROR_SUCCESS;
+        else if (GetLastError() != ERROR_NOT_FOUND)
+            ret = GetLastError();
+        CloseHandle( radio );
+    } while (ret == ERROR_NOT_FOUND && BluetoothFindNextRadio( radio_find, &radio ));
     BluetoothFindRadioClose( radio_find );
     return ret;
 }

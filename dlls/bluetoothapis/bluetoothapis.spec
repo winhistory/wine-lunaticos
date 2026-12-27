@@ -3,7 +3,7 @@
 @ stub BluetoothDisconnectDevice
 @ stdcall BluetoothEnableDiscovery(ptr long)
 @ stdcall BluetoothEnableIncomingConnections(ptr long)
-@ stub BluetoothEnumerateInstalledServices
+@ stdcall BluetoothEnumerateInstalledServices(ptr ptr ptr ptr)
 @ stub BluetoothEnumerateInstalledServicesEx
 @ stub BluetoothEnumerateLocalServices
 @ stub BluetoothFindBrowseGroupClose
@@ -65,7 +65,7 @@
 @ stdcall BluetoothSetServiceState(ptr ptr ptr long)
 @ stub BluetoothSetServiceStateEx
 @ stdcall BluetoothUnregisterAuthentication(long)
-@ stub BluetoothUpdateDeviceRecord
+@ stdcall BluetoothUpdateDeviceRecord(ptr)
 @ stub BthpCheckForUnsupportedGuid
 @ stub BthpCleanupBRDeviceNode
 @ stub BthpCleanupDeviceLocalServices

@@ -5,7 +5,7 @@
 @ stub BluetoothDisplayDeviceProperties
 @ stdcall BluetoothEnableDiscovery(ptr long) bthprops.cpl.BluetoothEnableDiscovery
 @ stdcall BluetoothEnableIncomingConnections(ptr long) bthprops.cpl.BluetoothEnableIncomingConnections
-@ stub BluetoothEnumerateInstalledServices
+@ stdcall BluetoothEnumerateInstalledServices(ptr ptr ptr ptr) bthprops.cpl.BluetoothEnumerateInstalledServices
 @ stub BluetoothFindBrowseGroupClose
 @ stub BluetoothFindClassIdClose
 @ stdcall -import BluetoothFindDeviceClose(ptr)
@@ -46,7 +46,7 @@
 @ stub BluetoothSelectDevices
 @ stub BluetoothSelectDevicesFree
 @ stub BluetoothSendAuthenticationResponse
-@ stub BluetoothSetServiceState
+@ stdcall BluetoothSetServiceState(ptr ptr ptr long) bthprops.cpl.BluetoothSetServiceState
 @ stdcall -import BluetoothUnregisterAuthentication(long)
-@ stub BluetoothUpdateDeviceRecord
+@ stdcall BluetoothUpdateDeviceRecord(ptr) bthprops.cpl.BluetoothUpdateDeviceRecord
 #@ stub CPlApplet

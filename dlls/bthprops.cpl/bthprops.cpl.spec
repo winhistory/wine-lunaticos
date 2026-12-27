@@ -7,7 +7,7 @@
 @ stub BluetoothDisplayDeviceProperties
 @ stdcall -import BluetoothEnableDiscovery(ptr long)
 @ stdcall -import BluetoothEnableIncomingConnections(ptr long)
-@ stub BluetoothEnumerateInstalledServices
+@ stdcall -import BluetoothEnumerateInstalledServices(ptr ptr ptr ptr)
 @ stub BluetoothEnumerateInstalledServicesEx
 @ stub BluetoothFindBrowseGroupClose
 @ stub BluetoothFindClassIdClose
@@ -56,7 +56,7 @@
 @ stub BluetoothSetLocalServiceInfo
 @ stdcall -import BluetoothSetServiceState(ptr ptr ptr long)
 @ stdcall -import BluetoothUnregisterAuthentication(long)
-@ stub BluetoothUpdateDeviceRecord
+@ stdcall -import BluetoothUpdateDeviceRecord(ptr)
 @ stub BthpEnableAllServices
 @ stub BthpFindPnpInfo
 @ stub BthpMapStatusToErr

@@ -37,6 +37,10 @@
 #define IOCTL_WINEBTH_RADIO_REMOVE_DEVICE      CTL_CODE(FILE_DEVICE_BLUETOOTH, 0xab, METHOD_BUFFERED, FILE_ANY_ACCESS)
 /* Connect or disconnect one of a paired device's services (profiles). */
 #define IOCTL_WINEBTH_RADIO_SET_SERVICE_STATE  CTL_CODE(FILE_DEVICE_BLUETOOTH, 0xac, METHOD_BUFFERED, FILE_ANY_ACCESS)
+/* Get the services (the UUIDs of its SDP records) that a paired device offers. */
+#define IOCTL_WINEBTH_RADIO_GET_DEVICE_SERVICES CTL_CODE(FILE_DEVICE_BLUETOOTH, 0xad, METHOD_BUFFERED, FILE_ANY_ACCESS)
+/* Set the name the local computer keeps for a paired device; an empty one gives back the device's own. */
+#define IOCTL_WINEBTH_RADIO_SET_DEVICE_NAME    CTL_CODE(FILE_DEVICE_BLUETOOTH, 0xae, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 /* Get all primary GATT services for the LE device. */
 #define IOCTL_WINEBTH_LE_DEVICE_GET_GATT_SERVICES CTL_CODE(FILE_DEVICE_BLUETOOTH, 0xc0, METHOD_BUFFERED, FILE_ANY_ACCESS)
@@ -75,6 +79,20 @@ struct winebth_radio_set_service_state_params
     BTH_ADDR address;
     GUID service;
     unsigned int enable : 1;
+};
+
+struct winebth_radio_get_device_services_params
+{
+    /* In: the device. Out: how many services it offers, and as many of them as fit. */
+    BTH_ADDR address;
+    ULONG count;
+    GUID services[0];
+};
+
+struct winebth_radio_set_device_name_params
+{
+    BTH_ADDR address;
+    CHAR name[BTH_MAX_NAME_SIZE]; /* UTF-8 */
 };
 
 struct winebth_radio_send_auth_response_params
