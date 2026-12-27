@@ -109,6 +109,7 @@ struct dos_drive
     struct volume        *volume;      /* volume for this drive */
     int                   drive;       /* drive letter (0 = A: etc.) */
     struct mount_point   *mount;       /* DosDevices mount point */
+    BOOL                  announced;   /* WM_DEVICECHANGE has told of its arrival */
 };
 
 static struct list drives_list = LIST_INIT(drives_list);
@@ -136,7 +137,7 @@ static const GUID *get_default_uuid( int letter )
 }
 
 /* send notification about a change to a given drive */
-static void send_notify( int drive, int code )
+static void send_notify( int drive, int code, int flags )
 {
     DEV_BROADCAST_VOLUME info;
 
@@ -144,7 +145,7 @@ static void send_notify( int drive, int code )
     info.dbcv_devicetype = DBT_DEVTYP_VOLUME;
     info.dbcv_reserved   = 0;
     info.dbcv_unitmask   = 1 << drive;
-    info.dbcv_flags      = DBTF_MEDIA;
+    info.dbcv_flags      = flags;
     BroadcastSystemMessageW( BSF_FORCEIFHUNG|BSF_QUERY, NULL,
                              WM_DEVICECHANGE, code, (LPARAM)&info );
 }
@@ -815,6 +816,7 @@ static NTSTATUS create_dos_device( struct volume *volume, const char *udi, int l
     if (!(drive = malloc( sizeof(*drive) ))) return STATUS_NO_MEMORY;
     drive->drive = letter;
     drive->mount = NULL;
+    drive->announced = FALSE;
 
     if (volume)
     {
@@ -1281,7 +1283,7 @@ NTSTATUS add_dos_device( int letter, const char *udi, const char *unix_device,
     NTSTATUS status = STATUS_SUCCESS;
     struct dos_drive *drive, *next;
     struct volume *volume;
-    int notify = -1;
+    int notify = -1, event = 0, flags = 0;
     char dosdev[] = "a::";
 
     EnterCriticalSection( &device_section );
@@ -1332,6 +1334,25 @@ found:
         struct set_dosdev_symlink_params params = { dosdev, mount_point };
         MOUNTMGR_CALL( set_dosdev_symlink, &params );
     }
+    /* A volume arrives when it can be read: once, when it gets a mount point,
+     * and it is gone when it loses it. The first time, the drive itself arrives;
+     * afterwards the change is to what is in it (DBTF_MEDIA). */
+    if (udi)
+    {
+        const char *old = volume->unix_mount;
+
+        if (mount_point && (!old || strcmp( mount_point, old )))
+        {
+            event = DBT_DEVICEARRIVAL;
+            flags = drive->announced ? DBTF_MEDIA : 0;
+            drive->announced = TRUE;
+        }
+        else if (!mount_point && old)
+        {
+            event = DBT_DEVICEREMOVECOMPLETE;
+            flags = DBTF_MEDIA;
+        }
+    }
     set_volume_info( volume, drive, unix_device, mount_point, type, guid, label, NULL );
 
     TRACE( "added device %c: udi %s for %s on %s type %u\n",
@@ -1354,13 +1375,13 @@ found:
         RegCloseKey( hkey );
     }
 
-    if (udi) notify = drive->drive;
+    if (event) notify = drive->drive;
     if (scsi_info) create_scsi_entry( volume, scsi_info );
 
 done:
     if (volume) release_volume( volume );
     LeaveCriticalSection( &device_section );
-    if (notify != -1) send_notify( notify, DBT_DEVICEARRIVAL );
+    if (notify != -1) send_notify( notify, event, flags );
     return status;
 }
 
@@ -1398,14 +1419,17 @@ NTSTATUS remove_dos_device( int letter, const char *udi )
             RegCloseKey( hkey );
         }
 
-        if (udi && drive->volume->unix_mount) notify = drive->drive;
+        /* The letter goes: also for a volume that was unmounted first. */
+        if (udi) notify = drive->drive;
 
         delete_dos_device( drive );
         status = STATUS_SUCCESS;
         break;
     }
     LeaveCriticalSection( &device_section );
-    if (notify != -1) send_notify( notify, DBT_DEVICEREMOVECOMPLETE );
+    /* Without DBTF_MEDIA: the drive is gone, not only what was in it. XP's
+     * Explorer keeps the drive otherwise. */
+    if (notify != -1) send_notify( notify, DBT_DEVICEREMOVECOMPLETE, 0 );
     return status;
 }
 
