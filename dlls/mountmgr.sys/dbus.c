@@ -371,7 +371,8 @@ static void udisks2_get_drive_info( const char *drive_name, DBusMessageIter *dic
 
 /* find the encrypted device an unlocked one is on, and get its drive and hints */
 static BOOL udisks2_get_backing_info( const char *backing_name, DBusMessageIter *dict,
-                                      const char **drive, int *hint_system, int *hint_ignore )
+                                      const char **drive, const char **backing_device,
+                                      int *hint_system, int *hint_ignore )
 {
     DBusMessageIter iter, backing, variant;
     const char *name;
@@ -388,6 +389,8 @@ static BOOL udisks2_get_backing_info( const char *backing_name, DBusMessageIter 
             {
                 if (!strcmp( name, "Drive" ))
                     p_dbus_message_iter_get_basic( &variant, drive );
+                else if (!strcmp( name, "Device" ))
+                    *backing_device = udisks2_string_from_array( &variant );
                 else if (!strcmp( name, "HintSystem" ))
                     p_dbus_message_iter_get_basic( &variant, hint_system );
                 else if (!strcmp( name, "HintIgnore" ))
@@ -414,7 +417,7 @@ static void udisks2_add_device( const char *udi, DBusMessageIter *dict, DBusMess
     const char *iface, *name;
     int removable = FALSE, hint_ignore = FALSE, hint_system = FALSE;
     enum device_type drive_type = DEVICE_UNKNOWN;
-    struct hotplug_info hotplug = { "", NULL, NULL, NULL, NULL };
+    struct hotplug_info hotplug = { NULL, NULL, "", NULL, NULL, NULL, NULL };
     dbus_uint64_t size = 0;
     BOOL stick, has_filesystem = FALSE;
 
@@ -478,7 +481,7 @@ static void udisks2_add_device( const char *udi, DBusMessageIter *dict, DBusMess
         /* An unlocked encrypted device belongs to no drive, and UDisks2 calls it
          * a system device: the encrypted device it is on says what it is. When
          * that one is gone, the drive was pulled out. */
-        if (!udisks2_get_backing_info( crypto, dict, &drive, &hint_system, &hint_ignore ))
+        if (!udisks2_get_backing_info( crypto, dict, &drive, &hotplug.backing, &hint_system, &hint_ignore ))
         {
             TRACE( "no drive for %s: %s is gone\n", debugstr_a(udi), debugstr_a(crypto) );
             udisks_removed_device( udi );
@@ -522,6 +525,7 @@ static void udisks2_add_device( const char *udi, DBusMessageIter *dict, DBusMess
             return;
         }
         if (drive_type == DEVICE_UNKNOWN) drive_type = DEVICE_HARDDISK;
+        hotplug.drive = drive;
         hotplug.fs_type = type;
     }
     if (device)
@@ -536,7 +540,7 @@ static void udisks2_add_device( const char *udi, DBusMessageIter *dict, DBusMess
 /* UDisks2 is almost, but not quite, entirely unlike UDisks.
  * It would have been easy to make it backwards compatible, but where would be the fun in that?
  */
-static BOOL udisks2_add_devices( const char *changed )
+static BOOL udisks2_add_devices( const char *changed, BOOL mapped_only )
 {
     DBusMessage *request, *reply;
     DBusMessageIter dict, iter, block;
@@ -566,6 +570,7 @@ static BOOL udisks2_add_devices( const char *changed )
         {
             if (!starts_with( udi, "/org/freedesktop/UDisks2/block_devices/" )) continue;
             if (changed && strcmp( changed, udi )) continue;
+            if (mapped_only && !starts_with( udi, "/org/freedesktop/UDisks2/block_devices/dm_2d" )) continue;
             udisks2_add_device( udi, &dict, &block );
         }
     }
@@ -603,18 +608,21 @@ static DBusHandlerResult udisks_filter( DBusConnection *ctx, DBusMessage *msg, v
              p_dbus_message_get_args( msg, &error, DBUS_TYPE_OBJECT_PATH, &path, DBUS_TYPE_INVALID ))
     {
         TRACE( "added %s\n", wine_dbgstr_a(path) );
-        udisks2_add_devices( path );
+        udisks2_add_devices( path, FALSE );
     }
     else if (p_dbus_message_is_signal( msg, "org.freedesktop.DBus.ObjectManager", "InterfacesRemoved" ) &&
              p_dbus_message_get_args( msg, &error, DBUS_TYPE_OBJECT_PATH, &path, DBUS_TYPE_INVALID ))
     {
         udisks_removed_device( path );
+        /* What was unlocked on it goes with it. UDisks2 says nothing of that
+         * one while a program keeps it from being closed. */
+        if (starts_with( path, "/org/freedesktop/UDisks2/block_devices/" )) udisks2_add_devices( NULL, TRUE );
     }
     else if (p_dbus_message_is_signal( msg, "org.freedesktop.DBus.Properties", "PropertiesChanged" ))
     {
         const char *udi = p_dbus_message_get_path( msg );
         TRACE( "changed %s\n", wine_dbgstr_a(udi) );
-        udisks2_add_devices( udi );
+        udisks2_add_devices( udi, FALSE );
     }
     else TRACE( "ignoring message type=%d path=%s interface=%s method=%s\n",
                 p_dbus_message_get_type( msg ), p_dbus_message_get_path( msg ),
@@ -656,7 +664,7 @@ void run_dbus_loop(void)
     p_dbus_connection_add_filter( connection, udisks_filter, NULL, NULL );
     p_dbus_bus_add_match( connection, udisks2_match_interfaces, &error );
     p_dbus_bus_add_match( connection, udisks2_match_properties, &error );
-    if (udisks2_add_devices( NULL )) goto found;
+    if (udisks2_add_devices( NULL, FALSE )) goto found;
     p_dbus_bus_remove_match( connection, udisks2_match_interfaces, &error );
     p_dbus_bus_remove_match( connection, udisks2_match_properties, &error );
 

@@ -170,6 +170,8 @@ void queue_device_op( enum device_op op, const char *udi, const char *device,
     ADD_STR(label);
     if (hotplug)
     {
+        ADD_STR_FROM(hotplug.drive, hotplug->drive);
+        ADD_STR_FROM(hotplug.backing, hotplug->backing);
         ADD_STR_FROM(hotplug.bus, hotplug->bus);
         ADD_STR_FROM(hotplug.vendor, hotplug->vendor);
         ADD_STR_FROM(hotplug.product, hotplug->product);
@@ -214,6 +216,8 @@ static NTSTATUS dequeue_device_op( void *args )
     if (dst->mount_point) dst->mount_point = (char *)dst + (src->mount_point - (char *)src);
     if (dst->serial) dst->serial = (char *)dst + (src->serial - (char *)src);
     if (dst->label) dst->label = (char *)dst + (src->label - (char *)src);
+    if (dst->hotplug.drive) dst->hotplug.drive = (char *)dst + (src->hotplug.drive - (char *)src);
+    if (dst->hotplug.backing) dst->hotplug.backing = (char *)dst + (src->hotplug.backing - (char *)src);
     if (dst->hotplug.bus) dst->hotplug.bus = (char *)dst + (src->hotplug.bus - (char *)src);
     if (dst->hotplug.vendor) dst->hotplug.vendor = (char *)dst + (src->hotplug.vendor - (char *)src);
     if (dst->hotplug.product) dst->hotplug.product = (char *)dst + (src->hotplug.product - (char *)src);

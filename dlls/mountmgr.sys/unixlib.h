@@ -32,6 +32,8 @@ enum device_op
  * reader (from UDisks2). bus is NULL for every other device. */
 struct hotplug_info
 {
+    const char *drive;    /* UDisks2's object path of the drive, the same for its partitions */
+    const char *backing;  /* of an unlocked encrypted device, the device node it is on */
     const char *bus;      /* "usb", "sdio" or "" */
     const char *vendor;
     const char *product;
