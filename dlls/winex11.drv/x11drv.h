@@ -717,6 +717,7 @@ struct x11drv_win_data
     unsigned long net_wm_icon_serial;  /* serial of last pending _NET_WM_ICON request */
     unsigned long state_locks;         /* X11 state requests lock while updating win32 state */
     BOOL preserve_no_redraw;          /* opt-in popup shown without redrawing */
+    BOOL show_through;                /* opt-in popup: no X background */
     Window shadows[2];                /* opt-in drop shadow windows: right and bottom, or one for a region */
     BOOL shadow_pending;              /* mapped before its class asked for the shadow */
     RECT no_redraw_rect;              /* pending raw visible rectangle */

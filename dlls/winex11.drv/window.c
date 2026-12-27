@@ -545,7 +545,7 @@ static int get_window_attributes( struct x11drv_win_data *data, XSetWindowAttrib
     attr->bit_gravity       = NorthWestGravity;
     attr->backing_store     = NotUseful;
     attr->border_pixel      = 0;
-    if (data->preserve_no_redraw) attr->background_pixmap = None;
+    if (data->preserve_no_redraw || data->show_through) attr->background_pixmap = None;
     attr->event_mask        = (ExposureMask | KeyPressMask | KeyReleaseMask |
                                FocusChangeMask | KeymapStateMask | StructureNotifyMask | PropertyChangeMask);
     /* for transparent windows, exclude mouse events to allow mouse pass-through */
@@ -553,7 +553,7 @@ static int get_window_attributes( struct x11drv_win_data *data, XSetWindowAttrib
                                                               ButtonReleaseMask | EnterWindowMask);
 
     return (CWSaveUnder | CWColormap | CWBorderPixel |
-            (data->preserve_no_redraw ? CWBackPixmap : 0) |
+            (data->preserve_no_redraw || data->show_through ? CWBackPixmap : 0) |
             CWEventMask | CWBitGravity | CWBackingStore);
 }
 
@@ -3647,12 +3647,28 @@ BOOL X11DRV_WindowPosChanging( HWND hwnd, UINT swp_flags, BOOL shaped, const str
     data->no_redraw_rect = rects->visible;
     if (!(NtUserGetWindowLongW( hwnd, GWL_STYLE ) & WS_POPUP) ||
         (NtUserGetWindowLongW( hwnd, GWL_EXSTYLE ) & WS_EX_LAYERED))
+    {
         data->preserve_no_redraw = FALSE;
+        /* win4wine: a top-level window that the window manager maps again (a
+         * window restored by Show Desktop or from the taskbar) shows the
+         * screen rather than an X background of black until its surface is
+         * drawn: Notepad flashed black as Win+D brought it back. */
+        data->show_through = win4wine_external_shell() &&
+            !(NtUserGetWindowLongW( hwnd, GWL_EXSTYLE ) & WS_EX_LAYERED) &&
+            NtUserGetAncestor( hwnd, GA_PARENT ) == NtUserGetDesktopWindow();
+    }
     else if (swp_flags & SWP_SHOWWINDOW)
         /* A popup whose class has no background brush never erases what lies
          * under it either; XP's shut down screen reads that back to dim it. */
         data->preserve_no_redraw = win4wine_external_shell() &&
             ((swp_flags & SWP_NOREDRAW) || !NtUserGetClassLongPtrW( hwnd, GCLP_HBRBACKGROUND ));
+
+    /* win4wine: until a popup just shown has painted (win32u holds its surface
+     * back), the screen shows through it rather than an X background of black:
+     * XP's Show Desktop covers the screen with such a window, which flashed. */
+    if ((NtUserGetWindowLongW( hwnd, GWL_STYLE ) & WS_POPUP) &&
+        !(NtUserGetWindowLongW( hwnd, GWL_EXSTYLE ) & WS_EX_LAYERED) && (swp_flags & SWP_SHOWWINDOW))
+        data->show_through = win4wine_external_shell();
 
     ret = !!data->whole_window; /* use default surface if we don't have a window */
     release_win_data( data );

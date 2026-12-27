@@ -50,6 +50,20 @@ struct dce
 
 static struct list dce_list = LIST_INIT(dce_list);
 
+static BOOL get_update_flags( HWND hwnd, HWND *child, UINT *flags );
+
+/* win4wine: the surfaces of top-level windows just shown, kept off the screen
+ * until the window and its children have painted, for at most HOLD_MS. */
+#define HELD_SURFACES 8
+#define HOLD_MS 300
+static struct
+{
+    struct window_surface *surface;  /* compared only, never used */
+    HWND hwnd;
+    DWORD until;
+} held_surfaces[HELD_SURFACES];
+static pthread_mutex_t held_surfaces_lock = PTHREAD_MUTEX_INITIALIZER;
+
 #define DCE_CACHE_SIZE 64
 
 static struct list window_surfaces = LIST_INIT( window_surfaces );
@@ -615,6 +629,64 @@ void window_surface_unlock( struct window_surface *surface )
     pthread_mutex_unlock( &surface->mutex );
 }
 
+/*******************************************************************
+ *           hold_window_surface
+ *
+ * win4wine: keep the surface of top-level window HWND, just shown, off the
+ * screen until the window has painted. A new surface starts white, and the
+ * first flush (an idle wait, or 50 ms of work) came while XP's Start menu was
+ * still painting its children: it showed as a white box for about 100 ms on
+ * an Atom N550. Windows shows such a window once it has painted.
+ */
+void hold_window_surface( struct window_surface *surface, HWND hwnd )
+{
+    DWORD now = NtGetTickCount();
+    unsigned int i, slot = HELD_SURFACES;
+
+    pthread_mutex_lock( &held_surfaces_lock );
+    for (i = 0; i < HELD_SURFACES; i++)
+    {
+        if (held_surfaces[i].surface == surface) { slot = i; break; }
+        if (slot == HELD_SURFACES && (!held_surfaces[i].surface || (int)(now - held_surfaces[i].until) >= 0))
+            slot = i;
+    }
+    if (slot < HELD_SURFACES)
+    {
+        held_surfaces[slot].surface = surface;
+        held_surfaces[slot].hwnd = hwnd;
+        held_surfaces[slot].until = now + HOLD_MS;
+    }
+    pthread_mutex_unlock( &held_surfaces_lock );
+}
+
+/* Whether SURFACE is held: its window or a child still has to paint. */
+static BOOL surface_held( struct window_surface *surface )
+{
+    DWORD now = NtGetTickCount();
+    unsigned int i;
+    HWND hwnd = 0;
+    UINT flags;
+
+    pthread_mutex_lock( &held_surfaces_lock );
+    for (i = 0; i < HELD_SURFACES; i++)
+    {
+        if (held_surfaces[i].surface != surface) continue;
+        if ((int)(now - held_surfaces[i].until) < 0) hwnd = held_surfaces[i].hwnd;
+        else held_surfaces[i].surface = NULL;
+        break;
+    }
+    pthread_mutex_unlock( &held_surfaces_lock );
+    if (!hwnd) return FALSE;
+
+    flags = UPDATE_NONCLIENT | UPDATE_PAINT | UPDATE_ALLCHILDREN;
+    if (get_update_flags( hwnd, NULL, &flags ) && (flags & (UPDATE_NONCLIENT | UPDATE_PAINT))) return TRUE;
+
+    pthread_mutex_lock( &held_surfaces_lock );
+    if (i < HELD_SURFACES && held_surfaces[i].surface == surface) held_surfaces[i].surface = NULL;
+    pthread_mutex_unlock( &held_surfaces_lock );
+    return FALSE;
+}
+
 void window_surface_flush( struct window_surface *surface )
 {
     char color_buf[FIELD_OFFSET( BITMAPINFO, bmiColors[256] )];
@@ -624,6 +696,9 @@ void window_surface_flush( struct window_surface *surface )
     RECT dirty = surface->rect, bounds;
     BOOL flushed = FALSE;
     void *color_bits;
+
+    /* the bounds stay dirty, for the flush after its paint */
+    if (win4wine_external_shell() && surface_held( surface )) return;
 
     window_surface_lock( surface );
 
