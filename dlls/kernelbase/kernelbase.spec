@@ -1470,7 +1470,7 @@
 @ stdcall SetCurrentDirectoryA(str)
 @ stdcall SetCurrentDirectoryW(wstr)
 @ stdcall SetDefaultDllDirectories(long)
-# @ stub SetDynamicTimeZoneInformation
+@ stdcall SetDynamicTimeZoneInformation(ptr)
 @ stdcall SetEndOfFile(long)
 @ stdcall SetEnvironmentStringsA(str)
 @ stdcall SetEnvironmentStringsW(wstr)

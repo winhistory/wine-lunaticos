@@ -2530,11 +2530,26 @@ NTSTATUS WINAPI NtSetSystemTime( const LARGE_INTEGER *new, LARGE_INTEGER *old )
 {
     LARGE_INTEGER now;
     LONGLONG diff;
+    const char *helper = getenv( "WIN4WINE_SETTINGS" );
 
     NtQuerySystemTime( &now );
     if (old) *old = now;
     diff = new->QuadPart - now.QuadPart;
     if (diff > -TICKSPERSEC / 2 && diff < TICKSPERSEC / 2) return STATUS_SUCCESS;
+    /* win4wine: the session's settings helper sets the Linux clock. Date and Time
+     * Properties sets the clock to what it shows at each Apply, a second off at
+     * most: that is no change to ask the user's password for. */
+    if (helper && *helper)
+    {
+        LONGLONG ticks = new->QuadPart - (LONGLONG)(SECS_1601_TO_1970 * TICKSPERSEC);
+        char seconds[32], time_arg[] = "time", *argv[] = { (char *)helper, time_arg, seconds, NULL };
+
+        if (diff > -2 * TICKSPERSEC && diff < 2 * TICKSPERSEC) return STATUS_SUCCESS;
+        if (ticks < 0) return STATUS_INVALID_PARAMETER;
+        snprintf( seconds, sizeof(seconds), "%lld.%07lld", (long long)(ticks / TICKSPERSEC),
+                  (long long)(ticks % TICKSPERSEC) );
+        return __wine_unix_spawnvp( argv, TRUE ) ? STATUS_PRIVILEGE_NOT_HELD : STATUS_SUCCESS;
+    }
     ERR( "not allowed: difference %d ms\n", (int)(diff / 10000) );
     return STATUS_PRIVILEGE_NOT_HELD;
 }

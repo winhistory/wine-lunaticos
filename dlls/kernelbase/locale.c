@@ -36,6 +36,7 @@
 #include "winternl.h"
 #include "kernelbase.h"
 #include "wine/debug.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(nls);
 
@@ -5745,6 +5746,13 @@ DWORD WINAPI DECLSPEC_HOTPATCH GetDynamicTimeZoneInformation( DYNAMIC_TIME_ZONE_
         RtlLeaveCriticalSection( &tzname_section );
     }
 
+    /* win4wine: a zone without daylight saving time has no daylight name of its
+     * own, as XP returns it; XP's Date and Time Properties names the current
+     * zone by the daylight name unless it is in standard time. */
+    if (!info->DaylightDate.wMonth &&
+        (win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_REACTOS))
+        wcscpy( info->DaylightName, info->StandardName );
+
     NtQuerySystemTime( &now );
     return get_timezone_id( (TIME_ZONE_INFORMATION *)info, now, FALSE );
 }
@@ -7397,11 +7405,94 @@ BOOL WINAPI DECLSPEC_HOTPATCH SetThreadPreferredUILanguages( DWORD flags, PCZZWS
 }
 
 
+/* win4wine: the session's settings helper (WIN4WINE_SETTINGS), which makes the
+ * change on the Linux system, run with ARG and VALUE; whether it did. */
+static BOOL linux_setting( const char *arg, const WCHAR *value )
+{
+    char helper[1024], *utf8, *argv[4];
+    int len;
+    NTSTATUS status;
+
+    if (!GetEnvironmentVariableA( "WIN4WINE_SETTINGS", helper, sizeof(helper) ) || !helper[0]) return FALSE;
+    len = WideCharToMultiByte( CP_UTF8, 0, value, -1, NULL, 0, NULL, NULL );
+    if (!(utf8 = HeapAlloc( GetProcessHeap(), 0, len ))) return FALSE;
+    WideCharToMultiByte( CP_UTF8, 0, value, -1, utf8, len, NULL, NULL );
+    argv[0] = helper;
+    argv[1] = (char *)arg;
+    argv[2] = utf8;
+    argv[3] = NULL;
+    status = __wine_unix_spawnvp( argv, TRUE );
+    HeapFree( GetProcessHeap(), 0, utf8 );
+    return !status;
+}
+
+static BOOL settings_helper(void)
+{
+    char helper[8];
+    return GetEnvironmentVariableA( "WIN4WINE_SETTINGS", helper, sizeof(helper) ) > 0;
+}
+
+/* The key name of the registry's time zone that INFO is: XP's Date and Time
+ * passes a zone's Std name and its rules, without the key. */
+static BOOL time_zone_key( const TIME_ZONE_INFORMATION *info, WCHAR *key, DWORD size )
+{
+    HKEY zones, zone;
+    WCHAR name[128], std[64];
+    DWORD index, len, type;
+    BOOL found = FALSE;
+
+    if (RegOpenKeyExW( HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones", 0,
+                       KEY_READ, &zones )) return FALSE;
+    for (index = 0; !found; index++)
+    {
+        len = ARRAY_SIZE(name);
+        if (RegEnumKeyExW( zones, index, name, &len, NULL, NULL, NULL, NULL )) break;
+        if (RegOpenKeyExW( zones, name, 0, KEY_READ, &zone )) continue;
+        len = sizeof(std);
+        if (!RegQueryValueExW( zone, L"Std", NULL, &type, (BYTE *)std, &len ) && type == REG_SZ &&
+            !wcsncmp( std, info->StandardName, ARRAY_SIZE(info->StandardName) ) && wcslen( name ) < size)
+        {
+            lstrcpyW( key, name );
+            found = TRUE;
+        }
+        RegCloseKey( zone );
+    }
+    RegCloseKey( zones );
+    return found;
+}
+
 /***********************************************************************
  *	SetTimeZoneInformation   (kernelbase.@)
  */
 BOOL WINAPI DECLSPEC_HOTPATCH SetTimeZoneInformation( const TIME_ZONE_INFORMATION *info )
 {
+    WCHAR key[128];
+
+    /* win4wine: the Linux system's time zone. */
+    if (settings_helper())
+    {
+        if (time_zone_key( info, key, ARRAY_SIZE(key) ) && linux_setting( "timezone", key )) return TRUE;
+        SetLastError( ERROR_PRIVILEGE_NOT_HELD );
+        return FALSE;
+    }
+    return set_ntstatus( RtlSetTimeZoneInformation( (const RTL_TIME_ZONE_INFORMATION *)info ));
+}
+
+
+/***********************************************************************
+ *	SetDynamicTimeZoneInformation   (kernelbase.@)
+ */
+BOOL WINAPI DECLSPEC_HOTPATCH SetDynamicTimeZoneInformation( const DYNAMIC_TIME_ZONE_INFORMATION *info )
+{
+    /* win4wine: the Linux system's time zone, by the key the caller names. */
+    if (settings_helper())
+    {
+        if (info->TimeZoneKeyName[0] && linux_setting( "timezone", info->TimeZoneKeyName )) return TRUE;
+        if (!info->TimeZoneKeyName[0] &&
+            SetTimeZoneInformation( (const TIME_ZONE_INFORMATION *)info )) return TRUE;
+        SetLastError( ERROR_PRIVILEGE_NOT_HELD );
+        return FALSE;
+    }
     return set_ntstatus( RtlSetTimeZoneInformation( (const RTL_TIME_ZONE_INFORMATION *)info ));
 }
 

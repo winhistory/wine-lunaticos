@@ -1428,7 +1428,7 @@
 @ stdcall -import SetDefaultDllDirectories(long)
 @ stdcall SetDllDirectoryA(str)
 @ stdcall SetDllDirectoryW(wstr)
-# @ stub SetDynamicTimeZoneInformation
+@ stdcall -import SetDynamicTimeZoneInformation(ptr)
 @ stdcall -import SetEndOfFile(long)
 @ stdcall -import SetEnvironmentStringsA(str)
 @ stdcall -import SetEnvironmentStringsW(wstr)

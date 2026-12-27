@@ -32,6 +32,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <errno.h>
 #include <sys/time.h>
@@ -136,6 +137,7 @@
 #include "wine/asm.h"
 #include "unix_private.h"
 #include "wine/debug.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(ntdll);
 
@@ -3085,7 +3087,8 @@ static BOOL get_system_config_tz_info( RTL_DYNAMIC_TIME_ZONE_INFORMATION *tzi, i
     const char *str;
     int len;
 
-    if ((str = getenv( "TZ" )))
+    /* localtime_changed sets it to have the file read again */
+    if ((str = getenv( "TZ" )) && strcmp( str, ":/etc/localtime" ))
     {
         if (*str == ':') ++str;
         return get_tz_info_from_zoneinfo_name( tzi, str, year );
@@ -3112,6 +3115,34 @@ static LONG64 get_current_tz_bias(void)
     return ((LONG64)high << 32) | low;
 }
 
+
+/* win4wine: notice that the Linux system's time zone changed (Date and Time
+ * Properties through the session's settings helper): the C library reads
+ * /etc/localtime only once, unless TZ changes. */
+static int localtime_changed(void)
+{
+    static struct stat last;
+    static int known, user_tz = -1, toggle;
+    struct stat st;
+
+    if (!getenv( "WIN4WINE_SETTINGS" )) return 0;
+    if (user_tz < 0) user_tz = getenv( "TZ" ) != NULL;
+    if (user_tz || lstat( "/etc/localtime", &st )) return 0;
+    if (known && st.st_ino == last.st_ino && st.st_mtime == last.st_mtime && st.st_ctime == last.st_ctime)
+        return 0;
+    last = st;
+    if (!known)
+    {
+        known = 1;
+        return 0;
+    }
+    toggle = !toggle;
+    if (toggle) setenv( "TZ", ":/etc/localtime", 1 );
+    else unsetenv( "TZ" );
+    tzset();
+    return 1;
+}
+
 static void get_timezone_info( RTL_DYNAMIC_TIME_ZONE_INFORMATION *tzi )
 {
     static RTL_DYNAMIC_TIME_ZONE_INFORMATION cached_tzi;
@@ -3124,6 +3155,7 @@ static void get_timezone_info( RTL_DYNAMIC_TIME_ZONE_INFORMATION *tzi )
 
     mutex_lock( &timezone_mutex );
 
+    if (localtime_changed()) current_year = -1;
     year_start = time(NULL);
     tm = gmtime(&year_start);
     bias = (LONG)(mktime(tm) - year_start) / 60;
@@ -3231,13 +3263,19 @@ static void get_timezone_info( RTL_DYNAMIC_TIME_ZONE_INFORMATION *tzi )
     {
         if (match_tz_info( tzi, &reg_tzi ))
         {
-            cached_tzi = *tzi = reg_tzi;
-            mutex_unlock( &timezone_mutex );
-            return;
+            *tzi = reg_tzi;
+            goto done;
         }
         WARN( "System config TZ info didn't match guessed parameters, falling back to search.\n" );
     }
     find_reg_tz_info(tzi, current_year + 1900);
+done:
+    /* win4wine: a zone without daylight saving time has no daylight bias, as
+     * XP returns it (the registry's TZI keeps -60). kernelbase's
+     * GetDynamicTimeZoneInformation gives it no daylight name either. */
+    if (!tzi->DaylightDate.wMonth &&
+        (win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_REACTOS))
+        tzi->DaylightBias = 0;
     cached_tzi = *tzi;
     mutex_unlock( &timezone_mutex );
 }
