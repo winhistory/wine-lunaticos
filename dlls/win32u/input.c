@@ -36,6 +36,7 @@
 #include "wine/server.h"
 #include "wine/debug.h"
 #include "kbd.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(win);
 WINE_DECLARE_DEBUG_CHANNEL(keyboard);
@@ -2229,6 +2230,11 @@ BOOL set_active_window( HWND hwnd, HWND *prev, BOOL mouse, BOOL focus, DWORD new
     if (previous == hwnd)
     {
         if (prev) *prev = hwnd;
+        /* win4wine: activated before it had the foreground (a hidden window,
+         * see NtUserSetFocus), it has painted itself inactive */
+        if (hwnd && win4wine_external_shell() && !(win_get_flags( hwnd ) & WIN_NCACTIVATED) &&
+            hwnd == NtUserGetForegroundWindow())
+            send_message( hwnd, WM_NCACTIVATE, TRUE, 0 );
         goto done;
     }
 
@@ -2399,7 +2405,12 @@ HWND WINAPI NtUserSetFocus( HWND hwnd )
         if (call_hooks( WH_CBT, HCBT_SETFOCUS, (WPARAM)hwnd, (LPARAM)previous, 0 )) return 0;
 
         /* activate hwndTop if needed. */
-        if (!(active = get_active_window()) && !set_foreground_window( hwndTop, FALSE, FALSE )) return 0;
+        /* win4wine: a hidden window does not take the foreground: Windows
+         * activates it in its own thread only. ReactOS's tray thread focused
+         * its hidden dialog at startup and took the keyboard from the desktop. */
+        if (!(active = get_active_window()) &&
+            !(win4wine_external_shell() && !(get_window_long( hwndTop, GWL_STYLE ) & WS_VISIBLE)) &&
+            !set_foreground_window( hwndTop, FALSE, FALSE )) return 0;
         if (hwndTop != active)
         {
             if (!set_active_window( hwndTop, NULL, FALSE, FALSE, 0 )) return 0;
@@ -2462,11 +2473,16 @@ BOOL set_foreground_window( HWND hwnd, BOOL mouse, BOOL internal )
         else if (send_msg_new)  /* old window belongs to us but new one to other thread */
             ret = set_active_window( 0, NULL, mouse, TRUE, new_thread_id );
 
+        /* win4wine: the message carries when it was sent (see WM_WINE_SETACTIVEWINDOW) */
         if (send_msg_new)  /* new window belongs to other thread */
-            NtUserMessageCall( hwnd, WM_WINE_SETACTIVEWINDOW, (WPARAM)hwnd, 0,
+            NtUserMessageCall( hwnd, WM_WINE_SETACTIVEWINDOW, (WPARAM)hwnd,
+                               win4wine_external_shell() ? NtGetTickCount() | 1 : 0,
                                0, NtUserSendNotifyMessage, FALSE );
         else  /* new window belongs to us */
+        {
             ret = set_active_window( hwnd, NULL, mouse, TRUE, 0 );
+            get_user_thread_info()->foreground_time = NtGetTickCount() | 1;
+        }
     }
     return ret;
 }

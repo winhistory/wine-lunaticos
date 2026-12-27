@@ -2216,7 +2216,17 @@ static LRESULT handle_internal_message( HWND hwnd, UINT msg, WPARAM wparam, LPAR
         HWND prev;
 
         if (!wparam && get_window_thread( NtUserGetForegroundWindow(), NULL ) == GetCurrentThreadId()) return 0;
-        if (!set_active_window( (HWND)wparam, &prev, FALSE, TRUE, lparam )) return 0;
+        /* win4wine: another thread made the window the foreground window (at the time in
+         * lparam), but this thread got to the message only after it had made one of its
+         * own windows the foreground window (as Windows 7's jump list, shown meanwhile);
+         * activating the window now would deactivate that newer one. */
+        if (wparam && lparam && win4wine_external_shell() &&
+            (int)(get_user_thread_info()->foreground_time - (DWORD)lparam) > 0)
+        {
+            TRACE( "%p: the thread made another window the foreground window since\n", (HWND)wparam );
+            return 0;
+        }
+        if (!set_active_window( (HWND)wparam, &prev, FALSE, TRUE, wparam ? 0 : lparam )) return 0;
         return (LRESULT)prev;
     }
     case WM_WINE_KEYBOARD_LL_HOOK:
