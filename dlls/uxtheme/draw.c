@@ -153,8 +153,7 @@ static BOOL external_shell_taskbar_background(HWND hwnd, HDC dc, const RECT *cli
  */
 HRESULT WINAPI DrawThemeParentBackground(HWND hwnd, HDC hdc, RECT *prc)
 {
-    RECT rt;
-    POINT org;
+    POINT org, origin = {0, 0};
     HWND hParent;
     HRGN clip = NULL;
     int hasClip = -1;
@@ -165,9 +164,6 @@ HRESULT WINAPI DrawThemeParentBackground(HWND hwnd, HDC hdc, RECT *prc)
     if(!hParent)
         return S_OK;
     if(prc) {
-        rt = *prc;
-        MapWindowPoints(hwnd, hParent, (LPPOINT)&rt, 2);
-
         clip = CreateRectRgn(0,0,1,1);
         hasClip = GetClipRgn(hdc, clip);
         if(hasClip == -1)
@@ -175,12 +171,11 @@ HRESULT WINAPI DrawThemeParentBackground(HWND hwnd, HDC hdc, RECT *prc)
         else
             IntersectClipRect(hdc, prc->left, prc->top, prc->right, prc->bottom);
     }
-    else {
-        GetClientRect(hwnd, &rt);
-        MapWindowPoints(hwnd, hParent, (LPPOINT)&rt, 2);
-    }
 
-    OffsetViewportOrgEx(hdc, -rt.left, -rt.top, &org);
+    /* The parent paints at the child's position; the rectangle, in the
+     * child's coordinates, only clips (tests/theme-parent-background.c on XP). */
+    MapWindowPoints(hwnd, hParent, &origin, 1);
+    OffsetViewportOrgEx(hdc, -origin.x, -origin.y, &org);
 
     SendMessageW(hParent, WM_ERASEBKGND, (WPARAM)hdc, 0);
     SendMessageW(hParent, WM_PRINTCLIENT, (WPARAM)hdc, PRF_CLIENT);
