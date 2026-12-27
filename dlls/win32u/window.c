@@ -4714,6 +4714,39 @@ HWND get_next_active_window( HWND hwnd, BOOL popups )
     return hwnd_to;
 }
 
+/* win4wine: whether HWND is the first visible top-level window that is not
+ * topmost, the one that was active last */
+static BOOL is_top_window( HWND hwnd )
+{
+    HWND top;
+
+    for (top = get_window_relative( get_desktop_window(), GW_CHILD ); top;
+         top = get_window_relative( top, GW_HWNDNEXT ))
+    {
+        if (!(get_window_long( top, GWL_STYLE ) & WS_VISIBLE)) continue;
+        if (get_window_long( top, GWL_EXSTYLE ) & WS_EX_TOPMOST) continue;
+        return top == hwnd;
+    }
+    return FALSE;
+}
+
+/* win4wine: FROM_TASKBAR: the shell's taskbar has the foreground, as the user
+ * clicked the button of HWND there, and the next window takes it */
+static void activate_other_window_from( HWND hwnd, BOOL from_taskbar )
+{
+    HWND hwnd_to = get_next_active_window( hwnd, TRUE ), fg;
+
+    fg = NtUserGetForegroundWindow();
+    TRACE( "win = %p fg = %p\n", hwnd_to, fg );
+    if (!fg || hwnd == fg || from_taskbar)
+    {
+        /* win4wine: from the taskbar, this process does not have the foreground
+         * (nor the user's last input) to give: the system gives it, as Windows */
+        if (set_foreground_window( hwnd_to, FALSE, from_taskbar )) return;
+    }
+    if (NtUserSetActiveWindow( hwnd_to )) NtUserSetActiveWindow( 0 );
+}
+
 /*******************************************************************
  *         activate_other_window
  *
@@ -4721,15 +4754,7 @@ HWND get_next_active_window( HWND hwnd, BOOL popups )
  */
 static void activate_other_window( HWND hwnd )
 {
-    HWND hwnd_to = get_next_active_window( hwnd, TRUE ), fg;
-
-    fg = NtUserGetForegroundWindow();
-    TRACE( "win = %p fg = %p\n", hwnd_to, fg );
-    if (!fg || hwnd == fg)
-    {
-        if (set_foreground_window( hwnd_to, FALSE, FALSE )) return;
-    }
-    if (NtUserSetActiveWindow( hwnd_to )) NtUserSetActiveWindow( 0 );
+    activate_other_window_from( hwnd, FALSE );
 }
 
 /*******************************************************************
@@ -5312,6 +5337,23 @@ static BOOL show_window( HWND hwnd, INT cmd )
             NtUserNotifyWinEvent( EVENT_SYSTEM_MINIMIZESTART, hwnd, OBJID_WINDOW, 0 );
         else
             NtUserNotifyWinEvent( EVENT_SYSTEM_MINIMIZEEND, hwnd, OBJID_WINDOW, 0 );
+    }
+
+    /* win4wine: as on Windows, minimizing the active window activates the next
+     * window in the Z order (the taskbar button of the active window, its
+     * Minimize button); Wine left the minimized window active and the
+     * foreground window (or the taskbar), and with no other window activated
+     * nothing had the keyboard. */
+    if (win4wine_external_shell() && (cmd == SW_MINIMIZE || cmd == SW_FORCEMINIMIZE) &&
+        !(style & WS_MINIMIZE) && (new_style & WS_MINIMIZE) && !(new_style & WS_CHILD))
+    {
+        /* the click on the window's taskbar button may have given the taskbar
+         * the foreground first (the Wayland session's compositor focuses it):
+         * then the window on top of the others was the active one */
+        HWND fg = NtUserGetForegroundWindow(), taskman = get_taskman_window();
+        BOOL from_taskbar = fg && fg != hwnd && taskman && fg == NtUserGetAncestor( taskman, GA_ROOT ) &&
+                            is_top_window( hwnd );
+        if (hwnd == get_active_window() || from_taskbar) activate_other_window_from( hwnd, from_taskbar );
     }
 
     if (cmd == SW_HIDE)
