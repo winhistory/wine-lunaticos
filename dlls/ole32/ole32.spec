@@ -127,13 +127,21 @@
 @ stub GetHookInterface
 @ stdcall GetRunningObjectTable(long ptr)
 @ stdcall HACCEL_UserFree(ptr ptr) combase.HACCEL_UserFree
+@ stdcall -arch=win64 HACCEL_UserFree64(ptr ptr) combase.HACCEL_UserFree
 @ stdcall HACCEL_UserMarshal(ptr ptr ptr) combase.HACCEL_UserMarshal
+@ stdcall -arch=win64 HACCEL_UserMarshal64(ptr ptr ptr) combase.HACCEL_UserMarshal
 @ stdcall HACCEL_UserSize(ptr long ptr) combase.HACCEL_UserSize
+@ stdcall -arch=win64 HACCEL_UserSize64(ptr long ptr) combase.HACCEL_UserSize
 @ stdcall HACCEL_UserUnmarshal(ptr ptr ptr) combase.HACCEL_UserUnmarshal
+@ stdcall -arch=win64 HACCEL_UserUnmarshal64(ptr ptr ptr) combase.HACCEL_UserUnmarshal
 @ stdcall HBITMAP_UserFree(ptr ptr) combase.HBITMAP_UserFree
+@ stdcall -arch=win64 HBITMAP_UserFree64(ptr ptr) combase.HBITMAP_UserFree
 @ stdcall HBITMAP_UserMarshal(ptr ptr ptr) combase.HBITMAP_UserMarshal
+@ stdcall -arch=win64 HBITMAP_UserMarshal64(ptr ptr ptr) combase.HBITMAP_UserMarshal
 @ stdcall HBITMAP_UserSize(ptr long ptr) combase.HBITMAP_UserSize
+@ stdcall -arch=win64 HBITMAP_UserSize64(ptr long ptr) combase.HBITMAP_UserSize
 @ stdcall HBITMAP_UserUnmarshal(ptr ptr ptr) combase.HBITMAP_UserUnmarshal
+@ stdcall -arch=win64 HBITMAP_UserUnmarshal64(ptr ptr ptr) combase.HBITMAP_UserUnmarshal
 @ stdcall HBRUSH_UserFree(ptr ptr) combase.HBRUSH_UserFree
 @ stdcall HBRUSH_UserMarshal(ptr ptr ptr) combase.HBRUSH_UserMarshal
 @ stdcall HBRUSH_UserSize(ptr long ptr) combase.HBRUSH_UserSize
@@ -147,17 +155,29 @@
 @ stdcall HENHMETAFILE_UserSize(ptr long ptr)
 @ stdcall HENHMETAFILE_UserUnmarshal(ptr ptr ptr)
 @ stdcall HGLOBAL_UserFree(ptr ptr) combase.HGLOBAL_UserFree
+@ stdcall -arch=win64 HGLOBAL_UserFree64(ptr ptr) combase.HGLOBAL_UserFree
 @ stdcall HGLOBAL_UserMarshal(ptr ptr ptr) combase.HGLOBAL_UserMarshal
+@ stdcall -arch=win64 HGLOBAL_UserMarshal64(ptr ptr ptr) combase.HGLOBAL_UserMarshal
 @ stdcall HGLOBAL_UserSize(ptr long ptr) combase.HGLOBAL_UserSize
+@ stdcall -arch=win64 HGLOBAL_UserSize64(ptr long ptr) combase.HGLOBAL_UserSize
 @ stdcall HGLOBAL_UserUnmarshal(ptr ptr ptr) combase.HGLOBAL_UserUnmarshal
+@ stdcall -arch=win64 HGLOBAL_UserUnmarshal64(ptr ptr ptr) combase.HGLOBAL_UserUnmarshal
 @ stdcall HICON_UserFree(ptr ptr) combase.HICON_UserFree
+@ stdcall -arch=win64 HICON_UserFree64(ptr ptr) combase.HICON_UserFree
 @ stdcall HICON_UserMarshal(ptr ptr ptr) combase.HICON_UserMarshal
+@ stdcall -arch=win64 HICON_UserMarshal64(ptr ptr ptr) combase.HICON_UserMarshal
 @ stdcall HICON_UserSize(ptr long ptr) combase.HICON_UserSize
+@ stdcall -arch=win64 HICON_UserSize64(ptr long ptr) combase.HICON_UserSize
 @ stdcall HICON_UserUnmarshal(ptr ptr ptr) combase.HICON_UserUnmarshal
+@ stdcall -arch=win64 HICON_UserUnmarshal64(ptr ptr ptr) combase.HICON_UserUnmarshal
 @ stdcall HMENU_UserFree(ptr ptr) combase.HMENU_UserFree
+@ stdcall -arch=win64 HMENU_UserFree64(ptr ptr) combase.HMENU_UserFree
 @ stdcall HMENU_UserMarshal(ptr ptr ptr) combase.HMENU_UserMarshal
+@ stdcall -arch=win64 HMENU_UserMarshal64(ptr ptr ptr) combase.HMENU_UserMarshal
 @ stdcall HMENU_UserSize(ptr long ptr) combase.HMENU_UserSize
+@ stdcall -arch=win64 HMENU_UserSize64(ptr long ptr) combase.HMENU_UserSize
 @ stdcall HMENU_UserUnmarshal(ptr ptr ptr) combase.HMENU_UserUnmarshal
+@ stdcall -arch=win64 HMENU_UserUnmarshal64(ptr ptr ptr) combase.HMENU_UserUnmarshal
 @ stdcall HMETAFILEPICT_UserFree(ptr ptr)
 @ stdcall HMETAFILEPICT_UserMarshal(ptr ptr ptr)
 @ stdcall HMETAFILEPICT_UserSize(ptr long ptr)
@@ -171,9 +191,13 @@
 @ stdcall HPALETTE_UserSize(ptr long ptr) combase.HPALETTE_UserSize
 @ stdcall HPALETTE_UserUnmarshal(ptr ptr ptr) combase.HPALETTE_UserUnmarshal
 @ stdcall HWND_UserFree(ptr ptr) combase.HWND_UserFree
+@ stdcall -arch=win64 HWND_UserFree64(ptr ptr) combase.HWND_UserFree
 @ stdcall HWND_UserMarshal(ptr ptr ptr) combase.HWND_UserMarshal
+@ stdcall -arch=win64 HWND_UserMarshal64(ptr ptr ptr) combase.HWND_UserMarshal
 @ stdcall HWND_UserSize(ptr long ptr) combase.HWND_UserSize
+@ stdcall -arch=win64 HWND_UserSize64(ptr long ptr) combase.HWND_UserSize
 @ stdcall HWND_UserUnmarshal(ptr ptr ptr) combase.HWND_UserUnmarshal
+@ stdcall -arch=win64 HWND_UserUnmarshal64(ptr ptr ptr) combase.HWND_UserUnmarshal
 @ stdcall IIDFromString(wstr ptr) combase.IIDFromString
 @ stub I_RemoteMain
 @ stdcall IsAccelerator(long long ptr ptr)

@@ -10,14 +10,16 @@
 109 stub -noname DwmpOpenGraphicsStream
 110 stub -noname DwmpCloseGraphicsStream
 112 stub -noname DwmpSetGraphicsStreamTransformHint
-113 stub -noname DwmpActivateLivePreview
+113 stdcall -noname -arch=win64 DwmpActivateLivePreview()
+113 stub -noname -arch=win32 DwmpActivateLivePreview
 114 stub -noname DwmpQueryThumbnailType
 115 stub -noname DwmpStartupViaUserInit
 118 stub -noname DwmpGetAssessment
 119 stub -noname DwmpGetAssessmentUsage
 120 stub -noname DwmpSetAssessmentUsage
 121 stub -noname DwmpIsSessionDWM
-124 stub -noname DwmpRegisterThumbnail
+124 stdcall -noname -arch=win64 DwmpRegisterThumbnail()
+124 stub -noname -arch=win32 DwmpRegisterThumbnail
 125 stub DwmpDxBindSwapChain
 126 stub DwmpDxUnbindSwapChain
 127 stdcall -noname DwmpGetColorizationParameters(ptr)

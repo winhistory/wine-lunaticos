@@ -29,9 +29,28 @@
 #include "winuser.h"
 #include "dwmapi.h"
 #include "wine/debug.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(dwmapi);
 
+/* Windows 7's shell (w7-explorer.exe) in win4wine's session: as on Windows 7
+ * Basic, there is no desktop composition, so it chooses its basic looks (the
+ * taskbar's window list shows as "BasicMenuMode", not over glass). */
+static BOOL win7_shell_process(void)
+{
+    static int shell = -1;
+
+    if (shell < 0)
+    {
+        WCHAR path[MAX_PATH];
+        DWORD len = GetModuleFileNameW( NULL, path, MAX_PATH );
+        const WCHAR *name = path + len;
+
+        while (name > path && name[-1] != '\\' && name[-1] != '/') name--;
+        shell = win4wine_shell() == WIN4WINE_SHELL_WIN7 && !wcsicmp( name, L"w7-explorer.exe" );
+    }
+    return shell;
+}
 
 /**********************************************************************
  *           DwmIsCompositionEnabled         (DWMAPI.@)
@@ -46,6 +65,8 @@ HRESULT WINAPI DwmIsCompositionEnabled(BOOL *enabled)
         return E_INVALIDARG;
 
     *enabled = FALSE;
+    if (win7_shell_process())
+        return S_OK;
     version.dwOSVersionInfoSize = sizeof(version);
     if (!RtlGetVersion(&version))
         *enabled = (version.dwMajorVersion > 6 || (version.dwMajorVersion == 6 && version.dwMinorVersion >= 3));
@@ -384,4 +405,33 @@ HRESULT WINAPI DwmShowContact(DWORD pointer_id, enum DWM_SHOWCONTACT showcontact
 {
     FIXME("pointer_id %#lx, showcontact %#x stub\n", pointer_id, showcontact);
     return S_OK;
+}
+
+/**********************************************************************
+ *           DwmpActivateLivePreview         (DWMAPI.113)
+ *
+ * Windows 7's taskbar calls it (for example when the task list opens) to
+ * start or end a window preview. There is no desktop composition here, so
+ * there is no preview. Its arguments have no public description; on 64-bit
+ * the caller passes them in registers and removes them itself, so returning
+ * without reading them is safe.
+ */
+HRESULT WINAPI DwmpActivateLivePreview(void)
+{
+    TRACE( "\n" );
+    return S_OK;
+}
+
+/**********************************************************************
+ *           DwmpRegisterThumbnail         (DWMAPI.124)
+ *
+ * Windows 7's taskbar calls it for the thumbnail of a window when a button
+ * is pointed at or clicked. Without desktop composition there is no
+ * thumbnail; DwmRegisterThumbnail fails the same way. Its arguments have no
+ * public description and are not read (see DwmpActivateLivePreview).
+ */
+HRESULT WINAPI DwmpRegisterThumbnail(void)
+{
+    TRACE( "\n" );
+    return E_NOTIMPL;
 }

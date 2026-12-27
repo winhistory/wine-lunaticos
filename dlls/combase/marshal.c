@@ -28,6 +28,7 @@
 #include "combase_private.h"
 
 #include "wine/debug.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(ole);
 
@@ -291,6 +292,9 @@ static HRESULT WINAPI ftmarshaler_GetMarshalSizeMax(IMarshal *iface, REFIID riid
     return hr;
 }
 
+/* Marks in the marshaled data a pointer passed as it was given. */
+#define FTM_AS_GIVEN 0x77346d66
+
 static HRESULT WINAPI ftmarshaler_MarshalInterface(IMarshal *iface, IStream *stream, REFIID riid,
         void *pv, DWORD dest_context, void *pvDestContext, DWORD mshlflags)
 {
@@ -309,6 +313,17 @@ static HRESULT WINAPI ftmarshaler_MarshalInterface(IMarshal *iface, IStream *str
 
         data.value = 0;
         hr = IUnknown_QueryInterface((IUnknown *)pv, riid, (void **)&data.object);
+        if (FAILED(hr) && win4wine_shell() == WIN4WINE_SHELL_WIN7)
+        {
+            /* Windows 7's explorer registers in the global interface table
+             * interfaces of its own objects that their QueryInterface does
+             * not give (IBrowserProgressAggregator, opening a folder window);
+             * within the process the pointer is passed as it is. */
+            data.object = pv;
+            IUnknown_AddRef(data.object);
+            unknown_guid.Data1 = FTM_AS_GIVEN;
+            hr = S_OK;
+        }
         if (FAILED(hr))
             return hr;
 
@@ -353,7 +368,15 @@ static HRESULT WINAPI ftmarshaler_UnmarshalInterface(IMarshal *iface, IStream *s
     hr = IStream_Read(stream, &unknown_guid, sizeof(unknown_guid), NULL);
     if (hr != S_OK) return STG_E_READFAULT;
 
-    hr = IUnknown_QueryInterface(data.object, riid, ppv);
+    if (unknown_guid.Data1 == FTM_AS_GIVEN)
+    {
+        /* passed as it was given (see ftmarshaler_MarshalInterface) */
+        *ppv = data.object;
+        IUnknown_AddRef(data.object);
+        hr = S_OK;
+    }
+    else
+        hr = IUnknown_QueryInterface(data.object, riid, ppv);
     if (!(mshlflags & (MSHLFLAGS_TABLEWEAK | MSHLFLAGS_TABLESTRONG)))
         IUnknown_Release(data.object);
 
