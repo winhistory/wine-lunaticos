@@ -912,6 +912,19 @@ static BOOL server_set_class_info( HWND hwnd, INT offset, LONG_PTR newval, UINT 
     return ret;
 }
 
+static void get_class_icons( CLASS *class, HICON *icon, HICON *icon_small )
+{
+    struct object_lock lock = OBJECT_LOCK_INIT;
+    const class_shm_t *class_shm;
+
+    *icon = *icon_small = 0;
+    while (get_shared_class( class, &lock, &class_shm ) == STATUS_PENDING)
+    {
+        *icon = wine_server_get_ptr( class_shm->info.icon );
+        *icon_small = wine_server_get_ptr( class_shm->info.icon_small );
+    }
+}
+
 static ULONG_PTR set_class_long_size( HWND hwnd, INT offset, LONG_PTR newval, UINT size, BOOL ansi )
 {
     ULONG_PTR retval = 0;
@@ -947,19 +960,29 @@ static ULONG_PTR set_class_long_size( HWND hwnd, INT offset, LONG_PTR newval, UI
 
     if (offset == GCLP_HICON || offset == GCLP_HICONSM)
     {
-        struct object_lock lock = OBJECT_LOCK_INIT;
-        HICON icon = 0, icon_small = 0;
-        const class_shm_t *class_shm;
-        NTSTATUS status;
+        HICON icon, icon_small, icon_internal, cur_icon, cur_icon_small;
 
-        while ((status = get_shared_class( class, &lock, &class_shm )) == STATUS_PENDING)
+        get_class_icons( class, &icon, &icon_small );
+        release_class_ptr( class );
+
+        icon_internal = icon_small ? 0 : create_small_icon( icon );
+
+        if (!(class = get_class_ptr( hwnd, TRUE )))
         {
-            icon_small = wine_server_get_ptr( class_shm->info.icon_small );
-            icon = wine_server_get_ptr( class_shm->info.icon );
+            NtUserDestroyCursor( icon_internal, 0 );
+            return retval;
+        }
+        get_class_icons( class, &cur_icon, &cur_icon_small );
+        if (cur_icon != icon || cur_icon_small != icon_small)
+        {
+            /* another thread has set an icon since, and makes the small one for it */
+            release_class_ptr( class );
+            NtUserDestroyCursor( icon_internal, 0 );
+            return retval;
         }
 
         NtUserDestroyCursor( class->icon_internal, 0 );
-        class->icon_internal = icon_small ? 0 : create_small_icon( icon );
+        class->icon_internal = icon_internal;
         if (win4wine_external_shell())
         {
             ULONG_PTR old;

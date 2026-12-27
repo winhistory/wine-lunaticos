@@ -1074,6 +1074,7 @@ ULONG_PTR set_icon_param( HICON handle, const struct free_icon_params *params )
     return ret;
 }
 
+/* user32 may be called for the resource: not to be called with the user lock held */
 HICON create_small_icon( HICON handle )
 {
     struct cursoricon_frame frame = {0};
@@ -1083,6 +1084,11 @@ HICON create_small_icon( HICON handle )
     SIZE size;
 
     if (!handle) return 0;
+
+    /* the small image that the icon's resource has, as documented for WNDCLASSEX.hIconSm */
+    if ((icon = CopyImage( handle, IMAGE_ICON, get_system_metrics( SM_CXSMICON ),
+                           get_system_metrics( SM_CYSMICON ), LR_COPYFROMRESOURCE )))
+        return icon;
 
     desc.frames = &frame;
     frame.width = size.cx = get_system_metrics( SM_CXSMICON );
