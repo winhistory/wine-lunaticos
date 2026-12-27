@@ -95,7 +95,8 @@ struct user_entry
     USER32_CALLBACK_ENTRY(DragDropLeave) \
     USER32_CALLBACK_ENTRY(DragDropDrag) \
     USER32_CALLBACK_ENTRY(DragDropDrop) \
-    USER32_CALLBACK_ENTRY(DragDropPost)
+    USER32_CALLBACK_ENTRY(DragDropPost) \
+    USER32_CALLBACK_ENTRY(MenuTheme)
 
 enum
 {
@@ -588,6 +589,38 @@ struct draw_non_client_button_params
     RECT rect;
     BOOL down;
     BOOL grayed;
+};
+
+/* NtUserMenuTheme params: the menu parts of a version 4 visual style (win4wine) */
+enum menu_theme_op
+{
+    MENU_THEME_METRICS,
+    MENU_THEME_DRAW,
+};
+
+struct menu_theme_params
+{
+    UINT op;
+    HWND hwnd;
+    HDC hdc;
+    INT part;
+    INT state;
+    RECT rect;
+};
+
+/* MENU_THEME_METRICS result; margins as left, top, right, bottom */
+struct menu_theme_metrics
+{
+    SIZE check;               /* MENU_POPUPCHECK */
+    RECT check_margins;
+    RECT check_bg_margins;    /* MENU_POPUPCHECKBACKGROUND */
+    RECT item_margins;        /* MENU_POPUPITEM */
+    INT background_border;    /* MENU_POPUPBACKGROUND's border size */
+    SIZE separator;           /* MENU_POPUPSEPARATOR */
+    SIZE submenu;             /* MENU_POPUPSUBMENU */
+    RECT submenu_margins;
+    COLORREF popup_text[4];   /* MENU_POPUPITEM's text color by state */
+    COLORREF bar_text[6];     /* MENU_BARITEM's */
 };
 
 /* NtUserDrawScrollBar params */
