@@ -56,11 +56,11 @@
 @ stub CM_First_Range
 @ stub CM_Free_Log_Conf
 @ stub CM_Free_Log_Conf_Ex
-@ stub CM_Free_Log_Conf_Handle
+@ stdcall CM_Free_Log_Conf_Handle(ptr)
 @ stub CM_Free_Range_List
 @ stub CM_Free_Res_Des
 @ stub CM_Free_Res_Des_Ex
-@ stub CM_Free_Res_Des_Handle
+@ stdcall CM_Free_Res_Des_Handle(ptr)
 @ stub CM_Free_Resource_Conflict_Handle
 @ stdcall CM_Get_Child(ptr long long)
 @ stdcall CM_Get_Child_Ex(ptr long long ptr)
@@ -124,30 +124,30 @@
 @ stdcall CM_Get_Device_Interface_Property_ExW(wstr ptr ptr ptr ptr long ptr)
 @ stdcall CM_Get_Device_Interface_Property_KeysW(wstr ptr ptr long)
 @ stdcall CM_Get_Device_Interface_Property_Keys_ExW(wstr ptr ptr long ptr)
-@ stub CM_Get_First_Log_Conf
-@ stub CM_Get_First_Log_Conf_Ex
+@ stdcall CM_Get_First_Log_Conf(ptr long long)
+@ stdcall CM_Get_First_Log_Conf_Ex(ptr long long ptr)
 @ stub CM_Get_Global_State
 @ stub CM_Get_Global_State_Ex
 @ stub CM_Get_HW_Prof_FlagsA
-@ stub CM_Get_HW_Prof_FlagsW
+@ stdcall CM_Get_HW_Prof_FlagsW(wstr long ptr long)
 @ stub CM_Get_HW_Prof_Flags_ExA
-@ stub CM_Get_HW_Prof_Flags_ExW
+@ stdcall CM_Get_HW_Prof_Flags_ExW(wstr long ptr long ptr)
 @ stub CM_Get_Hardware_Profile_InfoA
-@ stub CM_Get_Hardware_Profile_InfoW
+@ stdcall CM_Get_Hardware_Profile_InfoW(long ptr long)
 @ stub CM_Get_Hardware_Profile_Info_ExA
-@ stub CM_Get_Hardware_Profile_Info_ExW
+@ stdcall CM_Get_Hardware_Profile_Info_ExW(long ptr long ptr)
 @ stub CM_Get_Log_Conf_Priority
 @ stub CM_Get_Log_Conf_Priority_Ex
 @ stub CM_Get_Next_Log_Conf
 @ stub CM_Get_Next_Log_Conf_Ex
-@ stub CM_Get_Next_Res_Des
-@ stub CM_Get_Next_Res_Des_Ex
+@ stdcall CM_Get_Next_Res_Des(ptr ptr long ptr long)
+@ stdcall CM_Get_Next_Res_Des_Ex(ptr ptr long ptr long ptr)
 @ stdcall CM_Get_Parent(ptr long long)
 @ stdcall CM_Get_Parent_Ex(ptr long long ptr)
-@ stub CM_Get_Res_Des_Data
-@ stub CM_Get_Res_Des_Data_Ex
-@ stub CM_Get_Res_Des_Data_Size
-@ stub CM_Get_Res_Des_Data_Size_Ex
+@ stdcall CM_Get_Res_Des_Data(ptr ptr long long)
+@ stdcall CM_Get_Res_Des_Data_Ex(ptr ptr long long ptr)
+@ stdcall CM_Get_Res_Des_Data_Size(ptr ptr long)
+@ stdcall CM_Get_Res_Des_Data_Size_Ex(ptr ptr long ptr)
 @ stub CM_Get_Resource_Conflict_Count
 @ stub CM_Get_Resource_Conflict_DetailsA
 @ stub CM_Get_Resource_Conflict_DetailsW

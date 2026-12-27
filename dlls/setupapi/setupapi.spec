@@ -48,11 +48,11 @@
 @ stub CM_First_Range
 @ stub CM_Free_Log_Conf
 @ stub CM_Free_Log_Conf_Ex
-@ stub CM_Free_Log_Conf_Handle
+@ stdcall CM_Free_Log_Conf_Handle(ptr) cfgmgr32.CM_Free_Log_Conf_Handle
 @ stub CM_Free_Range_List
 @ stub CM_Free_Res_Des
 @ stub CM_Free_Res_Des_Ex
-@ stub CM_Free_Res_Des_Handle
+@ stdcall CM_Free_Res_Des_Handle(ptr) cfgmgr32.CM_Free_Res_Des_Handle
 @ stdcall CM_Get_Child(ptr long long) cfgmgr32.CM_Get_Child
 @ stdcall CM_Get_Child_Ex(ptr long long ptr) cfgmgr32.CM_Get_Child_Ex
 @ stdcall CM_Get_Class_Key_NameA(ptr ptr ptr long) cfgmgr32.CM_Get_Class_Key_NameA
@@ -101,30 +101,30 @@
 @ stdcall CM_Get_Device_Interface_List_SizeW(ptr ptr wstr long) cfgmgr32.CM_Get_Device_Interface_List_SizeW
 @ stdcall CM_Get_Device_Interface_List_Size_ExA(ptr ptr str long ptr) cfgmgr32.CM_Get_Device_Interface_List_Size_ExA
 @ stdcall CM_Get_Device_Interface_List_Size_ExW(ptr ptr wstr long ptr) cfgmgr32.CM_Get_Device_Interface_List_Size_ExW
-@ stub CM_Get_First_Log_Conf
-@ stub CM_Get_First_Log_Conf_Ex
+@ stdcall CM_Get_First_Log_Conf(ptr long long) cfgmgr32.CM_Get_First_Log_Conf
+@ stdcall CM_Get_First_Log_Conf_Ex(ptr long long ptr) cfgmgr32.CM_Get_First_Log_Conf_Ex
 @ stub CM_Get_Global_State
 @ stub CM_Get_Global_State_Ex
 @ stub CM_Get_HW_Prof_FlagsA
-@ stub CM_Get_HW_Prof_FlagsW
+@ stdcall CM_Get_HW_Prof_FlagsW(wstr long ptr long) cfgmgr32.CM_Get_HW_Prof_FlagsW
 @ stub CM_Get_HW_Prof_Flags_ExA
-@ stub CM_Get_HW_Prof_Flags_ExW
+@ stdcall CM_Get_HW_Prof_Flags_ExW(wstr long ptr long ptr) cfgmgr32.CM_Get_HW_Prof_Flags_ExW
 @ stub CM_Get_Hardware_Profile_InfoA
-@ stub CM_Get_Hardware_Profile_InfoW
+@ stdcall CM_Get_Hardware_Profile_InfoW(long ptr long) cfgmgr32.CM_Get_Hardware_Profile_InfoW
 @ stub CM_Get_Hardware_Profile_Info_ExA
-@ stub CM_Get_Hardware_Profile_Info_ExW
+@ stdcall CM_Get_Hardware_Profile_Info_ExW(long ptr long ptr) cfgmgr32.CM_Get_Hardware_Profile_Info_ExW
 @ stub CM_Get_Log_Conf_Priority
 @ stub CM_Get_Log_Conf_Priority_Ex
 @ stub CM_Get_Next_Log_Conf
 @ stub CM_Get_Next_Log_Conf_Ex
-@ stub CM_Get_Next_Res_Des
-@ stub CM_Get_Next_Res_Des_Ex
+@ stdcall CM_Get_Next_Res_Des(ptr ptr long ptr long) cfgmgr32.CM_Get_Next_Res_Des
+@ stdcall CM_Get_Next_Res_Des_Ex(ptr ptr long ptr long ptr) cfgmgr32.CM_Get_Next_Res_Des_Ex
 @ stdcall CM_Get_Parent(ptr long long) cfgmgr32.CM_Get_Parent
 @ stdcall CM_Get_Parent_Ex(ptr long long ptr) cfgmgr32.CM_Get_Parent_Ex
-@ stub CM_Get_Res_Des_Data
-@ stub CM_Get_Res_Des_Data_Ex
-@ stub CM_Get_Res_Des_Data_Size
-@ stub CM_Get_Res_Des_Data_Size_Ex
+@ stdcall CM_Get_Res_Des_Data(ptr ptr long long) cfgmgr32.CM_Get_Res_Des_Data
+@ stdcall CM_Get_Res_Des_Data_Ex(ptr ptr long long ptr) cfgmgr32.CM_Get_Res_Des_Data_Ex
+@ stdcall CM_Get_Res_Des_Data_Size(ptr ptr long) cfgmgr32.CM_Get_Res_Des_Data_Size
+@ stdcall CM_Get_Res_Des_Data_Size_Ex(ptr ptr long ptr) cfgmgr32.CM_Get_Res_Des_Data_Size_Ex
 @ stdcall CM_Get_Sibling(ptr long long) cfgmgr32.CM_Get_Sibling
 @ stdcall CM_Get_Sibling_Ex(ptr long long ptr) cfgmgr32.CM_Get_Sibling_Ex
 @ stdcall CM_Get_Version() cfgmgr32.CM_Get_Version
@@ -290,7 +290,7 @@
 @ stdcall SetupDiBuildDriverInfoList(ptr ptr long)
 @ stdcall SetupDiCallClassInstaller(long ptr ptr)
 @ stub SetupDiCancelDriverInfoSearch
-@ stub SetupDiChangeState
+@ stdcall SetupDiChangeState(ptr ptr)
 @ stdcall SetupDiClassGuidsFromNameA(str ptr long ptr)
 @ stdcall SetupDiClassGuidsFromNameExA(str ptr long ptr str ptr)
 @ stdcall SetupDiClassGuidsFromNameExW(wstr ptr long ptr wstr ptr)
@@ -332,18 +332,18 @@
 @ stdcall SetupDiGetClassDescriptionExA(ptr str long ptr str ptr)
 @ stdcall SetupDiGetClassDescriptionExW(ptr wstr long ptr wstr ptr)
 @ stdcall SetupDiGetClassDescriptionW(ptr wstr long ptr)
-@ stub SetupDiGetClassDevPropertySheetsA
-@ stub SetupDiGetClassDevPropertySheetsW
+@ stdcall SetupDiGetClassDevPropertySheetsA(ptr ptr ptr long ptr long)
+@ stdcall SetupDiGetClassDevPropertySheetsW(ptr ptr ptr long ptr long)
 @ stdcall SetupDiGetClassDevsA(ptr str long long)
 @ stdcall SetupDiGetClassDevsExA(ptr str ptr long ptr str ptr)
 @ stdcall SetupDiGetClassDevsExW(ptr wstr ptr long ptr wstr ptr)
 @ stdcall SetupDiGetClassDevsW(ptr wstr long long)
 @ stdcall SetupDiGetClassImageIndex(ptr ptr ptr)
 @ stdcall SetupDiGetClassImageList(ptr)
-@ stub SetupDiGetClassImageListExA
-@ stub SetupDiGetClassImageListExW
+@ stdcall SetupDiGetClassImageListExA(ptr str ptr)
+@ stdcall SetupDiGetClassImageListExW(ptr wstr ptr)
 @ stub SetupDiGetClassInstallParamsA
-@ stub SetupDiGetClassInstallParamsW
+@ stdcall SetupDiGetClassInstallParamsW(ptr ptr ptr long ptr)
 @ stdcall SetupDiGetClassRegistryPropertyW(ptr long ptr ptr long ptr wstr ptr)
 @ stdcall SetupDiGetCustomDevicePropertyA(ptr ptr str long ptr ptr long ptr)
 @ stdcall SetupDiGetCustomDevicePropertyW(ptr ptr wstr long ptr ptr long ptr)
@@ -417,7 +417,7 @@
 @ stub SetupDiSetDriverInstallParamsW
 @ stdcall SetupDiSetSelectedDevice(ptr ptr)
 @ stub SetupDiSetSelectedDriverA
-@ stub SetupDiSetSelectedDriverW
+@ stdcall SetupDiSetSelectedDriverW(ptr ptr ptr)
 @ stub SetupDiUnremoveDevice
 @ stdcall SetupDuplicateDiskSpaceListA(ptr ptr long long)
 @ stdcall SetupDuplicateDiskSpaceListW(ptr ptr long long)
@@ -559,6 +559,7 @@
 @ stdcall SetupTerminateFileLog(long)
 @ stdcall SetupUninstallOEMInfA(str long ptr)
 @ stdcall SetupUninstallOEMInfW(wstr long ptr)
+@ stdcall SetupVerifyInfFileW(wstr ptr ptr)
 @ stub ShouldDeviceBeExcluded
 @ stdcall StampFileSecurity(wstr ptr)
 @ stdcall StringTableAddString(ptr wstr long)
@@ -593,7 +594,7 @@
 @ stub pSetupGetOsLoaderDriveAndPath
 @ stdcall pSetupGetQueueFlags(ptr)
 @ stub pSetupGetVersionDatum
-@ stub pSetupGuidFromString
+@ stdcall pSetupGuidFromString(wstr ptr)
 @ stub pSetupIsGuidNull
 @ stdcall pSetupInstallCatalog(wstr wstr ptr)
 @ stdcall pSetupIsUserAdmin() IsUserAdmin
@@ -603,7 +604,7 @@
 @ stdcall pSetupSetGlobalFlags(long)
 @ stdcall pSetupSetQueueFlags(ptr long)
 @ stub pSetupSetSystemSourceFlags
-@ stub pSetupStringFromGuid
+@ stdcall pSetupStringFromGuid(ptr ptr long)
 @ stdcall pSetupStringTableAddString(ptr wstr long) StringTableAddString
 @ stdcall pSetupStringTableAddStringEx(ptr wstr long ptr long) StringTableAddStringEx
 @ stdcall pSetupStringTableDestroy(ptr) StringTableDestroy

@@ -109,7 +109,40 @@ ULONG WMIAPI WmiNotificationRegistrationW(GUID *guid, BOOLEAN enable, void *info
 ULONG WINAPI WmiOpenBlock(GUID *guid, ULONG access, WMIHANDLE *handle)
 {
     FIXME("%s %lu %p: stub\n", debugstr_guid(guid), access, handle);
-    return ERROR_SUCCESS;
+    /* no driver provides a data block (a caller would use the handle) */
+    if (handle) *handle = NULL;
+    return ERROR_WMI_GUID_NOT_FOUND;
+}
+
+/******************************************************************************
+ * WmiDevInstToInstanceNameW [ADVAPI32.@]
+ *
+ * The WMI instance name of a device's INDEX-th data block, "<device id>_<index>";
+ * returns the length it needs, in characters with the null.
+ */
+ULONG WMIAPI WmiDevInstToInstanceNameW(WCHAR *name, ULONG len, WCHAR *device, ULONG index)
+{
+    WCHAR suffix[16];
+    ULONG needed;
+
+    TRACE("%p %lu %s %lu\n", name, len, debugstr_w(device), index);
+    swprintf(suffix, ARRAY_SIZE(suffix), L"_%lu", index);
+    needed = wcslen(device) + wcslen(suffix) + 1;
+    if (name && len >= needed)
+    {
+        wcscpy(name, device);
+        wcscat(name, suffix);
+    }
+    return needed;
+}
+
+/******************************************************************************
+ * WmiQuerySingleInstanceW [ADVAPI32.@]
+ */
+ULONG WMIAPI WmiQuerySingleInstanceW(WMIHANDLE handle, const WCHAR *instance, ULONG *size, void *buffer)
+{
+    FIXME("%p %s %p %p: stub\n", handle, debugstr_w(instance), size, buffer);
+    return ERROR_WMI_GUID_NOT_FOUND;
 }
 
 /******************************************************************************

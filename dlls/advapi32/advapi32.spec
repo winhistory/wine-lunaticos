@@ -841,7 +841,7 @@
 # @ stub WmiCloseTraceWithCursor
 # @ stub WmiConvertTimestamp
 # @ stub WmiDevInstToInstanceNameA
-# @ stub WmiDevInstToInstanceNameW
+@ stdcall WmiDevInstToInstanceNameW(ptr long wstr long)
 # @ stub WmiEnumerateGuids
 @ stdcall WmiExecuteMethodA(long str long long ptr ptr ptr)
 @ stdcall WmiExecuteMethodW(long wstr long long ptr ptr ptr)
@@ -866,7 +866,7 @@
 # @ stub WmiQuerySingleInstanceA
 # @ stub WmiQuerySingleInstanceMultipleA
 # @ stub WmiQuerySingleInstanceMultipleW
-@ stub WmiQuerySingleInstanceW
+@ stdcall WmiQuerySingleInstanceW(ptr wstr ptr ptr)
 # @ stub WmiReceiveNotificationsA
 # @ stub WmiReceiveNotificationsW
 @ stdcall WmiSetSingleInstanceA(long str long long ptr)

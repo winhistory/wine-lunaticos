@@ -19,6 +19,7 @@
  */
 
 #include <stdarg.h>
+#include <stdlib.h>
 
 #include "wine/debug.h"
 #include "windef.h"
@@ -29,6 +30,8 @@
 #include "cfgmgr32.h"
 #include "setupapi.h"
 #include "winnls.h"
+#include "winternl.h"
+#include "commctrl.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(setupapi);
 
@@ -131,30 +134,151 @@ BOOL WINAPI SetupSetSourceListW(DWORD flags, PCWSTR *list, UINT count)
     return FALSE;
 }
 
+/* win4wine: the device classes' icons, from their class keys' IconPath,
+ * "file,-id", or their Icon, an icon of XP's setupapi.dll; XP's device
+ * manager pages (the Mouse and Keyboard dialogs' Hardware tabs) show them. */
+#define CLASS_KEY L"System\\CurrentControlSet\\Control\\Class"
+
+struct class_images
+{
+    unsigned int count;
+    GUID         classes[1];
+};
+
+static HICON load_class_icon( const GUID *class, int size )
+{
+    WCHAR name[40], path[MAX_PATH], expanded[MAX_PATH], *comma;
+    HMODULE module;
+    HICON icon = NULL;
+    DWORD len = sizeof(path) - sizeof(WCHAR);
+    HKEY key;
+    int id;
+
+    swprintf( name, ARRAY_SIZE(name), L"{%08lX-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}", class->Data1, class->Data2,
+              class->Data3, class->Data4[0], class->Data4[1], class->Data4[2], class->Data4[3], class->Data4[4],
+              class->Data4[5], class->Data4[6], class->Data4[7] );
+    if (RegOpenKeyExW( HKEY_LOCAL_MACHINE, CLASS_KEY, 0, KEY_READ, &key )) return NULL;
+    memset( path, 0, sizeof(path) );
+    if (RegGetValueW( key, name, L"IconPath", RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_RT_REG_MULTI_SZ | RRF_NOEXPAND,
+                      NULL, path, &len ))
+    {
+        WCHAR id[16];
+        DWORD id_len = sizeof(id);
+
+        /* "Icon", -id, is one of setupapi.dll's icons, which Wine's doesn't
+         * have: the file that has them (HKLM\Software\Wine\Setupapi
+         * ClassIcons, in either view: XP's own setupapi.dll) */
+        path[0] = 0;
+        len = sizeof(path) - sizeof(id);
+        if (!RegGetValueW( key, name, L"Icon", RRF_RT_REG_SZ, NULL, id, &id_len ) && id[0] == '-' &&
+            (!RegGetValueW( HKEY_LOCAL_MACHINE, L"Software\\Wine\\Setupapi", L"ClassIcons",
+                            RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, NULL, path, &len ) ||
+             (len = sizeof(path) - sizeof(id),
+              !RegGetValueW( HKEY_LOCAL_MACHINE, L"Software\\Wine\\Setupapi", L"ClassIcons",
+                             RRF_RT_REG_SZ | RRF_SUBKEY_WOW6432KEY, NULL, path, &len ))))
+        {
+            wcscat( path, L"," );
+            wcscat( path, id );
+        }
+    }
+    RegCloseKey( key );
+    if (!(comma = wcsrchr( path, ',' ))) return NULL;
+    *comma = 0;
+    id = abs( wcstol( comma + 1, NULL, 10 ) );
+    if (!ExpandEnvironmentStringsW( path, expanded, ARRAY_SIZE(expanded) )) return NULL;
+    if ((module = LoadLibraryExW( expanded, NULL, LOAD_LIBRARY_AS_DATAFILE )))
+    {
+        icon = LoadImageW( module, MAKEINTRESOURCEW(id), IMAGE_ICON, size, size, 0 );
+        FreeLibrary( module );
+    }
+    return icon;
+}
+
 /***********************************************************************
  *      SetupDiDestroyClassImageList (SETUPAPI.@)
  */
 BOOL WINAPI SetupDiDestroyClassImageList(PSP_CLASSIMAGELIST_DATA ClassListImageData)
 {
-    FIXME("(%p) stub\n", ClassListImageData);
+    TRACE("(%p)\n", ClassListImageData);
+    if (ClassListImageData && ClassListImageData->Reserved)
+    {
+        ImageList_Destroy( ClassListImageData->ImageList );
+        free( (void *)ClassListImageData->Reserved );
+        ClassListImageData->Reserved = 0;
+    }
     return TRUE;
 }
 
 /***********************************************************************
  *      SetupDiGetClassImageList (SETUPAPI.@)
+ *
+ * The image list's first image is that of an unknown class.
  */
 BOOL WINAPI SetupDiGetClassImageList(PSP_CLASSIMAGELIST_DATA ClassImageListData)
 {
-    FIXME("(%p) stub\n", ClassImageListData);
-    return FALSE;
+    struct class_images *images;
+    WCHAR name[40];
+    DWORD i, subkeys = 0;
+    HICON icon;
+    HKEY key;
+    GUID guid;
+
+    TRACE("(%p)\n", ClassImageListData);
+    if (!ClassImageListData || ClassImageListData->cbSize != sizeof(*ClassImageListData))
+    {
+        SetLastError( ERROR_INVALID_USER_BUFFER );
+        return FALSE;
+    }
+    if (RegOpenKeyExW( HKEY_LOCAL_MACHINE, CLASS_KEY, 0, KEY_READ, &key )) return FALSE;
+    RegQueryInfoKeyW( key, NULL, NULL, NULL, &subkeys, NULL, NULL, NULL, NULL, NULL, NULL, NULL );
+    if (!(images = calloc( 1, offsetof(struct class_images, classes[subkeys + 1]) )))
+    {
+        RegCloseKey( key );
+        SetLastError( ERROR_NOT_ENOUGH_MEMORY );
+        return FALSE;
+    }
+    ClassImageListData->ImageList = ImageList_Create( GetSystemMetrics( SM_CXSMICON ), GetSystemMetrics( SM_CYSMICON ),
+                                                      ILC_COLOR32 | ILC_MASK, subkeys + 1, 8 );
+    icon = LoadImageW( NULL, (const WCHAR *)IDI_APPLICATION, IMAGE_ICON, GetSystemMetrics( SM_CXSMICON ),
+                       GetSystemMetrics( SM_CYSMICON ), LR_SHARED );
+    ImageList_AddIcon( ClassImageListData->ImageList, icon );
+    for (i = 0; i < subkeys && !RegEnumKeyW( key, i, name, ARRAY_SIZE(name) ); i++)
+    {
+        UNICODE_STRING str;
+
+        RtlInitUnicodeString( &str, name );
+        if (RtlGUIDFromString( &str, &guid )) continue;
+        if (!(icon = load_class_icon( &guid, GetSystemMetrics( SM_CXSMICON ) ))) continue;
+        if (ImageList_AddIcon( ClassImageListData->ImageList, icon ) != -1) images->classes[images->count++] = guid;
+        DestroyIcon( icon );
+    }
+    RegCloseKey( key );
+    ClassImageListData->Reserved = (ULONG_PTR)images;
+    return TRUE;
 }
 
 /***********************************************************************
- *      SetupDiGetClassImageList (SETUPAPI.@)
+ *      SetupDiGetClassImageIndex (SETUPAPI.@)
  */
 BOOL WINAPI SetupDiGetClassImageIndex(PSP_CLASSIMAGELIST_DATA ClassImageListData, const GUID *class, PINT index)
 {
-    FIXME("%p %p %p\n", ClassImageListData, class, index);
+    struct class_images *images;
+    unsigned int i;
+
+    TRACE("%p %s %p\n", ClassImageListData, debugstr_guid(class), index);
+    if (!ClassImageListData || !(images = (struct class_images *)ClassImageListData->Reserved) || !class || !index)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    *index = 0;
+    for (i = 0; i < images->count; i++)
+        if (IsEqualGUID( &images->classes[i], class ))
+        {
+            *index = i + 1;
+            return TRUE;
+        }
+    SetLastError( ERROR_INVALID_CLASS );
     return FALSE;
 }
 
@@ -242,9 +366,83 @@ BOOL WINAPI SetupDiGetClassBitmapIndex(const GUID *ClassGuid, PINT MiniIconIndex
  */
 BOOL WINAPI SetupDiLoadClassIcon(const GUID *ClassGuid, HICON *LargeIcon, PINT MiniIconIndex)
 {
-    FIXME(": stub %s, %p, %p\n", debugstr_guid(ClassGuid), LargeIcon, MiniIconIndex);
+    if (!ClassGuid || !LargeIcon || MiniIconIndex)
+    {
+        FIXME(": stub %s, %p, %p\n", debugstr_guid(ClassGuid), LargeIcon, MiniIconIndex);
+        SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+        return FALSE;
+    }
+    TRACE("%s, %p\n", debugstr_guid(ClassGuid), LargeIcon);
+    if (!(*LargeIcon = load_class_icon( ClassGuid, GetSystemMetrics( SM_CXICON ) )))
+        *LargeIcon = LoadImageW( NULL, (const WCHAR *)IDI_APPLICATION, IMAGE_ICON, 0, 0, LR_DEFAULTSIZE | LR_SHARED );
+    return *LargeIcon != NULL;
+}
 
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+/***********************************************************************
+ *              SetupDiGetClassImageListExW  (SETUPAPI.@)
+ */
+BOOL WINAPI SetupDiGetClassImageListExW(PSP_CLASSIMAGELIST_DATA data, const WCHAR *machine, void *reserved)
+{
+    TRACE("(%p, %s, %p)\n", data, debugstr_w(machine), reserved);
+    if (machine && *machine)
+    {
+        SetLastError( ERROR_INVALID_COMPUTERNAME );
+        return FALSE;
+    }
+    return SetupDiGetClassImageList( data );
+}
+
+/***********************************************************************
+ *              SetupDiGetClassImageListExA  (SETUPAPI.@)
+ */
+BOOL WINAPI SetupDiGetClassImageListExA(PSP_CLASSIMAGELIST_DATA data, const char *machine, void *reserved)
+{
+    TRACE("(%p, %s, %p)\n", data, debugstr_a(machine), reserved);
+    if (machine && *machine)
+    {
+        SetLastError( ERROR_INVALID_COMPUTERNAME );
+        return FALSE;
+    }
+    return SetupDiGetClassImageList( data );
+}
+
+/***********************************************************************
+ *              SetupDiGetClassDevPropertySheetsW  (SETUPAPI.@)
+ *
+ * The pages of the device's property providers.  Windows 7 gives none for
+ * its mice and keyboards (TRUE, 0 pages, 0 required, measured by upstream
+ * win4wine), and Wine has no providers.
+ */
+BOOL WINAPI SetupDiGetClassDevPropertySheetsW(HDEVINFO devinfo, SP_DEVINFO_DATA *device, PROPSHEETHEADERW *header,
+                                              DWORD size, DWORD *required, DWORD type)
+{
+    TRACE("(%p, %p, %p, %lu, %p, %lu)\n", devinfo, device, header, size, required, type);
+    if (!header || (type != DIGCDP_FLAG_BASIC && type != DIGCDP_FLAG_ADVANCED
+                    && type != DIGCDP_FLAG_REMOTE_BASIC && type != DIGCDP_FLAG_REMOTE_ADVANCED))
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    if (required) *required = 0;
+    return TRUE;
+}
+
+/***********************************************************************
+ *              SetupDiGetClassDevPropertySheetsA  (SETUPAPI.@)
+ */
+BOOL WINAPI SetupDiGetClassDevPropertySheetsA(HDEVINFO devinfo, SP_DEVINFO_DATA *device, PROPSHEETHEADERA *header,
+                                              DWORD size, DWORD *required, DWORD type)
+{
+    return SetupDiGetClassDevPropertySheetsW( devinfo, device, (PROPSHEETHEADERW *)header, size, required, type );
+}
+
+/***********************************************************************
+ *              SetupVerifyInfFileW  (SETUPAPI.@)
+ */
+BOOL WINAPI SetupVerifyInfFileW(const WCHAR *inf, SP_ALTPLATFORM_INFO *platform, SP_INF_SIGNER_INFO_W *signer)
+{
+    FIXME("%s %p %p: stub\n", debugstr_w(inf), platform, signer);
+    SetLastError( ERROR_NO_CATALOG_FOR_OEM_INF );
     return FALSE;
 }
 

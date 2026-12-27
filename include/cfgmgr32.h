@@ -224,6 +224,13 @@ typedef DWORD_PTR RES_DES;
 typedef ULONG RESOURCEID;
 typedef ULONG_PTR CONFLICT_LIST;
 
+#define BASIC_LOG_CONF                  0x00000000
+#define FILTERED_LOG_CONF               0x00000001
+#define ALLOC_LOG_CONF                  0x00000002
+#define BOOT_LOG_CONF                   0x00000003
+#define FORCED_LOG_CONF                 0x00000004
+#define OVERRIDE_LOG_CONF               0x00000005
+
 #define CM_NOTIFY_FILTER_FLAG_ALL_INTERFACE_CLASSES 0x0001
 typedef enum _CM_NOTIFY_FILTER_TYPE
 {

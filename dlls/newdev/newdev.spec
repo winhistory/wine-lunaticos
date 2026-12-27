@@ -5,6 +5,8 @@
 @ stub DiRollbackDriver
 @ stub DiShowUpdateDevice
 @ stub DiUninstallDevice
+@ stdcall InstallDevInst(ptr wstr long ptr)
+@ stdcall InstallDevInstEx(ptr wstr long ptr long)
 @ stdcall InstallNewDevice(long ptr ptr)
 @ stdcall InstallSelectedDriver(long ptr wstr long ptr)
 @ stub InstallWindowsUpdateDriver

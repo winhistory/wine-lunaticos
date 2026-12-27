@@ -165,3 +165,25 @@ BOOL WINAPI DiInstallDriverW(HWND parent, const WCHAR *inf_path, DWORD flags, BO
     FIXME("parent %p, inf_path %s, flags %#lx, reboot %p, stub!\n", parent, debugstr_w(inf_path), flags, reboot);
     return TRUE;
 }
+
+/***********************************************************************
+ *      InstallDevInstEx (NEWDEV.@)
+ *
+ * XP's device manager updates a device's driver with InstallDevInst. Wine has
+ * no driver to update a device with: as if the wizard were cancelled.
+ */
+BOOL WINAPI InstallDevInstEx(HWND parent, const WCHAR *instance_id, BOOL update, DWORD *reboot, DWORD unknown)
+{
+    FIXME("%p %s %d %p %#lx: stub\n", parent, debugstr_w(instance_id), update, reboot, unknown);
+    if (reboot) *reboot = 0;
+    SetLastError(ERROR_CANCELLED);
+    return FALSE;
+}
+
+/***********************************************************************
+ *      InstallDevInst (NEWDEV.@)
+ */
+BOOL WINAPI InstallDevInst(HWND parent, const WCHAR *instance_id, BOOL update, DWORD *reboot)
+{
+    return InstallDevInstEx(parent, instance_id, update, reboot, 0);
+}

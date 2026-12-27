@@ -101,6 +101,9 @@ UINT CALLBACK QUEUE_callback_WtoA( void *context, UINT notification, UINT_PTR, U
 
 extern OSVERSIONINFOW OsVersionInfo;
 
+/* win4wine: the Linux mice and keyboards as mouse and keyboard devices (inputdevs.c) */
+extern void win4wine_input_devices( const GUID *class_guid );
+
 extern BOOL create_fake_dll( const WCHAR *name, const WCHAR *source );
 extern void cleanup_fake_dlls(void);
 

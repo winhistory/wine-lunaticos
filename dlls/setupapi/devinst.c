@@ -89,6 +89,8 @@ struct DeviceInfoSet
     GUID ClassGuid;
     HWND hwndParent;
     struct list devices;
+    SP_CLASSINSTALL_HEADER *class_params;
+    DWORD class_params_size;
 };
 
 struct device
@@ -106,6 +108,8 @@ struct device
     struct driver        *drivers;
     unsigned int          driver_count;
     struct driver        *selected_driver;
+    SP_CLASSINSTALL_HEADER *class_params;
+    DWORD                 class_params_size;
 };
 
 struct device_iface
@@ -762,6 +766,7 @@ static void delete_device(struct device *device)
     RegCloseKey(device->key);
     free(device->instanceId);
     free(device->drivers);
+    free(device->class_params);
 
     LIST_FOR_EACH_ENTRY_SAFE(iface, next, &device->interfaces,
             struct device_iface, entry)
@@ -1206,7 +1211,7 @@ SetupDiCreateDeviceInfoListExW(const GUID *ClassGuid,
         return INVALID_HANDLE_VALUE;
     }
 
-    list = malloc(size);
+    list = calloc(1, size);
     if (!list)
     {
         SetLastError(ERROR_NOT_ENOUGH_MEMORY);
@@ -2168,7 +2173,10 @@ HDEVINFO WINAPI SetupDiGetClassDevsExW(const GUID *class, PCWSTR enumstr, HWND p
             }
         }
         else
+        {
+            win4wine_input_devices(class);
             SETUPDI_EnumerateDevices(set, class, enumstr, flags);
+        }
     }
     return set;
 }
@@ -2502,6 +2510,7 @@ BOOL WINAPI SetupDiDestroyDeviceInfoList(HDEVINFO devinfo)
     {
         delete_device(device);
     }
+    free(set->class_params);
     free(set);
 
     SetLastError(ERROR_SUCCESS);
@@ -3696,31 +3705,58 @@ HKEY WINAPI SetupDiOpenDeviceInterfaceRegKey(HDEVINFO devinfo, PSP_DEVICE_INTERF
 }
 
 /***********************************************************************
- *		SetupDiSetClassInstallParamsA (SETUPAPI.@)
+ *		SetupDiSetClassInstallParamsW (SETUPAPI.@)
+ *
+ * The parameters of the next class installer function, for the device or the
+ * set; NULL clears them.
  */
-BOOL WINAPI SetupDiSetClassInstallParamsA(
-       HDEVINFO  DeviceInfoSet,
-       PSP_DEVINFO_DATA DeviceInfoData,
-       PSP_CLASSINSTALL_HEADER ClassInstallParams,
-       DWORD ClassInstallParamsSize)
+BOOL WINAPI SetupDiSetClassInstallParamsW(HDEVINFO devinfo, SP_DEVINFO_DATA *device_data,
+        SP_CLASSINSTALL_HEADER *params, DWORD size)
 {
-    FIXME("%p %p %x %lu\n",DeviceInfoSet, DeviceInfoData,
-          ClassInstallParams->InstallFunction, ClassInstallParamsSize);
-    return FALSE;
+    SP_CLASSINSTALL_HEADER **stored, *copy = NULL;
+    struct DeviceInfoSet *set;
+    struct device *device = NULL;
+    DWORD *stored_size;
+
+    TRACE("devinfo %p, device_data %p, params %p, size %lu.\n", devinfo, device_data, params, size);
+
+    if (!(set = get_device_set(devinfo))) return FALSE;
+    if (device_data && !(device = get_device(devinfo, device_data))) return FALSE;
+    if (params)
+    {
+        if (size < sizeof(*params) || params->cbSize != sizeof(*params))
+        {
+            SetLastError(ERROR_INVALID_USER_BUFFER);
+            return FALSE;
+        }
+        if (!(copy = malloc(size)))
+        {
+            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            return FALSE;
+        }
+        memcpy(copy, params, size);
+    }
+    stored = device ? &device->class_params : &set->class_params;
+    stored_size = device ? &device->class_params_size : &set->class_params_size;
+    free(*stored);
+    *stored = copy;
+    *stored_size = copy ? size : 0;
+    if (device)
+    {
+        if (copy) device->params.Flags |= DI_CLASSINSTALLPARAMS;
+        else device->params.Flags &= ~DI_CLASSINSTALLPARAMS;
+    }
+    return TRUE;
 }
 
 /***********************************************************************
- *		SetupDiSetClassInstallParamsW (SETUPAPI.@)
+ *		SetupDiSetClassInstallParamsA (SETUPAPI.@)
  */
-BOOL WINAPI SetupDiSetClassInstallParamsW(
-       HDEVINFO  DeviceInfoSet,
-       PSP_DEVINFO_DATA DeviceInfoData,
-       PSP_CLASSINSTALL_HEADER ClassInstallParams,
-       DWORD ClassInstallParamsSize)
+BOOL WINAPI SetupDiSetClassInstallParamsA(HDEVINFO devinfo, SP_DEVINFO_DATA *device_data,
+        SP_CLASSINSTALL_HEADER *params, DWORD size)
 {
-    FIXME("%p %p %x %lu\n",DeviceInfoSet, DeviceInfoData,
-          ClassInstallParams->InstallFunction, ClassInstallParamsSize);
-    return FALSE;
+    FIXME("%p %p %p %lu: only the parameters without strings are converted\n", devinfo, device_data, params, size);
+    return SetupDiSetClassInstallParamsW(devinfo, device_data, params, size);
 }
 
 static BOOL call_coinstallers(WCHAR *list, DI_FUNCTION function, HDEVINFO devinfo, SP_DEVINFO_DATA *device_data)
@@ -4875,6 +4911,80 @@ BOOL WINAPI SetupDiGetSelectedDriverW(HDEVINFO devinfo, SP_DEVINFO_DATA *device_
     }
 
     return copy_driver_data(driver_data, device->selected_driver);
+}
+
+/***********************************************************************
+ *              SetupDiSetSelectedDriverW (SETUPAPI.@)
+ *
+ * Selects one of the device's compatible drivers, or none for NULL.
+ */
+BOOL WINAPI SetupDiSetSelectedDriverW(HDEVINFO devinfo, SP_DEVINFO_DATA *device_data, SP_DRVINFO_DATA_W *driver_data)
+{
+    struct device *device;
+    unsigned int i;
+
+    TRACE("devinfo %p, device_data %p, driver_data %p.\n", devinfo, device_data, driver_data);
+
+    if (!(device = get_device(devinfo, device_data)))
+        return FALSE;
+    if (!driver_data)
+    {
+        device->selected_driver = NULL;
+        return TRUE;
+    }
+    if (driver_data->cbSize != sizeof(*driver_data))
+    {
+        SetLastError(ERROR_INVALID_USER_BUFFER);
+        return FALSE;
+    }
+    for (i = 0; i < device->driver_count; i++)
+    {
+        if (driver_data->Reserved != (ULONG_PTR)&device->drivers[i]) continue;
+        device->selected_driver = &device->drivers[i];
+        return TRUE;
+    }
+    SetLastError(ERROR_INVALID_PARAMETER);
+    return FALSE;
+}
+
+/***********************************************************************
+ *              SetupDiChangeState (SETUPAPI.@)
+ *
+ * Wine can't enable, disable or stop a device.
+ */
+BOOL WINAPI SetupDiChangeState(HDEVINFO devinfo, SP_DEVINFO_DATA *device_data)
+{
+    FIXME("devinfo %p, device_data %p: stub\n", devinfo, device_data);
+    if (!get_device(devinfo, device_data)) return FALSE;
+    SetLastError(ERROR_NOT_DISABLEABLE);
+    return FALSE;
+}
+
+/***********************************************************************
+ *             pSetupStringFromGuid  (SETUPAPI.@)
+ */
+DWORD WINAPI pSetupStringFromGuid(const GUID *guid, WCHAR *buffer, DWORD len)
+{
+    if (len < 39) return ERROR_INSUFFICIENT_BUFFER;
+    swprintf(buffer, len, L"{%08lx-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x}", guid->Data1, guid->Data2,
+             guid->Data3, guid->Data4[0], guid->Data4[1], guid->Data4[2], guid->Data4[3], guid->Data4[4],
+             guid->Data4[5], guid->Data4[6], guid->Data4[7]);
+    return ERROR_SUCCESS;
+}
+
+/***********************************************************************
+ *              pSetupGuidFromString (SETUPAPI.@)
+ *
+ * "{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}" to a GUID; an RPC status.
+ */
+DWORD WINAPI pSetupGuidFromString(const WCHAR *string, GUID *guid)
+{
+    WCHAR uuid[37];
+
+    if (!string || wcslen(string) != 38 || string[0] != '{' || string[37] != '}') return RPC_S_INVALID_STRING_UUID;
+    memcpy(uuid, string + 1, 36 * sizeof(WCHAR));
+    uuid[36] = 0;
+    return UuidFromStringW(uuid, guid);
 }
 
 /***********************************************************************
@@ -6363,4 +6473,42 @@ HRESULT WINAPI DriverStoreDeleteDriverPackageA(const char *inf_path, void *unk1,
     hr = DriverStoreDeleteDriverPackageW(inf_pathW, unk1, unk2);
     free(inf_pathW);
     return hr;
+}
+
+/***********************************************************************
+ *		SetupDiGetClassInstallParamsW  (SETUPAPI.@)
+ */
+BOOL WINAPI SetupDiGetClassInstallParamsW(HDEVINFO devinfo, SP_DEVINFO_DATA *device_data,
+        SP_CLASSINSTALL_HEADER *params, DWORD size, DWORD *required)
+{
+    struct DeviceInfoSet *set;
+    struct device *device = NULL;
+    SP_CLASSINSTALL_HEADER *stored;
+    DWORD stored_size;
+
+    TRACE("devinfo %p, device_data %p, params %p, size %lu, required %p.\n", devinfo, device_data, params, size,
+          required);
+
+    if (!(set = get_device_set(devinfo))) return FALSE;
+    if (device_data && !(device = get_device(devinfo, device_data))) return FALSE;
+    stored = device ? device->class_params : set->class_params;
+    stored_size = device ? device->class_params_size : set->class_params_size;
+    if (!stored)
+    {
+        SetLastError(ERROR_NO_CLASSINSTALL_PARAMS);
+        return FALSE;
+    }
+    if (required) *required = stored_size;
+    if (params && params->cbSize != sizeof(*params))
+    {
+        SetLastError(ERROR_INVALID_USER_BUFFER);
+        return FALSE;
+    }
+    if (!params || size < stored_size)
+    {
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return FALSE;
+    }
+    memcpy(params, stored, stored_size);
+    return TRUE;
 }
