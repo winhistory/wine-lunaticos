@@ -1449,8 +1449,8 @@
 # @ stub SetFileIoOverlappedRange
 @ stdcall -import SetFilePointer(long long ptr long)
 @ stdcall -import SetFilePointerEx(long int64 ptr long)
-# @ stub SetFileShortNameA
-# @ stub SetFileShortNameW
+@ stdcall SetFileShortNameA(ptr str)
+@ stdcall SetFileShortNameW(ptr wstr)
 @ stdcall -import SetFileTime(long ptr ptr ptr)
 @ stdcall -import SetFileValidData(ptr int64)
 @ stdcall SetFirmwareEnvironmentVariableA(str str ptr long)

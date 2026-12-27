@@ -534,3 +534,26 @@ ULONG WINAPIV EtwTraceMessage( TRACEHANDLE handle, ULONG flags, LPGUID guid, /*U
     va_end( valist );
     return ret;
 }
+
+/******************************************************************************
+ *              NtQueryQuotaInformationFile   (NTDLL.@)
+ *
+ * No file system here has the disk quotas of NTFS: this is what one without
+ * them answers.
+ */
+NTSTATUS WINAPI NtQueryQuotaInformationFile( HANDLE file, IO_STATUS_BLOCK *io, void *buffer, ULONG length,
+                                             BOOLEAN single, void *sids, ULONG sids_length, SID *start,
+                                             BOOLEAN restart )
+{
+    TRACE( "%p %p %p %lu %u %p %lu %p %u\n", file, io, buffer, length, single, sids, sids_length, start, restart );
+    return STATUS_INVALID_DEVICE_REQUEST;
+}
+
+/******************************************************************************
+ *              NtSetQuotaInformationFile   (NTDLL.@)
+ */
+NTSTATUS WINAPI NtSetQuotaInformationFile( HANDLE file, IO_STATUS_BLOCK *io, void *buffer, ULONG length )
+{
+    TRACE( "%p %p %p %lu\n", file, io, buffer, length );
+    return STATUS_INVALID_DEVICE_REQUEST;
+}

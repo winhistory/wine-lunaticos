@@ -253,6 +253,31 @@ UINT WINAPI _lwrite( HFILE hFile, LPCSTR buffer, UINT count )
 
 
 /**************************************************************************
+ *           SetFileShortNameW   (KERNEL32.@)
+ *
+ * Wine makes the short names itself, from the long ones, and Unix file systems have
+ * no place for another: like a volume on which they are switched off.
+ */
+BOOL WINAPI SetFileShortNameW( HANDLE file, const WCHAR *name )
+{
+    TRACE( "%p %s\n", file, debugstr_w(name) );
+    SetLastError( name ? ERROR_SHORT_NAMES_NOT_ENABLED_ON_VOLUME : ERROR_INVALID_PARAMETER );
+    return FALSE;
+}
+
+
+/**************************************************************************
+ *           SetFileShortNameA   (KERNEL32.@)
+ */
+BOOL WINAPI SetFileShortNameA( HANDLE file, const char *name )
+{
+    TRACE( "%p %s\n", file, debugstr_a(name) );
+    SetLastError( name ? ERROR_SHORT_NAMES_NOT_ENABLED_ON_VOLUME : ERROR_INVALID_PARAMETER );
+    return FALSE;
+}
+
+
+/**************************************************************************
  *           SetFileCompletionNotificationModes   (KERNEL32.@)
  */
 BOOL WINAPI SetFileCompletionNotificationModes( HANDLE file, UCHAR flags )

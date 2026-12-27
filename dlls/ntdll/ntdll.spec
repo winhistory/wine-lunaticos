@@ -341,7 +341,7 @@
 # @ stub NtQueryOpenSubKeys
 @ stdcall -syscall=0x0031 NtQueryPerformanceCounter(ptr ptr)
 # @ stub NtQueryPortInformationProcess
-# @ stub NtQueryQuotaInformationFile
+@ stdcall NtQueryQuotaInformationFile(ptr ptr ptr long long ptr long ptr long)
 @ stdcall -syscall=0x0051 NtQuerySection(long long ptr long ptr)
 @ stdcall -syscall NtQuerySecurityObject(long long ptr long ptr)
 @ stdcall -syscall NtQuerySemaphore (long long ptr long ptr)
@@ -417,7 +417,7 @@
 @ stdcall -syscall NtSetLdtEntries(long long long long long long)
 # @ stub NtSetLowEventPair
 # @ stub NtSetLowWaitHighEventPair
-# @ stub NtSetQuotaInformationFile
+@ stdcall NtSetQuotaInformationFile(ptr ptr ptr long)
 @ stdcall -syscall NtSetSecurityObject(long long ptr)
 # @ stub NtSetSystemEnvironmentValue
 # @ stub NtSetSystemEnvironmentValueEx
@@ -1430,7 +1430,7 @@
 # @ stub ZwQueryOpenSubKeys
 @ stdcall -private ZwQueryPerformanceCounter(ptr ptr) NtQueryPerformanceCounter
 # @ stub ZwQueryPortInformationProcess
-# @ stub ZwQueryQuotaInformationFile
+@ stdcall -private ZwQueryQuotaInformationFile(ptr ptr ptr long long ptr long ptr long) NtQueryQuotaInformationFile
 @ stdcall -private ZwQuerySection(long long ptr long ptr) NtQuerySection
 @ stdcall -private ZwQuerySecurityObject(long long ptr long ptr) NtQuerySecurityObject
 @ stdcall -private ZwQuerySemaphore(long long ptr long ptr) NtQuerySemaphore
@@ -1506,7 +1506,7 @@
 @ stdcall -private ZwSetLdtEntries(long long long long long long) NtSetLdtEntries
 # @ stub ZwSetLowEventPair
 # @ stub ZwSetLowWaitHighEventPair
-# @ stub ZwSetQuotaInformationFile
+@ stdcall -private ZwSetQuotaInformationFile(ptr ptr ptr long) NtSetQuotaInformationFile
 @ stdcall -private ZwSetSecurityObject(long long ptr) NtSetSecurityObject
 # @ stub ZwSetSystemEnvironmentValue
 # @ stub ZwSetSystemEnvironmentValueEx
