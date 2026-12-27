@@ -1784,6 +1784,13 @@ static void window_set_config( struct x11drv_win_data *data, RECT rect, BOOL abo
     XWindowChanges changes;
     RECT *new_rect = &rect;
     UINT mask = 0;
+    POINT origin = virtual_screen_to_root( 0, 0 );
+    /* win4wine: when the outputs are arranged again, the virtual screen's
+     * corner moves in the root while the windows keep their places on their
+     * monitors: the shell's windows (the taskbar on the primary monitor) go
+     * with them. */
+    BOOL moved = win4wine_external_shell() && data->whole_window != root_window && !data->embedded &&
+                 (origin.x != data->config_origin.x || origin.y != data->config_origin.y);
 
     /* only the size is allowed to change for the desktop window or systray docked windows */
     if (data->whole_window == root_window || data->embedded)
@@ -1795,7 +1802,7 @@ static void window_set_config( struct x11drv_win_data *data, RECT rect, BOOL abo
     data->desired_state.above = above;
     if (data->state_locks) return; /* win32 state is being updated, delay the change */
     if (!data->whole_window) return; /* no window, nothing to update */
-    if (EqualRect( old_rect, new_rect ) && (old_above || !above || data->managed)) return; /* rects are the same, no need to be raised, nothing to update */
+    if (EqualRect( old_rect, new_rect ) && !moved && (old_above || !above || data->managed)) return; /* rects are the same, no need to be raised, nothing to update */
     /* a shadow copies what was under the window where it was shown */
     if (!EqualRect( old_rect, new_rect )) destroy_drop_shadow( data );
     if (window_needs_config_change_delay( data ))
@@ -1821,7 +1828,7 @@ static void window_set_config( struct x11drv_win_data *data, RECT rect, BOOL abo
         new_rect->bottom = new_rect->top + old_rect->bottom - old_rect->top;
     }
 
-    if (old_rect->left != new_rect->left || old_rect->top != new_rect->top)
+    if (old_rect->left != new_rect->left || old_rect->top != new_rect->top || moved)
     {
         POINT pt = virtual_screen_to_root( new_rect->left, new_rect->top );
         changes.x = pt.x;
@@ -1841,6 +1848,7 @@ static void window_set_config( struct x11drv_win_data *data, RECT rect, BOOL abo
 
     data->pending_state.rect = *new_rect;
     data->pending_state.above = above;
+    data->config_origin = origin;
     data->configure_serial = NextRequest( data->display );
     TRACE( "window %p/%lx, requesting config %s mask %#x above %u, serial %lu\n", data->hwnd, data->whole_window,
            wine_dbgstr_rect(new_rect), mask, above, data->configure_serial );
@@ -2879,6 +2887,7 @@ static void create_whole_window( struct x11drv_win_data *data )
     else if (cy > 65535) cy = 65535;
 
     pos = virtual_screen_to_root( data->rects.visible.left, data->rects.visible.top );
+    data->config_origin = virtual_screen_to_root( 0, 0 );
     data->whole_window = XCreateWindow( data->display, root_window, pos.x, pos.y,
                                         cx, cy, 0, data->vis.depth, InputOutput,
                                         data->vis.visual, mask, &attr );
