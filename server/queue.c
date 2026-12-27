@@ -674,6 +674,19 @@ static int pressed_elsewhere_since_start( struct process *process )
            monotonic_time - process->create_time < 30 * TICKS_PER_SEC;
 }
 
+/* win4wine: as on Windows, the process that got the user's last key or button
+ * press may set the foreground, also when another window has been given it since:
+ * Start, Run on a folder that is open had the program below the closed dialog
+ * active before Explorer brought the folder's window up. Not for long, as a
+ * press in a Linux window is not known here, and not for the desktop's window:
+ * it owns the dialog, and would get the foreground as that closes. */
+static int may_set_foreground_after_press( struct desktop *desktop, struct process *process, user_handle_t win )
+{
+    return win4wine_external_shell() && last_press_process == process->id &&
+           monotonic_time - last_press_time < 10 * TICKS_PER_SEC &&
+           get_user_object( win, NTUSER_OBJ_WINDOW ) != desktop->shell_window;
+}
+
 /* change the foreground input and reset the cursor clip rect */
 static void set_foreground_input( struct desktop *desktop, struct process *process, struct thread_input *input )
 {
@@ -3851,7 +3864,8 @@ DECL_HANDLER(set_foreground_window)
     {
         /* allow a process to set foreground after changing desktop, or each window to be set foreground at least once */
         if (!is_current_process_foreground( desktop ) && queue->input && desktop->foreground_input &&
-            queue->input->user_time < desktop->foreground_input->user_time)
+            queue->input->user_time < desktop->foreground_input->user_time &&
+            !may_set_foreground_after_press( desktop, current->process, req->handle ))
         {
             set_error( STATUS_ACCESS_DENIED );
             goto done;
