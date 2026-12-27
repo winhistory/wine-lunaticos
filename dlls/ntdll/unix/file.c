@@ -2049,14 +2049,50 @@ static unsigned int server_open_file_object( HANDLE *ret_handle, ACCESS_MASK acc
                                              ULONG sharing, ULONG options );
 
 
-/* retrieve device/inode number for all the drives */
-static unsigned int get_drives_info( struct file_identity info[MAX_DOS_DRIVES] )
+/* whether path is dir or something in it */
+static BOOL path_is_below( const char *path, const char *dir )
+{
+    size_t len = strlen( dir );
+
+    return !strncmp( path, dir, len ) && (!path[len] || path[len] == '/');
+}
+
+
+/* A network drive's link leads into dosdevices/unc, and from there to the
+ * mounted share. stat() of a share whose server cannot be reached blocks (with
+ * gvfs for 20 seconds, each time), so such a drive is only looked at for a path
+ * on it, which has to be reached anyway. Returns 1 for a network drive that
+ * path is on, 0 for one it is not on, -1 for another drive. */
+static int check_network_drive( const char *drive, const char *path )
+{
+    char link[PATH_MAX], target[PATH_MAX], *unc;
+    ssize_t len;
+    int ret;
+
+    len = readlink( drive, link, sizeof(link) - 1 );
+    if (len < 4 || memcmp( link, "unc/", 4 )) return -1;
+    link[len] = 0;
+    if (path_is_below( path, drive )) return 1;
+    if (asprintf( &unc, "%s/dosdevices/%s", config_dir, link ) == -1) return 0;
+    ret = path_is_below( path, unc );
+    if (!ret && (len = readlink( unc, target, sizeof(target) - 1 )) > 0)
+    {
+        target[len] = 0;
+        ret = path_is_below( path, target );
+    }
+    free( unc );
+    return ret;
+}
+
+
+/* retrieve device/inode number for all the drives that path can be on */
+static unsigned int get_drives_info( struct file_identity info[MAX_DOS_DRIVES], const char *path )
 {
     static pthread_mutex_t cache_mutex = PTHREAD_MUTEX_INITIALIZER;
     static struct file_identity cache[MAX_DOS_DRIVES];
     static time_t last_update;
-    static unsigned int nb_drives;
-    unsigned int ret;
+    static unsigned int nb_drives, network_drives;
+    unsigned int i, ret, network;
     time_t now = time(NULL);
 
     mutex_lock( &cache_mutex );
@@ -2064,16 +2100,21 @@ static unsigned int get_drives_info( struct file_identity info[MAX_DOS_DRIVES] )
     {
         char *buffer, *p;
         struct stat st;
-        unsigned int i;
 
         if (asprintf( &buffer, "%s/dosdevices/a:", config_dir ) != -1)
         {
             p = buffer + strlen(buffer) - 2;
 
-            for (i = nb_drives = 0; i < MAX_DOS_DRIVES; i++)
+            for (i = nb_drives = network_drives = 0; i < MAX_DOS_DRIVES; i++)
             {
                 *p = 'a' + i;
-                if (!stat( buffer, &st ))
+                if (check_network_drive( buffer, "" ) != -1)
+                {
+                    network_drives |= 1 << i;
+                    cache[i].dev = 0;
+                    cache[i].ino = 0;
+                }
+                else if (!stat( buffer, &st ))
                 {
                     cache[i].dev = st.st_dev;
                     cache[i].ino = st.st_ino;
@@ -2091,7 +2132,24 @@ static unsigned int get_drives_info( struct file_identity info[MAX_DOS_DRIVES] )
     }
     memcpy( info, cache, sizeof(cache) );
     ret = nb_drives;
+    network = network_drives;
     mutex_unlock( &cache_mutex );
+
+    for (i = 0; network; i++, network >>= 1)
+    {
+        struct stat st;
+        char *buffer;
+
+        if (!(network & 1)) continue;
+        if (asprintf( &buffer, "%s/dosdevices/%c:", config_dir, 'a' + i ) == -1) continue;
+        if (check_network_drive( buffer, path ) == 1 && !stat( buffer, &st ))
+        {
+            info[i].dev = st.st_dev;
+            info[i].ino = st.st_ino;
+            ret++;
+        }
+        free( buffer );
+    }
     return ret;
 }
 
@@ -2107,7 +2165,7 @@ static int find_dos_device( const char *path )
     struct file_identity info[MAX_DOS_DRIVES];
     dev_t dev_id;
 
-    if (!get_drives_info( info )) return -1;
+    if (!get_drives_info( info, path )) return -1;
 
     if (stat( path, &st ) < 0) return -1;
     dev_id = st.st_dev;
@@ -3976,7 +4034,7 @@ static NTSTATUS find_drive_nt_root( char *unix_name, unsigned int len,
     *nt_name = NULL;
 
     /* get device and inode of all drives */
-    if (!get_drives_info( info )) return STATUS_OBJECT_PATH_NOT_FOUND;
+    if (!get_drives_info( info, unix_name )) return STATUS_OBJECT_PATH_NOT_FOUND;
 
     /* strip off trailing slashes */
     while (len > 1 && unix_name[len - 1] == '/') len--;

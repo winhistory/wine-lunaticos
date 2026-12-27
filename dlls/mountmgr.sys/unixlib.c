@@ -113,6 +113,15 @@ static char *get_dosdevices_path( const char *dev )
     return path;
 }
 
+/* A network drive's link leads into dosdevices/unc. It is no disk, and stat()
+ * of a share whose server cannot be reached blocks (with gvfs for 20 seconds). */
+static BOOL is_network_drive( const char *path )
+{
+    char link[4];
+
+    return readlink( path, link, sizeof(link) ) == sizeof(link) && !memcmp( link, "unc/", sizeof(link) );
+}
+
 static BOOL is_valid_device( struct stat *st )
 {
 #if defined(linux) || defined(__sun__)
@@ -270,7 +279,8 @@ static NTSTATUS add_drive( void *args )
         {
             if (in_use[drive]) continue;  /* already checked */
             *p = 'a' + drive;
-            if (stat( path, &drive_st ) == -1)
+            if (is_network_drive( path )) in_use[drive] = 1;
+            else if (stat( path, &drive_st ) == -1)
             {
                 if (lstat( path, &drive_st ) == -1 && errno == ENOENT)  /* this is a candidate */
                 {
@@ -476,7 +486,8 @@ static NTSTATUS get_volume_dos_devices( void *args )
     for (i = 0; i < 26; i++)
     {
         path[strlen(path) - 2] = 'a' + i;
-        if (stat( path, &drive_st ) != -1 && drive_st.st_rdev == dev_st.st_rdev) *params->dosdev |= 1 << i;
+        if (!is_network_drive( path ) && stat( path, &drive_st ) != -1 && drive_st.st_rdev == dev_st.st_rdev)
+            *params->dosdev |= 1 << i;
     }
     free( path );
     return STATUS_SUCCESS;
