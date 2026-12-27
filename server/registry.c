@@ -123,6 +123,8 @@ struct key_value
 
 /* the root of the registry tree */
 static struct key *root_key;
+/* HKCU\Software: shared by both views (only Software\Classes has a 32-bit view) */
+static struct key *hkcu_software;
 
 static const timeout_t ticks_1601_to_1970 = (timeout_t)86400 * (369 * 365 + 89) * TICKS_PER_SEC;
 static const timeout_t save_period = 30 * -TICKS_PER_SEC;  /* delay between periodic saves */
@@ -642,7 +644,8 @@ static int key_link_name( struct object *obj, struct object_name *name, struct o
         parent_key->subkeys[i] = parent_key->subkeys[i - 1];
     parent_key->subkeys[index] = (struct key *)grab_object( key );
     if (is_wow6432node( name->name, name->len ) &&
-        !is_wow6432node( parent_key->obj.name->name, parent_key->obj.name->len ))
+        !is_wow6432node( parent_key->obj.name->name, parent_key->obj.name->len ) &&
+        parent_key != hkcu_software)
         parent_key->wow6432node = key;
     name->parent = parent;
     return 1;
@@ -1915,6 +1918,16 @@ void init_registry(void)
         fatal_error( "could not create HKEY_CURRENT_USER registry key\n" );
     free( current_user_path );
     load_init_registry_from_file( "user.reg", hkcu );
+
+    /* A Wow6432Node in HKCU\Software is an ordinary key, as on Windows, where
+     * 64-bit software creates it (Windows 7's Active Setup); 32-bit programs
+     * keep sharing HKCU\Software, Wine's settings among them. */
+    {
+        static const WCHAR software[] = {'S','o','f','t','w','a','r','e'};
+        struct unicode_str name = { software, sizeof(software) };
+        if ((hkcu_software = create_key_recursive( hkcu, name, current_time )))
+            hkcu_software->wow6432node = NULL;
+    }
 
     /* set the shared flag on Software\Classes\Wow6432Node for all platforms */
     for (i = 1; i < supported_machines_count; i++)
