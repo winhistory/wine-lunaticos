@@ -180,6 +180,7 @@ extern RECT get_display_rect( const WCHAR *display );
 extern UINT get_win_monitor_dpi( HWND hwnd );
 extern struct ratio get_win_monitor_scale( HWND hwnd );
 extern RECT get_primary_monitor_rect( UINT dpi );
+extern void reload_sys_colors(void);
 extern DWORD get_process_layout(void);
 extern COLORREF get_sys_color( int index );
 extern HBRUSH get_sys_color_brush( unsigned int index );

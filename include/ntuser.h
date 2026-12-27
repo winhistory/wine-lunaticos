@@ -688,6 +688,7 @@ enum wine_internal_message
     WM_WINE_REFIT_MAXIMIZED,
     WM_WINE_SETWINDOWPLACEMENT,
     WM_WINE_DESKWALLPAPER,
+    WM_WINE_SYSCOLORS,
     WM_WINE_FIRST_DRIVER_MSG = 0x80001000,  /* range of messages reserved for the USER driver */
     WM_WINE_CLIPCURSOR = 0x80001ff0, /* internal driver notification messages */
     WM_WINE_SETCURSOR,

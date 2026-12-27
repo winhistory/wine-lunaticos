@@ -7689,12 +7689,46 @@ BOOL WINAPI NtUserSetSysColors( INT count, const INT *colors, const COLORREF *va
         if (colors[i] >= 0 && colors[i] < ARRAY_SIZE( system_colors ))
             set_entry( &system_colors[colors[i]], values[i], 0, 0 );
 
+    /* win4wine: Windows keeps one set of system colors; each Wine process
+     * keeps the colors it read first. XP's Display Properties (Appearance)
+     * set them from a process of their own (rundll32), and the taskbar and
+     * other running programs kept the logon colors until the next logon;
+     * likewise Windows 7's Personalization and the other shells' dialogs. */
+    if (win4wine_shell() != WIN4WINE_SHELL_NONE && win4wine_shell() != WIN4WINE_SHELL_OTHER)
+    {
+        HWND *list;
+        if ((list = list_window_children( get_desktop_window() )))
+        {
+            for (i = 0; list[i]; i++) send_notify_message( list[i], WM_WINE_SYSCOLORS, 0, 0, FALSE );
+            free( list );
+        }
+    }
+
     /* Send WM_SYSCOLORCHANGE message to all windows */
     send_message_timeout( HWND_BROADCAST, WM_SYSCOLORCHANGE, 0, 0,
                           SMTO_ABORTIFHUNG, 2000, FALSE );
     /* Repaint affected portions of all visible windows */
     NtUserRedrawWindow( 0, NULL, 0, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_ALLCHILDREN );
     return TRUE;
+}
+
+/* WM_WINE_SYSCOLORS (win4wine), in the window's thread: read the system
+ * colors again. A brush or pen of a changed color is replaced, not deleted:
+ * programs may still hold the old one (GetSysColorBrush). */
+void reload_sys_colors(void)
+{
+    unsigned int i;
+
+    for (i = 0; i < ARRAY_SIZE( system_colors ); i++)
+    {
+        COLORREF old = system_colors[i].val, now = 0;
+
+        system_colors[i].hdr.loaded = FALSE;
+        get_entry( &system_colors[i], 0, &now );
+        if (now == old) continue;
+        InterlockedExchangePointer( (void **)&system_colors[i].brush, 0 );
+        InterlockedExchangePointer( (void **)&system_colors[i].pen, 0 );
+    }
 }
 
 /***********************************************************************
