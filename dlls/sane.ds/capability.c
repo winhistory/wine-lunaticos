@@ -1257,12 +1257,7 @@ TW_UINT16 SANE_SaneSetDefaults (void)
     if (SANE_SaneCapability(&cap, MSG_RESET) == TWCC_SUCCESS)
         GlobalFree(cap.hContainer);
 
-    memset(&cap, 0, sizeof(cap));
-    cap.Cap = CAP_FEEDERENABLED;
-    cap.ConType = TWON_DONTCARE16;
-
-    if (SANE_SaneCapability(&cap, MSG_RESET) == TWCC_SUCCESS)
-        GlobalFree(cap.hContainer);
+    /* CAP_FEEDERENABLED stays as the scanner has it: a page on the glass must not need the feeder. */
 
     memset(&cap, 0, sizeof(cap));
     cap.Cap = ICAP_SUPPORTEDSIZES;
