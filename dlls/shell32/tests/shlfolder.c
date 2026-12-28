@@ -5891,18 +5891,15 @@ static void test_SHLimitInputEdit(void)
     ok(hr == S_OK, "Failed to get desktop folder, hr %#lx.\n", hr);
 
     hr = SHLimitInputEdit(NULL, desktop);
-    todo_wine
     ok(hr == E_FAIL, "Unexpected hr %#lx.\n", hr);
 
     hwnd = CreateWindowA("EDIT", NULL, WS_VISIBLE, 0, 0, 100, 30, NULL, NULL, NULL, NULL);
     ok(hwnd != NULL, "Failed to create Edit control.\n");
 
     hr = SHLimitInputEdit(hwnd, desktop);
-    todo_wine
     ok(hr == S_OK, "Failed to set input limits, hr %#lx.\n", hr);
 
     hr = SHLimitInputEdit(hwnd, desktop);
-    todo_wine
     ok(hr == S_OK, "Failed to set input limits, hr %#lx.\n", hr);
 
     DestroyWindow(hwnd);

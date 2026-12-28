@@ -40,6 +40,7 @@
 #include "pidl.h"
 #include "shell32_main.h"
 #include "shlwapi.h"
+#include "commctrl.h"
 #include "wine/debug.h"
 #include "shfldr.h"
 
@@ -814,11 +815,87 @@ HRESULT WINAPI SHGetSetFolderCustomSettings( LPSHFOLDERCUSTOMSETTINGS fcs, PCWST
     return hr;
 }
 
+static LRESULT CALLBACK limit_input_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, UINT_PTR id,
+                                          DWORD_PTR data )
+{
+    WCHAR *invalid = (WCHAR *)data;
+
+    switch (msg)
+    {
+    case WM_CHAR:
+        if (wparam < ' ' || !wcschr( invalid, wparam )) break;
+        MessageBeep( MB_OK );
+        return 0;
+
+    case WM_PASTE:
+    {
+        const WCHAR *text;
+        WCHAR *valid, *ptr;
+        HANDLE handle;
+
+        if (!OpenClipboard( hwnd )) break;
+        if ((handle = GetClipboardData( CF_UNICODETEXT )) && (text = GlobalLock( handle )))
+        {
+            if ((valid = ptr = malloc( (wcslen( text ) + 1) * sizeof(WCHAR) )))
+            {
+                do if (!*text || !wcschr( invalid, *text )) *ptr++ = *text; while (*text++);
+                SendMessageW( hwnd, EM_REPLACESEL, TRUE, (LPARAM)valid );
+                free( valid );
+            }
+            GlobalUnlock( handle );
+        }
+        CloseClipboard();
+        return 0;
+    }
+
+    case WM_NCDESTROY:
+        RemoveWindowSubclass( hwnd, limit_input_proc, id );
+        CoTaskMemFree( invalid );
+        break;
+    }
+    return DefSubclassProc( hwnd, msg, wparam, lparam );
+}
+
 /***********************************************************************
  * SHLimitInputEdit (SHELL32.747)
  */
 HRESULT WINAPI SHLimitInputEdit( HWND textbox, IShellFolder *folder )
 {
-    FIXME("%p %p: stub\n", textbox, folder);
-    return E_NOTIMPL;
+    WCHAR *valid = NULL, *invalid = NULL;
+    IItemNameLimits *limits;
+    DWORD_PTR previous;
+
+    TRACE( "%p %p\n", textbox, folder );
+
+    if (!IsWindow( textbox )) return E_FAIL;
+    if (folder && SUCCEEDED(IShellFolder_QueryInterface( folder, &IID_IItemNameLimits, (void **)&limits )))
+    {
+        if (FAILED(IItemNameLimits_GetValidCharacters( limits, &valid, &invalid ))) valid = invalid = NULL;
+        if (valid) FIXME( "valid characters %s not supported\n", debugstr_w(valid) );
+        CoTaskMemFree( valid );
+        IItemNameLimits_Release( limits );
+    }
+    if (!invalid && FAILED(SHStrDupW( L"\\/:*?\"<>|", &invalid ))) return E_OUTOFMEMORY; /* a file's name */
+
+    if (!GetWindowSubclass( textbox, limit_input_proc, 0, &previous )) previous = 0;
+    if (!SetWindowSubclass( textbox, limit_input_proc, 0, (DWORD_PTR)invalid ))
+    {
+        CoTaskMemFree( invalid );
+        return E_FAIL;
+    }
+    CoTaskMemFree( (void *)previous );
+    return S_OK;
+}
+
+/***********************************************************************
+ * SHLimitInputCombo (SHELL32.748)
+ */
+HRESULT WINAPI SHLimitInputCombo( HWND combo, IShellFolder *folder )
+{
+    COMBOBOXINFO info = {.cbSize = sizeof(info)};
+
+    TRACE( "%p %p\n", combo, folder );
+
+    if (!GetComboBoxInfo( combo, &info )) return E_FAIL;
+    return SHLimitInputEdit( info.hwndItem, folder );
 }
