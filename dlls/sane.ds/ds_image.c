@@ -450,6 +450,11 @@ TW_UINT16 SANE_ImageMemXferGet (pTW_IDENTITY pOrigin,
     return twRC;
 }
 
+static LONG pixels_per_meter( TW_FIX32 dpi )
+{
+    return MulDiv( dpi.Whole * 65536 + dpi.Frac, 10000, 254 * 65536 );
+}
+
 /* DG_IMAGE/DAT_IMAGENATIVEXFER/MSG_GET */
 TW_UINT16 SANE_ImageNativeXferGet (pTW_IDENTITY pOrigin, 
                                     TW_MEMREF pData)
@@ -555,8 +560,8 @@ TW_UINT16 SANE_ImageNativeXferGet (pTW_IDENTITY pOrigin,
         case FMT_OTHER:
             break;
         }
-        header->biXPelsPerMeter = 0;
-        header->biYPelsPerMeter = 0;
+        header->biXPelsPerMeter = pixels_per_meter( activeDS.XResolution );
+        header->biYPelsPerMeter = pixels_per_meter( activeDS.YResolution );
         header->biClrUsed = 0;
         header->biClrImportant = 0;
 
