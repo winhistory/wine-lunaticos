@@ -161,6 +161,8 @@ static void thread_poll_event( struct fd *fd, int event );
 static struct list *thread_get_kernel_obj_list( struct object *obj );
 static void thread_destroy( struct object *obj );
 
+static struct security_descriptor *thread_get_sd( struct object *obj );
+
 static const struct object_ops thread_ops =
 {
     .size                = sizeof(struct thread),
@@ -168,6 +170,7 @@ static const struct object_ops thread_ops =
     .dump                = thread_dump,
     .get_sync            = thread_get_sync,
     .map_access          = thread_map_access,
+    .get_sd              = thread_get_sd,
     .get_kernel_obj_list = thread_get_kernel_obj_list,
     .destroy             = thread_destroy,
 };
@@ -545,6 +548,43 @@ static void thread_poll_event( struct fd *fd, int event )
     else if (event & POLLIN) read_request( thread );
     else if (event & POLLOUT) write_reply( thread );
     release_object( thread );
+}
+
+/* a thread that was created without a security descriptor has a default one, as a process does */
+static struct security_descriptor *thread_get_sd( struct object *obj )
+{
+    static struct security_descriptor *thread_default_sd;
+
+    if (obj->sd) return obj->sd;
+
+    if (!thread_default_sd)
+    {
+        size_t users_len = sid_len( &domain_users_sid ), admins_len = sid_len( &builtin_admins_sid );
+        size_t system_len = sid_len( &local_system_sid );
+        size_t dacl_len = sizeof(struct acl) + 2 * sizeof(struct ace) + admins_len + system_len;
+        struct security_descriptor *sd = mem_alloc( sizeof(*sd) + admins_len + users_len + dacl_len );
+        struct acl *dacl;
+        struct ace *ace;
+
+        if (!sd) return NULL;
+        sd->control   = SE_DACL_PRESENT;
+        sd->owner_len = admins_len;
+        sd->group_len = users_len;
+        sd->sacl_len  = 0;
+        sd->dacl_len  = dacl_len;
+        copy_sid( copy_sid( (struct sid *)(sd + 1), &builtin_admins_sid ), &domain_users_sid );
+
+        dacl = (struct acl *)((char *)(sd + 1) + admins_len + users_len);
+        dacl->revision = ACL_REVISION;
+        dacl->pad1     = 0;
+        dacl->size     = dacl_len;
+        dacl->count    = 2;
+        dacl->pad2     = 0;
+        ace = set_ace( ace_first( dacl ), &builtin_admins_sid, ACCESS_ALLOWED_ACE_TYPE, 0, THREAD_ALL_ACCESS );
+        set_ace( ace_next( ace ), &local_system_sid, ACCESS_ALLOWED_ACE_TYPE, 0, THREAD_ALL_ACCESS );
+        thread_default_sd = sd;
+    }
+    return thread_default_sd;
 }
 
 static struct list *thread_get_kernel_obj_list( struct object *obj )
