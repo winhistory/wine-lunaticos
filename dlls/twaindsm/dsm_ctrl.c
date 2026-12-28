@@ -679,7 +679,8 @@ TW_UINT16 TWAIN_OpenDSM (pTW_IDENTITY pOrigin, TW_MEMREF pData)
 		DSM_twCC = TWCC_SEQERROR;
 		twRC = TWRC_FAILURE;
 	}
-        DSM_parent = (HWND)pData;
+        /* a pointer to the window handle; some 64-bit applications have only its 32 bits there */
+        DSM_parent = pData ? LongToHandle(*(LONG *)pData) : NULL;
 	return twRC;
 }
 
