@@ -2697,12 +2697,12 @@ static DWORD CALLBACK bad_thread_proc(LPVOID p)
     todo_wine ok(hr == CO_E_NOTINITIALIZED, "Got hr %#lx.\n", hr);
 
     hr = IClassFactory_QueryInterface(cf, &IID_IMultiQI, (LPVOID *)&proxy);
-    todo_wine ok(hr == RPC_E_WRONG_THREAD, "Got hr %#lx.\n", hr);
+    ok(hr == RPC_E_WRONG_THREAD, "Got hr %#lx.\n", hr);
     if (SUCCEEDED(hr))
         IUnknown_Release(proxy);
 
     hr = IClassFactory_QueryInterface(cf, &IID_IStream, (LPVOID *)&proxy);
-    todo_wine ok(hr == RPC_E_WRONG_THREAD, "Got hr %#lx.\n", hr);
+    ok(hr == RPC_E_WRONG_THREAD, "Got hr %#lx.\n", hr);
     if (SUCCEEDED(hr))
         IUnknown_Release(proxy);
 
@@ -2725,7 +2725,7 @@ static DWORD CALLBACK bad_thread_proc(LPVOID p)
             hr);
 
         hr = IClassFactory_QueryInterface(cf, &IID_IStream, (LPVOID *)&proxy);
-        todo_wine ok(hr == RPC_E_WRONG_THREAD, "Got hr %#lx.\n", hr);
+        ok(hr == RPC_E_WRONG_THREAD, "Got hr %#lx.\n", hr);
 
         hr = pCoDecrementMTAUsage(cookie);
         ok_ole_success(hr, CoDecrementMTAUsage);
@@ -2748,7 +2748,7 @@ static DWORD CALLBACK bad_thread_proc(LPVOID p)
         hr);
 
     hr = IClassFactory_QueryInterface(cf, &IID_IStream, (LPVOID *)&proxy);
-    todo_wine ok(hr == RPC_E_WRONG_THREAD, "Got hr %#lx.\n", hr);
+    ok(hr == RPC_E_WRONG_THREAD, "Got hr %#lx.\n", hr);
 
     CoUninitialize();
 
@@ -2770,7 +2770,7 @@ static DWORD CALLBACK bad_thread_proc(LPVOID p)
         hr);
 
     hr = IClassFactory_QueryInterface(cf, &IID_IStream, (LPVOID *)&proxy);
-    todo_wine ok(hr == RPC_E_WRONG_THREAD, "Got hr %#lx.\n", hr);
+    ok(hr == RPC_E_WRONG_THREAD, "Got hr %#lx.\n", hr);
 
     /* now be really bad and release the proxy from the wrong apartment */
     IClassFactory_Release(cf);
@@ -2807,7 +2807,7 @@ static DWORD CALLBACK bad_thread_proc_sta(LPVOID p)
         hr);
 
     hr = IClassFactory_QueryInterface(cf, &IID_IStream, (LPVOID *)&proxy);
-    todo_wine ok(hr == RPC_E_WRONG_THREAD, "Got hr %#lx.\n", hr);
+    ok(hr == RPC_E_WRONG_THREAD, "Got hr %#lx.\n", hr);
 
     if (pCoIncrementMTAUsage)
     {
@@ -2828,7 +2828,7 @@ static DWORD CALLBACK bad_thread_proc_sta(LPVOID p)
             hr);
 
         hr = IClassFactory_QueryInterface(cf, &IID_IStream, (LPVOID *)&proxy);
-        todo_wine ok(hr == RPC_E_WRONG_THREAD, "Got hr %#lx.\n", hr);
+        ok(hr == RPC_E_WRONG_THREAD, "Got hr %#lx.\n", hr);
 
         hr = pCoDecrementMTAUsage(cookie);
         ok_ole_success(hr, CoDecrementMTAUsage);

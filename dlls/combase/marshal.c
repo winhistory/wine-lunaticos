@@ -1010,6 +1010,21 @@ static ULONG WINAPI ClientIdentity_Release(IMultiQI *iface)
     return refs;
 }
 
+static BOOL proxy_manager_is_correct_apartment(struct proxy_manager *This)
+{
+    struct apartment *apt = apartment_get_current_or_mta();
+    BOOL ret;
+
+    if (!apt) return FALSE;
+
+    EnterCriticalSection(&This->cs);
+    ret = This->parent && This->parent->oxid == apt->oxid;
+    LeaveCriticalSection(&This->cs);
+
+    apartment_release(apt);
+    return ret;
+}
+
 static HRESULT WINAPI ClientIdentity_QueryMultipleInterfaces(IMultiQI *iface, ULONG cMQIs, MULTI_QI *pMQIs)
 {
     struct proxy_manager *This = impl_from_IMultiQI(iface);
@@ -1017,11 +1032,27 @@ static HRESULT WINAPI ClientIdentity_QueryMultipleInterfaces(IMultiQI *iface, UL
     ULONG nonlocal_mqis = 0;
     ULONG i;
     ULONG successful_mqis = 0;
-    IID *iids = malloc(cMQIs * sizeof(*iids));
+    IID *iids;
     /* mapping of RemQueryInterface index to QueryMultipleInterfaces index */
-    ULONG *mapping = malloc(cMQIs * sizeof(*mapping));
+    ULONG *mapping;
 
     TRACE("cMQIs: %ld\n", cMQIs);
+
+    /* a proxy answers only in its own apartment, even for an interface it
+     * already has: callers use this to tell that a kept proxy is stale */
+    if (!proxy_manager_is_correct_apartment(This))
+    {
+        WARN("%p called from the wrong apartment\n", This);
+        for (i = 0; i < cMQIs; i++)
+        {
+            pMQIs[i].pItf = NULL;
+            pMQIs[i].hr = RPC_E_WRONG_THREAD;
+        }
+        return RPC_E_WRONG_THREAD;
+    }
+
+    iids = malloc(cMQIs * sizeof(*iids));
+    mapping = malloc(cMQIs * sizeof(*mapping));
 
     /* try to get a local interface - this includes already active proxy
      * interfaces and also interfaces exposed by the proxy manager */
@@ -1056,6 +1087,8 @@ static HRESULT WINAPI ClientIdentity_QueryMultipleInterfaces(IMultiQI *iface, UL
 
         /* get IRemUnknown proxy so we can communicate with the remote object */
         hr = proxy_manager_get_remunknown(This, &remunk);
+        /* S_FALSE: the proxy is disconnected, and there is no IRemUnknown */
+        if (hr == S_FALSE) hr = RPC_E_DISCONNECTED;
 
         if (SUCCEEDED(hr))
         {
