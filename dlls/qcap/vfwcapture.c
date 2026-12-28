@@ -147,6 +147,7 @@ static DWORD WINAPI stream_thread(void *arg)
     for (;;)
     {
         IMediaSample *sample;
+        NTSTATUS status;
         HRESULT hr;
         BYTE *data;
 
@@ -174,10 +175,16 @@ static DWORD WINAPI stream_thread(void *arg)
 
         params.device = filter->device;
         params.data = data;
-        if (!V4L_CALL( read_frame, &params ))
+        if (!(status = V4L_CALL( read_frame, &params )))
         {
             IMediaSample_Release(sample);
             break;
+        }
+        if (status == STATUS_TIMEOUT)
+        {
+            /* No frame yet: see whether the filter was stopped meanwhile. */
+            IMediaSample_Release(sample);
+            continue;
         }
 
         hr = IMemInputPin_Receive(filter->source.pMemInputPin, sample);

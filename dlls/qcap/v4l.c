@@ -37,6 +37,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <errno.h>
+#include <poll.h>
 #include <sys/time.h>
 #ifdef HAVE_ASM_TYPES_H
 #include <asm/types.h>
@@ -355,6 +356,7 @@ static NTSTATUS v4l_device_read_frame( void *args )
 {
     const struct read_frame_params *params = args;
     struct video_capture_device *device = get_device(params->device);
+    struct pollfd pfd;
 
     while (video_read(device->fd, device->image_data, device->image_size) < 0)
     {
@@ -363,6 +365,16 @@ static NTSTATUS v4l_device_read_frame( void *args )
             ERR("Failed to read frame: %s\n", strerror(errno));
             return FALSE;
         }
+
+        /* Only after a read: libv4l2 starts the stream in the first one, and
+         * polling some devices before that breaks them. */
+        pfd.fd = device->fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        if (poll(&pfd, 1, 1000) == 1 && (pfd.revents & POLLIN)) continue;
+        /* The next read tells the error, but it may be EAGAIN again. */
+        if (pfd.revents) usleep(10000);
+        return STATUS_TIMEOUT;
     }
 
     reverse_image(device, params->data, device->image_data);
