@@ -2204,14 +2204,253 @@ end:
     return hr;
 }
 
+/* Writes the value of a scalar, without its type, at the stream's position. */
+static HRESULT PropertyStorage_WriteScalarToStream(PropertyStorage_impl *This, const PROPVARIANT *var,
+        DWORD *written)
+{
+    DWORD len, dwTemp;
+    ULARGE_INTEGER ularge;
+    ULONG count;
+    HRESULT hr = S_OK;
+
+    *written = 0;
+
+    switch (var->vt)
+    {
+    case VT_EMPTY:
+    case VT_NULL:
+        *written = 0;
+        break;
+    case VT_I1:
+    case VT_UI1:
+        hr = IStream_Write(This->stm, &var->cVal, sizeof(var->cVal),
+         &count);
+        *written = count;
+        break;
+    case VT_I2:
+    case VT_UI2:
+    {
+        WORD wTemp;
+
+        StorageUtl_WriteWord(&wTemp, 0, var->iVal);
+        hr = IStream_Write(This->stm, &wTemp, sizeof(wTemp), &count);
+        *written = count;
+        break;
+    }
+    case VT_I4:
+    case VT_UI4:
+    case VT_R4:
+    case VT_ERROR:
+    {
+        StorageUtl_WriteDWord(&dwTemp, 0, var->lVal);
+        hr = IStream_Write(This->stm, &dwTemp, sizeof(dwTemp), &count);
+        *written = count;
+        break;
+    }
+    case VT_I8:
+    case VT_UI8:
+    case VT_CY:
+    case VT_DATE:
+    {
+        StorageUtl_WriteULargeInteger(&ularge, 0, &var->uhVal);
+        hr = IStream_Write(This->stm, &ularge, sizeof(ularge), written);
+        break;
+    }
+    case VT_R8:
+    {
+        hr = IStream_Write(This->stm, &var->dblVal, sizeof(var->dblVal), &count);
+        *written = count;
+        break;
+    }
+    case VT_LPSTR:
+    {
+        /* a NULL string is stored as an empty one */
+        const char *str = var->pszVal ? var->pszVal : (const char *)L"";
+
+        if (This->codePage == CP_UNICODE)
+            len = (lstrlenW((const WCHAR *)str) + 1) * sizeof(WCHAR);
+        else
+            len = lstrlenA(str) + 1;
+        StorageUtl_WriteDWord(&dwTemp, 0, len);
+        hr = IStream_Write(This->stm, &dwTemp, sizeof(dwTemp), &count);
+        if (FAILED(hr))
+            goto end;
+        hr = IStream_Write(This->stm, str, len, &count);
+        *written = count + sizeof(DWORD);
+        break;
+    }
+    case VT_BSTR:
+    {
+        if (This->codePage == CP_UNICODE)
+        {
+            len = SysStringByteLen(var->bstrVal) + sizeof(WCHAR);
+            StorageUtl_WriteDWord(&dwTemp, 0, len);
+            hr = IStream_Write(This->stm, &dwTemp, sizeof(dwTemp), &count);
+            if (SUCCEEDED(hr))
+                hr = IStream_Write(This->stm, var->bstrVal ? var->bstrVal : L"", len, &count);
+        }
+        else
+        {
+            const WCHAR *bstr = var->bstrVal ? var->bstrVal : L"";
+            char *str;
+
+            len = WideCharToMultiByte(This->codePage, 0, bstr, SysStringLen(var->bstrVal) + 1,
+                    NULL, 0, NULL, NULL);
+
+            str = malloc(len);
+            if (!str)
+            {
+                hr = E_OUTOFMEMORY;
+                goto end;
+            }
+
+            WideCharToMultiByte(This->codePage, 0, bstr, SysStringLen(var->bstrVal) + 1,
+                    str, len, NULL, NULL);
+            StorageUtl_WriteDWord(&dwTemp, 0, len);
+            hr = IStream_Write(This->stm, &dwTemp, sizeof(dwTemp), &count);
+            if (SUCCEEDED(hr))
+                hr = IStream_Write(This->stm, str, len, &count);
+            free(str);
+        }
+
+        *written = count + sizeof(DWORD);
+        break;
+    }
+    case VT_LPWSTR:
+    {
+        const WCHAR *str = var->pwszVal ? var->pwszVal : L"";
+
+        len = lstrlenW(str) + 1;
+
+        StorageUtl_WriteDWord(&dwTemp, 0, len);
+        hr = IStream_Write(This->stm, &dwTemp, sizeof(dwTemp), &count);
+        if (FAILED(hr))
+            goto end;
+        hr = IStream_Write(This->stm, str, len * sizeof(WCHAR),
+         &count);
+        *written = count + sizeof(DWORD);
+        break;
+    }
+    case VT_BOOL:
+    {
+        hr = IStream_Write(This->stm, &var->boolVal, sizeof(var->boolVal),
+         &count);
+        *written = count;
+        break;
+    }
+    case VT_FILETIME:
+    {
+        FILETIME temp;
+
+        StorageUtl_WriteULargeInteger(&temp, 0, (const ULARGE_INTEGER *)&var->filetime);
+        hr = IStream_Write(This->stm, &temp, sizeof(temp), &count);
+        *written = count;
+        break;
+    }
+    case VT_CF:
+    {
+        DWORD cf_hdr[2];
+
+        len = var->pclipdata->cbSize;
+        StorageUtl_WriteDWord(&cf_hdr[0], 0, len + 8);
+        StorageUtl_WriteDWord(&cf_hdr[1], 0, var->pclipdata->ulClipFmt);
+        hr = IStream_Write(This->stm, cf_hdr, sizeof(cf_hdr), &count);
+        if (FAILED(hr))
+            goto end;
+        hr = IStream_Write(This->stm, var->pclipdata->pClipData,
+                           len - sizeof(var->pclipdata->ulClipFmt), &count);
+        if (FAILED(hr))
+            goto end;
+        *written = count + sizeof cf_hdr;
+        break;
+    }
+    case VT_CLSID:
+    {
+        CLSID temp;
+
+        StorageUtl_WriteGUID(&temp, 0, var->puuid);
+        hr = IStream_Write(This->stm, &temp, sizeof(temp), &count);
+        *written = count;
+        break;
+    }
+    case VT_BLOB:
+    {
+        StorageUtl_WriteDWord(&dwTemp, 0, var->blob.cbSize);
+        hr = IStream_Write(This->stm, &dwTemp, sizeof(dwTemp), &count);
+        if (FAILED(hr))
+            goto end;
+        hr = IStream_Write(This->stm, var->blob.pBlobData, var->blob.cbSize, &count);
+        *written = count + sizeof(DWORD);
+        break;
+    }
+    default:
+        FIXME("unsupported type: %d\n", var->vt);
+        return STG_E_INVALIDPARAMETER;
+    }
+
+end:
+    return hr;
+}
+
+/* Writes the count and the elements of a vector; propertystorage_read_scalar() expects the
+ * elements of variable size to be padded to a multiple of four bytes. */
+static HRESULT PropertyStorage_WriteVectorToStream(PropertyStorage_impl *This, const PROPVARIANT *var,
+        DWORD *written)
+{
+    static const BYTE zeros[sizeof(DWORD)];
+    size_t elemsize = propertystorage_get_elemsize(var);
+    DWORD i, temp, size;
+    PROPVARIANT elem;
+    HRESULT hr;
+
+    *written = 0;
+    if (!elemsize) return STG_E_INVALIDPARAMETER;
+
+    StorageUtl_WriteDWord(&temp, 0, var->cac.cElems);
+    if (FAILED(hr = IStream_Write(This->stm, &temp, sizeof(temp), NULL))) return hr;
+    *written += sizeof(temp);
+
+    for (i = 0; i < var->cac.cElems; i++)
+    {
+        const char *data = var->cac.pElems + i * elemsize;
+
+        if (var->vt == (VT_VECTOR | VT_VARIANT))
+        {
+            elem = *(const PROPVARIANT *)data;
+            if (elem.vt & (VT_VECTOR | VT_ARRAY | VT_BYREF)) return STG_E_INVALIDPARAMETER;
+            StorageUtl_WriteDWord(&temp, 0, elem.vt);
+            if (FAILED(hr = IStream_Write(This->stm, &temp, sizeof(temp), NULL))) return hr;
+            *written += sizeof(temp);
+        }
+        else
+        {
+            elem.vt = var->vt & ~VT_VECTOR;
+            if (elem.vt == VT_CLSID) elem.puuid = (CLSID *)data;
+            else if (elem.vt == VT_CF) elem.pclipdata = (CLIPDATA *)data;
+            else memcpy(&elem.cVal, data, elemsize);
+        }
+
+        if (FAILED(hr = PropertyStorage_WriteScalarToStream(This, &elem, &size))) return hr;
+        *written += size;
+
+        if ((var->vt == (VT_VECTOR | VT_VARIANT) || elem.vt == VT_BSTR || elem.vt == VT_LPSTR
+             || elem.vt == VT_LPWSTR || elem.vt == VT_CF) && size % sizeof(DWORD))
+        {
+            size = sizeof(DWORD) - size % sizeof(DWORD);
+            if (FAILED(hr = IStream_Write(This->stm, zeros, size, NULL))) return hr;
+            *written += size;
+        }
+    }
+    return S_OK;
+}
+
 static HRESULT PropertyStorage_WritePropertyToStream(PropertyStorage_impl *This,
  DWORD propNum, DWORD propid, const PROPVARIANT *var, DWORD *sectionOffset)
 {
-    DWORD len, dwType, dwTemp, bytesWritten;
+    DWORD dwType, bytesWritten;
     HRESULT hr;
     LARGE_INTEGER seek;
     PROPERTYIDOFFSET propIdOffset;
-    ULARGE_INTEGER ularge;
     ULONG count;
 
     assert(var);
@@ -2240,168 +2479,10 @@ static HRESULT PropertyStorage_WritePropertyToStream(PropertyStorage_impl *This,
         goto end;
     *sectionOffset += sizeof(dwType);
 
-    switch (var->vt)
-    {
-    case VT_EMPTY:
-    case VT_NULL:
-        bytesWritten = 0;
-        break;
-    case VT_I1:
-    case VT_UI1:
-        hr = IStream_Write(This->stm, &var->cVal, sizeof(var->cVal),
-         &count);
-        bytesWritten = count;
-        break;
-    case VT_I2:
-    case VT_UI2:
-    {
-        WORD wTemp;
-
-        StorageUtl_WriteWord(&wTemp, 0, var->iVal);
-        hr = IStream_Write(This->stm, &wTemp, sizeof(wTemp), &count);
-        bytesWritten = count;
-        break;
-    }
-    case VT_I4:
-    case VT_UI4:
-    {
-        StorageUtl_WriteDWord(&dwTemp, 0, var->lVal);
-        hr = IStream_Write(This->stm, &dwTemp, sizeof(dwTemp), &count);
-        bytesWritten = count;
-        break;
-    }
-    case VT_I8:
-    case VT_UI8:
-    {
-        StorageUtl_WriteULargeInteger(&ularge, 0, &var->uhVal);
-        hr = IStream_Write(This->stm, &ularge, sizeof(ularge), &bytesWritten);
-        break;
-    }
-    case VT_R8:
-    {
-        hr = IStream_Write(This->stm, &var->dblVal, sizeof(var->dblVal), &count);
-        bytesWritten = count;
-        break;
-    }
-    case VT_LPSTR:
-    {
-        if (This->codePage == CP_UNICODE)
-            len = (lstrlenW(var->pwszVal) + 1) * sizeof(WCHAR);
-        else
-            len = lstrlenA(var->pszVal) + 1;
-        StorageUtl_WriteDWord(&dwTemp, 0, len);
-        hr = IStream_Write(This->stm, &dwTemp, sizeof(dwTemp), &count);
-        if (FAILED(hr))
-            goto end;
-        hr = IStream_Write(This->stm, var->pszVal, len, &count);
-        bytesWritten = count + sizeof(DWORD);
-        break;
-    }
-    case VT_BSTR:
-    {
-        if (This->codePage == CP_UNICODE)
-        {
-            len = SysStringByteLen(var->bstrVal) + sizeof(WCHAR);
-            StorageUtl_WriteDWord(&dwTemp, 0, len);
-            hr = IStream_Write(This->stm, &dwTemp, sizeof(dwTemp), &count);
-            if (SUCCEEDED(hr))
-                hr = IStream_Write(This->stm, var->bstrVal, len, &count);
-        }
-        else
-        {
-            char *str;
-
-            len = WideCharToMultiByte(This->codePage, 0, var->bstrVal, SysStringLen(var->bstrVal) + 1,
-                    NULL, 0, NULL, NULL);
-
-            str = malloc(len);
-            if (!str)
-            {
-                hr = E_OUTOFMEMORY;
-                goto end;
-            }
-
-            WideCharToMultiByte(This->codePage, 0, var->bstrVal, SysStringLen(var->bstrVal),
-                    str, len, NULL, NULL);
-            StorageUtl_WriteDWord(&dwTemp, 0, len);
-            hr = IStream_Write(This->stm, &dwTemp, sizeof(dwTemp), &count);
-            if (SUCCEEDED(hr))
-                hr = IStream_Write(This->stm, str, len, &count);
-            free(str);
-        }
-
-        bytesWritten = count + sizeof(DWORD);
-        break;
-    }
-    case VT_LPWSTR:
-    {
-        len = lstrlenW(var->pwszVal) + 1;
-
-        StorageUtl_WriteDWord(&dwTemp, 0, len);
-        hr = IStream_Write(This->stm, &dwTemp, sizeof(dwTemp), &count);
-        if (FAILED(hr))
-            goto end;
-        hr = IStream_Write(This->stm, var->pwszVal, len * sizeof(WCHAR),
-         &count);
-        bytesWritten = count + sizeof(DWORD);
-        break;
-    }
-    case VT_BOOL:
-    {
-        hr = IStream_Write(This->stm, &var->boolVal, sizeof(var->boolVal),
-         &count);
-        bytesWritten = count;
-        break;
-    }
-    case VT_FILETIME:
-    {
-        FILETIME temp;
-
-        StorageUtl_WriteULargeInteger(&temp, 0, (const ULARGE_INTEGER *)&var->filetime);
-        hr = IStream_Write(This->stm, &temp, sizeof(temp), &count);
-        bytesWritten = count;
-        break;
-    }
-    case VT_CF:
-    {
-        DWORD cf_hdr[2];
-
-        len = var->pclipdata->cbSize;
-        StorageUtl_WriteDWord(&cf_hdr[0], 0, len + 8);
-        StorageUtl_WriteDWord(&cf_hdr[1], 0, var->pclipdata->ulClipFmt);
-        hr = IStream_Write(This->stm, cf_hdr, sizeof(cf_hdr), &count);
-        if (FAILED(hr))
-            goto end;
-        hr = IStream_Write(This->stm, var->pclipdata->pClipData,
-                           len - sizeof(var->pclipdata->ulClipFmt), &count);
-        if (FAILED(hr))
-            goto end;
-        bytesWritten = count + sizeof cf_hdr;
-        break;
-    }
-    case VT_CLSID:
-    {
-        CLSID temp;
-
-        StorageUtl_WriteGUID(&temp, 0, var->puuid);
-        hr = IStream_Write(This->stm, &temp, sizeof(temp), &count);
-        bytesWritten = count;
-        break;
-    }
-    case VT_BLOB:
-    {
-        StorageUtl_WriteDWord(&dwTemp, 0, var->blob.cbSize);
-        hr = IStream_Write(This->stm, &dwTemp, sizeof(dwTemp), &count);
-        if (FAILED(hr))
-            goto end;
-        hr = IStream_Write(This->stm, var->blob.pBlobData, var->blob.cbSize, &count);
-        bytesWritten = count + sizeof(DWORD);
-        break;
-    }
-    default:
-        FIXME("unsupported type: %d\n", var->vt);
-        return STG_E_INVALIDPARAMETER;
-    }
+    if (var->vt & VT_VECTOR)
+        hr = PropertyStorage_WriteVectorToStream(This, var, &bytesWritten);
+    else
+        hr = PropertyStorage_WriteScalarToStream(This, var, &bytesWritten);
 
     if (SUCCEEDED(hr))
     {
