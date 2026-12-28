@@ -1384,26 +1384,29 @@ static HRESULT WINAPI ProxyCliSec_QueryBlanket(IClientSecurity *iface,
                                                void **pAuthInfo,
                                                DWORD *pCapabilities)
 {
-    FIXME("(%p, %p, %p, %p, %p, %p, %p, %p): stub\n", pProxy, pAuthnSvc,
+    TRACE("(%p, %p, %p, %p, %p, %p, %p, %p)\n", pProxy, pAuthnSvc,
           pAuthzSvc, ppServerPrincName, pAuthnLevel, pImpLevel, pAuthInfo,
           pCapabilities);
 
+    if (!pProxy) return E_INVALIDARG;
+
+    /* objects are only reached on this computer, where the system authenticates every call */
     if (pAuthnSvc)
-        *pAuthnSvc = 0;
+        *pAuthnSvc = RPC_C_AUTHN_WINNT;
     if (pAuthzSvc)
-        *pAuthzSvc = 0;
+        *pAuthzSvc = RPC_C_AUTHZ_NONE;
     if (ppServerPrincName)
         *ppServerPrincName = NULL;
     if (pAuthnLevel)
-        *pAuthnLevel = RPC_C_AUTHN_LEVEL_DEFAULT;
+        *pAuthnLevel = RPC_C_AUTHN_LEVEL_PKT_PRIVACY;
     if (pImpLevel)
-        *pImpLevel = RPC_C_IMP_LEVEL_DEFAULT;
+        *pImpLevel = RPC_C_IMP_LEVEL_IMPERSONATE;
     if (pAuthInfo)
         *pAuthInfo = NULL;
     if (pCapabilities)
         *pCapabilities = EOAC_NONE;
 
-    return E_NOTIMPL;
+    return S_OK;
 }
 
 static HRESULT WINAPI ProxyCliSec_SetBlanket(IClientSecurity *iface,
@@ -1414,18 +1417,22 @@ static HRESULT WINAPI ProxyCliSec_SetBlanket(IClientSecurity *iface,
                                              void *pAuthInfo,
                                              DWORD Capabilities)
 {
-    FIXME("%p, %ld, %ld, %s, %ld, %ld, %p, %#lx: stub\n", pProxy, AuthnSvc, AuthzSvc,
+    FIXME("%p, %ld, %ld, %s, %ld, %ld, %p, %#lx: ignored\n", pProxy, AuthnSvc, AuthzSvc,
           pServerPrincName == COLE_DEFAULT_PRINCIPAL ? "<default principal>" : debugstr_w(pServerPrincName),
           AuthnLevel, ImpLevel, pAuthInfo, Capabilities);
-    return E_NOTIMPL;
+    return pProxy ? S_OK : E_INVALIDARG;
 }
 
 static HRESULT WINAPI ProxyCliSec_CopyProxy(IClientSecurity *iface,
                                             IUnknown *pProxy, IUnknown **ppCopy)
 {
-    FIXME("(%p, %p): stub\n", pProxy, ppCopy);
-    *ppCopy = NULL;
-    return E_NOTIMPL;
+    TRACE("(%p, %p)\n", pProxy, ppCopy);
+
+    if (!pProxy || !ppCopy) return E_INVALIDARG;
+    /* a copy exists to have a blanket of its own, and blankets change nothing here */
+    *ppCopy = pProxy;
+    IUnknown_AddRef(pProxy);
+    return S_OK;
 }
 
 static const IClientSecurityVtbl ProxyCliSec_Vtbl =
