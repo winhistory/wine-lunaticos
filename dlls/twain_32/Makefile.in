@@ -3,4 +3,5 @@ ENABLE_ARCHS = i386
 EXTRADLLFLAGS = -Wb,--data-only
 
 SOURCES = \
-	twain_32.spec
+	twain_32.spec \
+	version.rc
