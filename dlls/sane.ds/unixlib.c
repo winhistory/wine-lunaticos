@@ -41,36 +41,19 @@ static SANE_Handle device_handle;
 static BOOL device_started;
 static const SANE_Device **device_list;
 
-/* Sane returns device names that are longer than the 32 bytes allowed
-   by TWAIN.  However, it colon separates them, and the last bit is
-   the most interesting.  So we use the last bit, and add a signature
-   to ensure uniqueness */
-static void copy_sane_short_name(const char *in, char *out, size_t outsize)
+/* The name a program shows and remembers the scanner by: its model. Sane's own name for
+   it has the USB address in it for many scanners, which is another one each time the scanner
+   is plugged in. A number keeps the name unique when there are several of a model. */
+static void get_product_name( int index, char *out, size_t outsize )
 {
-    const char *p;
-    int  signature = 0;
+    const char *model = device_list[index]->model;
+    int i, count = 1;
 
-    if (strlen(in) <= outsize - 1)
-    {
-        strcpy(out, in);
-        return;
-    }
+    for (i = 0; i < index; i++)
+        if (!strncmp( device_list[i]->model, model, outsize - 6 )) count++;
 
-    for (p = in; *p; p++)
-        signature += *p;
-
-    p = strrchr(in, ':');
-    if (!p)
-        p = in;
-    else
-        p++;
-
-    if (strlen(p) > outsize - 7 - 1)
-        p += strlen(p) - (outsize - 7 - 1);
-
-    strcpy(out, p);
-    sprintf(out + strlen(out), "(%04X)", signature % 0x10000);
-
+    lstrcpynA( out, model, count > 1 ? outsize - 5 : outsize );
+    if (count > 1 && count < 100) sprintf( out + strlen(out), " (%d)", count );
 }
 
 static void detect_sane_devices(void)
@@ -218,7 +201,7 @@ static NTSTATUS get_identity( void *args )
     id->ProtocolMajor = TWON_PROTOCOLMAJOR;
     id->ProtocolMinor = TWON_PROTOCOLMINOR;
     id->SupportedGroups = DG_CONTROL | DG_IMAGE | DF_DS2;
-    copy_sane_short_name(device_list[cur_dev]->name, id->ProductName, sizeof(id->ProductName) - 1);
+    get_product_name( cur_dev, id->ProductName, sizeof(id->ProductName) - 1 );
     lstrcpynA (id->Manufacturer, device_list[cur_dev]->vendor, sizeof(id->Manufacturer) - 1);
     lstrcpynA (id->ProductFamily, device_list[cur_dev]->model, sizeof(id->ProductFamily) - 1);
     cur_dev++;
@@ -255,7 +238,7 @@ static NTSTATUS open_ds( void *args )
 	lstrcpynA(name, device_list[i]->model, sizeof(name)-1);
 	if (*id->ProductFamily && strcmp(name, id->ProductFamily))
 	    continue;
-        copy_sane_short_name(device_list[i]->name, name, sizeof(name) - 1);
+        get_product_name( i, name, sizeof(name) - 1 );
 	if (*id->ProductName && strcmp(name, id->ProductName))
 	    continue;
 	break;
@@ -275,7 +258,7 @@ static NTSTATUS open_ds( void *args )
     id->ProtocolMajor = TWON_PROTOCOLMAJOR;
     id->ProtocolMinor = TWON_PROTOCOLMINOR;
     id->SupportedGroups = DG_CONTROL | DG_IMAGE | DF_DS2;
-    copy_sane_short_name(device_list[i]->name, id->ProductName, sizeof(id->ProductName) - 1);
+    get_product_name( i, id->ProductName, sizeof(id->ProductName) - 1 );
     lstrcpynA (id->Manufacturer, device_list[i]->vendor, sizeof(id->Manufacturer) - 1);
     lstrcpynA (id->ProductFamily, device_list[i]->model, sizeof(id->ProductFamily) - 1);
 
