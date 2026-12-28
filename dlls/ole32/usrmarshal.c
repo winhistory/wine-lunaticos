@@ -854,6 +854,7 @@ unsigned char * __RPC_USER STGMEDIUM_UserMarshal(ULONG *pFlags, unsigned char *p
 
             TRACE("file name is %s\n", debugstr_w(pStgMedium->lpszFileName));
             memcpy(pBuffer, pStgMedium->lpszFileName, (len + 1) * sizeof(WCHAR));
+            pBuffer += (len + 1) * sizeof(WCHAR);
         }
         break;
     case TYMED_ISTREAM:
@@ -1068,8 +1069,13 @@ void __RPC_USER STGMEDIUM_UserFree(ULONG *flags, STGMEDIUM *med)
 
     switch (med->tymed)
     {
-    case TYMED_NULL:
     case TYMED_FILE:
+        /* only the copy of the name goes: the file is the caller's */
+        CoTaskMemFree(med->lpszFileName);
+        med->lpszFileName = NULL;
+        med->tymed = TYMED_NULL;
+        /* fall through */
+    case TYMED_NULL:
     case TYMED_ISTREAM:
     case TYMED_ISTORAGE:
         ReleaseStgMedium(med);
