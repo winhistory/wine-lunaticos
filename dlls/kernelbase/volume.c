@@ -235,6 +235,7 @@ BOOL WINAPI GetVolumeNameForVolumeMountPointW( LPCWSTR path, LPWSTR volume, DWOR
 {
     MOUNTMGR_MOUNT_POINT *input = NULL, *o1;
     MOUNTMGR_MOUNT_POINTS *output = NULL;
+    const WCHAR *device = NULL;
     WCHAR *p;
     char *r;
     DWORD i, i_size = 1024, o_size = 1024;
@@ -257,8 +258,14 @@ BOOL WINAPI GetVolumeNameForVolumeMountPointW( LPCWSTR path, LPWSTR volume, DWOR
         SetLastError( ERROR_FILENAME_EXCED_RANGE );
         return FALSE;
     }
-    /* if length of input is > 3 then it must be a mounted folder */
-    if (lstrlenW(path) > 3)
+    /* a volume given by its device, as in \\?\GLOBALROOT\Device\CdRom0\ */
+    if (!wcsnicmp( path, L"\\\\?\\GLOBALROOT\\Device\\", wcslen(L"\\\\?\\GLOBALROOT\\Device\\") ))
+    {
+        device = path + wcslen( L"\\\\?\\GLOBALROOT" );
+        i_size = max( i_size, sizeof(*input) + (lstrlenW(device) + 1) * sizeof(WCHAR) );
+    }
+    /* otherwise if length of input is > 3 then it must be a mounted folder */
+    else if (lstrlenW(path) > 3)
     {
         FIXME("Mounted Folders are not yet supported\n");
         SetLastError( ERROR_NOT_A_REPARSE_POINT );
@@ -281,21 +288,29 @@ BOOL WINAPI GetVolumeNameForVolumeMountPointW( LPCWSTR path, LPWSTR volume, DWOR
         goto err_ret;
     }
 
-    /* construct the symlink name as "\DosDevices\C:" */
-    lstrcpyW( symlink_name, L"\\DosDevices\\" );
-    lstrcatW( symlink_name, path );
-    symlink_name[lstrlenW(symlink_name)-1] = 0;
-
-    /* Take the mount point and get the "nonpersistent name" */
-    /* We will then take that and get the volume name        */
     nonpersist_name = (WCHAR *)(input + 1);
-    status = read_nt_symlink( symlink_name, nonpersist_name, (i_size - sizeof(*input)) / sizeof(WCHAR) );
-    TRACE("read_nt_symlink got stat=%lx, for %s, got <%s>\n", status,
-            debugstr_w(symlink_name), debugstr_w(nonpersist_name));
-    if (status != STATUS_SUCCESS)
+    if (device)
     {
-        SetLastError( ERROR_FILE_NOT_FOUND );
-        goto err_ret;
+        lstrcpyW( nonpersist_name, device );
+        nonpersist_name[lstrlenW(nonpersist_name)-1] = 0;
+    }
+    else
+    {
+        /* construct the symlink name as "\DosDevices\C:" */
+        lstrcpyW( symlink_name, L"\\DosDevices\\" );
+        lstrcatW( symlink_name, path );
+        symlink_name[lstrlenW(symlink_name)-1] = 0;
+
+        /* Take the mount point and get the "nonpersistent name" */
+        /* We will then take that and get the volume name        */
+        status = read_nt_symlink( symlink_name, nonpersist_name, (i_size - sizeof(*input)) / sizeof(WCHAR) );
+        TRACE("read_nt_symlink got stat=%lx, for %s, got <%s>\n", status,
+                debugstr_w(symlink_name), debugstr_w(nonpersist_name));
+        if (status != STATUS_SUCCESS)
+        {
+            SetLastError( ERROR_FILE_NOT_FOUND );
+            goto err_ret;
+        }
     }
 
     /* Now take the "nonpersistent name" and ask the mountmgr  */
@@ -317,7 +332,7 @@ BOOL WINAPI GetVolumeNameForVolumeMountPointW( LPCWSTR path, LPWSTR volume, DWOR
     TRACE("found %ld matching mount points\n", output->NumberOfMountPoints);
     if (output->NumberOfMountPoints < 1)
     {
-        SetLastError( ERROR_NO_VOLUME_ID );
+        SetLastError( device ? ERROR_FILE_NOT_FOUND : ERROR_NO_VOLUME_ID );
         goto err_ret;
     }
     o1 = &output->MountPoints[0];
