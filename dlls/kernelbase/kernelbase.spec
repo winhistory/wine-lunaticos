@@ -1817,6 +1817,7 @@
 # @ stub exit
 # @ stub hgets
 # @ stub hwprintf
+@ stdcall -arch=i386 Win4WineSetWindowProgram(long ptr)
 @ stdcall lstrcmp(str str) lstrcmpA
 @ stdcall lstrcmpA(str str)
 @ stdcall lstrcmpW(wstr wstr)

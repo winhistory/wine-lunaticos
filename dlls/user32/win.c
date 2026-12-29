@@ -1190,7 +1190,19 @@ BOOL WINAPI IsWindow( HWND hwnd )
  */
 DWORD WINAPI GetWindowThreadProcessId( HWND hwnd, LPDWORD process )
 {
-    return NtUserGetWindowThread( hwnd, process );
+    DWORD thread = NtUserGetWindowThread( hwnd, process );
+
+#ifdef __i386__
+    /* The proxy's windows name the Linux programs they stand for: the taskbar
+     * reads the program it groups a window by from the window's process. */
+    if (shell_hook_registered && thread && process && *process != GetCurrentProcessId() && win4wine_external_shell())
+    {
+        DWORD error = GetLastError();
+        Win4WineSetWindowProgram( *process, GetPropW( hwnd, L"Win4WineProgram" ) );
+        SetLastError( error );
+    }
+#endif
+    return thread;
 }
 
 

@@ -177,6 +177,11 @@ HWND WIN_IsCurrentThread( HWND hwnd );
 HWND WIN_CreateWindowEx( CREATESTRUCTW *cs, LPCWSTR className, HINSTANCE module, BOOL unicode );
 HWND *WIN_ListChildren( HWND hwnd );
 void MDI_CalcDefaultChildPos( HWND hwndClient, INT total, LPPOINT lpPos, INT delta, UINT *id );
+/* misc.c, and kernelbase's memory.c: the program that a window of the proxy stands for */
+extern BOOL shell_hook_registered;
+#ifdef __i386__
+extern void WINAPI Win4WineSetWindowProgram( DWORD pid, const void *addr );
+#endif
 HDESK open_winstation_desktop( HWINSTA hwinsta, LPCWSTR name, DWORD flags, BOOL inherit,
                                ACCESS_MASK access );
 

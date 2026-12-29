@@ -347,12 +347,66 @@ LPVOID WINAPI DECLSPEC_HOTPATCH MapViewOfFile3( HANDLE handle, HANDLE process, P
     return addr;
 }
 
+#ifdef __i386__
+
+/* The companion proxy's windows each stand for another program (a Linux one).
+ * XP's taskbar asks for a window's process and then reads that process's
+ * module list, from PEB.Ldr on, for the path it groups its buttons by. user32
+ * notes the window's own pointer to such a list here, for the thread that
+ * asked, and the read of PEB.Ldr that follows is made from there. */
+static LONG window_program_tls = TLS_OUT_OF_INDEXES; /* and the next one: the process ID */
+static LONG window_program_pid_tls = TLS_OUT_OF_INDEXES;
+
+/***********************************************************************
+ *	       Win4WineSetWindowProgram   (kernelbase.@)
+ *
+ * ADDR is in the process PID; 0 for a window that stands for no other program.
+ */
+void WINAPI Win4WineSetWindowProgram( DWORD pid, const void *addr )
+{
+    static CRITICAL_SECTION section = { NULL, -1, 0, 0, 0, 0 };
+
+    if (window_program_pid_tls == TLS_OUT_OF_INDEXES)
+    {
+        if (!addr) return;
+        RtlEnterCriticalSection( &section );
+        if (window_program_tls == TLS_OUT_OF_INDEXES) window_program_tls = TlsAlloc();
+        if (window_program_pid_tls == TLS_OUT_OF_INDEXES) window_program_pid_tls = TlsAlloc();
+        RtlLeaveCriticalSection( &section );
+        if (window_program_tls == TLS_OUT_OF_INDEXES || window_program_pid_tls == TLS_OUT_OF_INDEXES) return;
+    }
+    TlsSetValue( window_program_tls, (void *)addr );
+    TlsSetValue( window_program_pid_tls, addr ? ULongToPtr( pid ) : NULL );
+}
+
+/* The address to read instead of ADDR, which may be PROCESS's PEB.Ldr */
+static const void *window_program_addr( HANDLE process, const void *addr )
+{
+    DWORD error = GetLastError();
+    const void *program = TlsGetValue( window_program_tls );
+    ULONG_PTR pid = (ULONG_PTR)TlsGetValue( window_program_pid_tls );
+    PROCESS_BASIC_INFORMATION info;
+
+    SetLastError( error );
+    if (!program || NtQueryInformationProcess( process, ProcessBasicInformation, &info, sizeof(info), NULL ) ||
+        info.UniqueProcessId != pid || addr != &info.PebBaseAddress->LdrData)
+        return addr;
+    TlsSetValue( window_program_tls, NULL );
+    return program;
+}
+
+#endif  /* __i386__ */
+
 /***********************************************************************
  *	       ReadProcessMemory   (kernelbase.@)
  */
 BOOL WINAPI DECLSPEC_HOTPATCH ReadProcessMemory( HANDLE process, const void *addr, void *buffer,
                                                  SIZE_T size, SIZE_T *bytes_read )
 {
+#ifdef __i386__
+    if (size == sizeof(void *) && window_program_pid_tls != TLS_OUT_OF_INDEXES)
+        addr = window_program_addr( process, addr );
+#endif
     return set_ntstatus( NtReadVirtualMemory( process, addr, buffer, size, bytes_read ));
 }
 
