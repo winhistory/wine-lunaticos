@@ -672,6 +672,11 @@ void release_dochost_client(DocHost *This)
         This->hostui = NULL;
     }
 
+    if(This->host_services) {
+        IServiceProvider_Release(This->host_services);
+        This->host_services = NULL;
+    }
+
     if(This->client_disp) {
         IDispatch_Release(This->client_disp);
         This->client_disp = NULL;

@@ -460,6 +460,7 @@ static HRESULT WINAPI OleObject_SetClientSite(IOleObject *iface, LPOLECLIENTSITE
 {
     WebBrowser *This = impl_from_IOleObject(iface);
     IDocHostUIHandler *hostui;
+    IServiceProvider *host_services;
     IOleCommandTarget *olecmd;
     BOOL get_olecmd = TRUE;
     IOleContainer *container;
@@ -506,6 +507,11 @@ static HRESULT WINAPI OleObject_SetClientSite(IOleObject *iface, LPOLECLIENTSITE
             (void**)&hostui);
     if(SUCCEEDED(hres))
         This->doc_host.hostui = hostui;
+
+    hres = IOleClientSite_QueryInterface(This->client, &IID_IServiceProvider,
+            (void**)&host_services);
+    if(SUCCEEDED(hres))
+        This->doc_host.host_services = host_services;
 
     if(get_olecmd) {
         hres = IOleClientSite_GetContainer(This->client, &container);

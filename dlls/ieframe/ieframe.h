@@ -127,6 +127,7 @@ struct DocHost {
 
     IDispatch *client_disp;
     IDocHostUIHandler *hostui;
+    IServiceProvider *host_services;
     IOleInPlaceFrame *frame;
     IOleCommandTarget *olecmd;
 

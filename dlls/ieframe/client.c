@@ -697,6 +697,12 @@ static HRESULT WINAPI ClServiceProvider_QueryService(IServiceProvider *iface, RE
         return INewWindowManager_QueryInterface(&This->nwm.INewWindowManager_iface, riid, ppv);
     }
 
+    /* A program that hosts the control may serve the page itself, for instance with a security manager of its own. */
+    if(This->host_services) {
+        TRACE("(%p)->(%s %s %p) asking the host\n", This, debugstr_guid(guidService), debugstr_guid(riid), ppv);
+        return IServiceProvider_QueryService(This->host_services, guidService, riid, ppv);
+    }
+
     FIXME("(%p)->(%s %s %p)\n", This, debugstr_guid(guidService), debugstr_guid(riid), ppv);
 
     return E_NOINTERFACE;
