@@ -19,11 +19,11 @@
 19 stdcall CryptUIDlgViewSignerInfoA(ptr)
 20 stub CryptUIDlgViewSignerInfoW
 21 stub CryptUIFreeCertificatePropertiesPagesA
-22 stub CryptUIFreeCertificatePropertiesPagesW
+22 stdcall CryptUIFreeCertificatePropertiesPagesW(ptr long)
 23 stub CryptUIFreeViewSignaturesPagesA
 24 stub CryptUIFreeViewSignaturesPagesW
 25 stub CryptUIGetCertificatePropertiesPagesA
-26 stub CryptUIGetCertificatePropertiesPagesW
+26 stdcall CryptUIGetCertificatePropertiesPagesW(ptr ptr ptr ptr)
 27 stub CryptUIGetViewSignaturesPagesA
 28 stub CryptUIGetViewSignaturesPagesW
 29 stub CryptUIStartCertMgr
