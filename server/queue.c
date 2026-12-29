@@ -3354,6 +3354,10 @@ DECL_HANDLER(get_message)
 
     if (get_win && get_win != 1 && get_win != -1 && !get_user_object( get_win, NTUSER_OBJ_WINDOW ))
     {
+        /* win4wine: a loop that waits for messages of its window only, until
+         * GetMessage returns 0, would get an error for ever once the window is
+         * destroyed: give it the quit message that is waiting. */
+        if (win4wine_external_shell() && queue && get_quit_message( queue, req->flags, reply )) return;
         set_win32_error( ERROR_INVALID_WINDOW_HANDLE );
         return;
     }
