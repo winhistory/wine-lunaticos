@@ -70,7 +70,10 @@ static const LPCWSTR LocalizedKeys[] =
     L"CA",
     L"ADDRESSBOOK",
     L"TrustedPublisher",
-    L"Disallowed"
+    L"Disallowed",
+    L"AuthRoot",
+    L"Trust",
+    L"TrustedPeople"
 };
 static WCHAR LocalizedNames[ARRAY_SIZE(LocalizedKeys)][256];
 

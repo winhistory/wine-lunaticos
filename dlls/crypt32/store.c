@@ -643,6 +643,16 @@ static WINECRYPT_CERTSTORE *CRYPT_SysOpenStoreW(HCRYPTPROV hCryptProv,
                     CertCloseStore(regStore, 0);
                 }
             }
+            if (store && (dwFlags & CERT_STORE_SET_LOCALIZED_NAME_FLAG))
+            {
+                const WCHAR *name = CryptFindLocalizedName(pvPara);
+                CRYPT_DATA_BLOB blob;
+
+                if (!name) name = pvPara;
+                blob.cbData = (lstrlenW(name) + 1) * sizeof(WCHAR);
+                blob.pbData = (BYTE *)name;
+                CertSetStoreProperty(store, CERT_STORE_LOCALIZED_NAME_PROP_ID, 0, &blob);
+            }
             /* System store doesn't need crypto provider, so close it */
             if (hCryptProv && !(dwFlags & CERT_STORE_NO_CRYPT_RELEASE_FLAG))
                 CryptReleaseContext(hCryptProv, 0);
@@ -1380,7 +1390,7 @@ static LONG CRYPT_OpenParentStore(DWORD dwFlags,
 BOOL WINAPI CertEnumSystemStore(DWORD dwFlags, void *pvSystemStoreLocationPara,
     void *pvArg, PFN_CERT_ENUM_SYSTEM_STORE pfnEnum)
 {
-    BOOL ret = FALSE;
+    BOOL ret = FALSE, root = FALSE;
     LONG rc;
     HKEY key;
     CERT_SYSTEM_STORE_INFO info = { sizeof(info) };
@@ -1401,7 +1411,10 @@ BOOL WINAPI CertEnumSystemStore(DWORD dwFlags, void *pvSystemStoreLocationPara,
             rc = RegEnumKeyExW(key, index++, name, &size, NULL, NULL, NULL,
                 NULL);
             if (!rc)
+            {
+                if (!wcsicmp(name, L"Root")) root = TRUE;
                 ret = pfnEnum(name, dwFlags, &info, NULL, pvArg);
+            }
         } while (ret && !rc);
         if (ret && rc != ERROR_NO_MORE_ITEMS)
             SetLastError(rc);
@@ -1409,9 +1422,9 @@ BOOL WINAPI CertEnumSystemStore(DWORD dwFlags, void *pvSystemStoreLocationPara,
     else
         SetLastError(rc);
     /* Include root store for the local machine location (it isn't in the
-     * registry)
+     * registry until something opens it)
      */
-    if (ret && (dwFlags & CERT_SYSTEM_STORE_LOCATION_MASK) ==
+    if (ret && !root && (dwFlags & CERT_SYSTEM_STORE_LOCATION_MASK) ==
      CERT_SYSTEM_STORE_LOCAL_MACHINE)
         ret = pfnEnum(L"Root", dwFlags, &info, NULL, pvArg);
     return ret;
@@ -1427,6 +1440,7 @@ BOOL WINAPI CertEnumPhysicalStore(const void *pvSystemStore, DWORD dwFlags,
         FIXME("(%s, %08lx, %p, %p): stub\n", debugstr_w(pvSystemStore),
          dwFlags, pvArg,
          pfnEnum);
+    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
     return FALSE;
 }
 
