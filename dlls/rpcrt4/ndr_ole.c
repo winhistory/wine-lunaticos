@@ -279,6 +279,7 @@ unsigned char * WINAPI NdrInterfacePointerMarshall(PMIDL_STUB_MESSAGE pStubMsg,
                                                   PFORMAT_STRING pFormat)
 {
   const IID *riid = get_ip_iid(pStubMsg, pMemory, pFormat);
+  ULONG max_size = 0;
   LPSTREAM stream;
   HRESULT hr;
 
@@ -291,6 +292,24 @@ unsigned char * WINAPI NdrInterfacePointerMarshall(PMIDL_STUB_MESSAGE pStubMsg,
         hr = CoMarshalInterface(stream, riid, (IUnknown *)pMemory,
                                 pStubMsg->dwDestContext, pStubMsg->pvDestContext,
                                 MSHLFLAGS_NORMAL);
+      if (hr == S_OK && pMemory && pStubMsg->PointerBufferMark)
+      {
+        /* The place of the pointer data behind a complex structure or array was
+         * computed with the maximum size, see NdrInterfacePointerBufferSize().
+         * The other side goes by the size stored here, so use all of it. */
+        DWORD *stored_size = (DWORD *)pStubMsg->Buffer;
+        unsigned char *data = pStubMsg->Buffer + sizeof(DWORD);
+
+        CoGetMarshalSizeMax(&max_size, riid, (IUnknown *)pMemory,
+                            pStubMsg->dwDestContext, pStubMsg->pvDestContext,
+                            MSHLFLAGS_NORMAL);
+        if (max_size > *stored_size &&
+            data + max_size <= (unsigned char *)pStubMsg->RpcMsg->Buffer + pStubMsg->BufferLength)
+        {
+          memset(data + *stored_size, 0, max_size - *stored_size);
+          *stored_size = max_size;
+        }
+      }
       IStream_Release(stream);
     }
 
