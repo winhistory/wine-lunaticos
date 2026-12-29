@@ -1731,6 +1731,53 @@ static inline PCCERT_CONTEXT cert_compare_certs_in_store(HCERTSTORE store,
 typedef PCCERT_CONTEXT (*CertFindFunc)(HCERTSTORE store, DWORD dwType,
  DWORD dwFlags, const void *pvPara, PCCERT_CONTEXT prev);
 
+static BOOL has_usage(const CERT_ENHKEY_USAGE *usage, const char *oid)
+{
+    DWORD i;
+
+    for (i = 0; i < usage->cUsageIdentifier; i++)
+        if (!strcmp(usage->rgpszUsageIdentifier[i], oid)) return TRUE;
+    return FALSE;
+}
+
+static BOOL compare_cert_by_enhkey_usage(PCCERT_CONTEXT cert, DWORD type, DWORD flags, const void *para)
+{
+    const CERT_ENHKEY_USAGE *wanted = para;
+    DWORD i, size = 0, where = flags & (CERT_FIND_EXT_ONLY_ENHKEY_USAGE_FLAG | CERT_FIND_PROP_ONLY_ENHKEY_USAGE_FLAG);
+    CERT_ENHKEY_USAGE *usage = NULL;
+    BOOL ret, none;
+
+    if (CertGetEnhancedKeyUsage(cert, where, NULL, &size) && (usage = CryptMemAlloc(size)))
+    {
+        SetLastError(ERROR_SUCCESS);
+        if (!CertGetEnhancedKeyUsage(cert, where, usage, &size))
+        {
+            CryptMemFree(usage);
+            return FALSE;
+        }
+        /* Without any restriction, as opposed to a list that allows nothing. */
+        none = !usage->cUsageIdentifier && GetLastError() == CRYPT_E_NOT_FOUND;
+    }
+    else none = GetLastError() == CRYPT_E_NOT_FOUND;
+
+    if (flags & CERT_FIND_NO_ENHKEY_USAGE_FLAG) ret = none;
+    else if (none) ret = (flags & (CERT_FIND_OPTIONAL_ENHKEY_USAGE_FLAG | CERT_FIND_VALID_ENHKEY_USAGE_FLAG)) != 0;
+    else if (!usage) ret = FALSE;
+    else if (!wanted || !wanted->cUsageIdentifier) ret = TRUE;
+    else if (flags & CERT_FIND_OR_ENHKEY_USAGE_FLAG)
+    {
+        for (ret = FALSE, i = 0; !ret && i < wanted->cUsageIdentifier; i++)
+            ret = has_usage(usage, wanted->rgpszUsageIdentifier[i]);
+    }
+    else
+    {
+        for (ret = TRUE, i = 0; ret && i < wanted->cUsageIdentifier; i++)
+            ret = has_usage(usage, wanted->rgpszUsageIdentifier[i]);
+    }
+    CryptMemFree(usage);
+    return ret;
+}
+
 static PCCERT_CONTEXT find_cert_any(HCERTSTORE store, DWORD dwType,
  DWORD dwFlags, const void *pvPara, PCCERT_CONTEXT prev)
 {
@@ -1975,6 +2022,9 @@ PCCERT_CONTEXT WINAPI CertFindCertificateInStore(HCERTSTORE hCertStore,
         break;
     case CERT_COMPARE_SIGNATURE_HASH:
         compare = compare_cert_by_signature_hash;
+        break;
+    case CERT_COMPARE_ENHKEY_USAGE:
+        compare = compare_cert_by_enhkey_usage;
         break;
     default:
         FIXME("find type %08lx unimplemented\n", dwType);
