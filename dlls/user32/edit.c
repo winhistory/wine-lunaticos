@@ -1628,6 +1628,30 @@ static void EDIT_EM_SetSel(EDITSTATE *es, UINT start, UINT end, BOOL after_wrap)
 
 /*********************************************************************
  *
+ *	EDIT_SetScrollInfo
+ *
+ *	Set a scroll bar's values, and redraw it only when that changed them:
+ *	this runs on every key typed.
+ *
+ */
+static void EDIT_SetScrollInfo(HWND hwnd, INT bar, const SCROLLINFO *si)
+{
+    SCROLLINFO old = { .cbSize = sizeof(old), .fMask = SIF_PAGE | SIF_POS | SIF_RANGE };
+    SCROLLINFO new = old;
+
+    if (GetScrollInfo(hwnd, bar, &old))
+    {
+	/* Without redraw this still shows, hides, enables or disables the bar. */
+	NtUserSetScrollInfo(hwnd, bar, si, FALSE);
+	if (GetScrollInfo(hwnd, bar, &new) && new.nMin == old.nMin && new.nMax == old.nMax &&
+	    new.nPage == old.nPage && new.nPos == old.nPos) return;
+    }
+    NtUserSetScrollInfo(hwnd, bar, si, TRUE);
+}
+
+
+/*********************************************************************
+ *
  *	EDIT_UpdateScrollInfo
  *
  */
@@ -1644,7 +1668,7 @@ static void EDIT_UpdateScrollInfo(EDITSTATE *es)
 	si.nPos		= es->y_offset;
 	TRACE("SB_VERT, nMin=%d, nMax=%d, nPage=%d, nPos=%d\n",
 		si.nMin, si.nMax, si.nPage, si.nPos);
-	NtUserSetScrollInfo(es->hwndSelf, SB_VERT, &si, TRUE);
+	EDIT_SetScrollInfo(es->hwndSelf, SB_VERT, &si);
     }
 
     if ((es->style & WS_HSCROLL) && !(es->flags & EF_HSCROLL_TRACK))
@@ -1658,7 +1682,7 @@ static void EDIT_UpdateScrollInfo(EDITSTATE *es)
 	si.nPos		= es->x_offset;
 	TRACE("SB_HORZ, nMin=%d, nMax=%d, nPage=%d, nPos=%d\n",
 		si.nMin, si.nMax, si.nPage, si.nPos);
-	NtUserSetScrollInfo(es->hwndSelf, SB_HORZ, &si, TRUE);
+	EDIT_SetScrollInfo(es->hwndSelf, SB_HORZ, &si);
     }
 }
 
