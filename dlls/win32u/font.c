@@ -2788,7 +2788,7 @@ static void create_child_font_list( struct gdi_font *font )
      * fallbacks for fonts. We also include Tahoma and its fonts
      * as a backup.
      */
-    if (font->charset != SYMBOL_CHARSET && font->charset != OEM_CHARSET)
+    if (font->charset != SYMBOL_CHARSET && (font->charset != OEM_CHARSET || win4wine_external_shell()))
     {
         if (facename_compare( font_name, microsoft_sans_serifW, -1 ) != 0)
         {
