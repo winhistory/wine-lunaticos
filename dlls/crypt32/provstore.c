@@ -87,8 +87,14 @@ static BOOL ProvStore_addCert(WINECRYPT_CERTSTORE *store, context_t *cert,
     TRACE("(%p, %p, %p, %p)\n", store, cert, toReplace, ppStoreContext);
 
     if (toReplace)
-        ret = ps->memStore->vtbl->certs.addContext(ps->memStore, cert, toReplace,
-         ppStoreContext, TRUE);
+    {
+        /* The provider keeps the new one's properties, and has the host trust it. */
+        ret = !ps->provWriteCert ||
+              ps->provWriteCert(ps->hStoreProv, context_ptr(cert), CERT_STORE_PROV_WRITE_ADD_FLAG);
+        if (ret)
+            ret = ps->memStore->vtbl->certs.addContext(ps->memStore, cert, toReplace,
+             ppStoreContext, TRUE);
+    }
     else
     {
         ret = TRUE;

@@ -610,6 +610,33 @@ static const struct CONST_BLOB {
     { rootcertauthority2011, sizeof(rootcertauthority2011) },
 };
 
+BOOL CRYPT_IsMSRootCert(const CERT_CONTEXT *cert)
+{
+    DWORD i;
+
+    for (i = 0; i < ARRAY_SIZE(msRootCerts); i++)
+        if (cert->cbCertEncoded == msRootCerts[i].cb && !memcmp(cert->pbCertEncoded, msRootCerts[i].pb, msRootCerts[i].cb))
+            return TRUE;
+    return FALSE;
+}
+
+void CRYPT_MarkRootCertImported(const CERT_CONTEXT *cert, BOOL imported)
+{
+    WCHAR hash_str[20 * 2 + 1];
+    BYTE sha1_hash[20];
+    HKEY key;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Wine\\HostImportedCertificates", 0, KEY_ALL_ACCESS, &key)) return;
+    if (imported)
+        mark_cert_imported(key, cert);
+    else
+    {
+        get_cert_context_hash(cert, sha1_hash, hash_str);
+        RegDeleteValueW(key, hash_str);
+    }
+    RegCloseKey(key);
+}
+
 static void add_ms_root_certs(HKEY key, HCERTSTORE cached)
 {
     PCCERT_CONTEXT cert, existing;
@@ -767,7 +794,8 @@ void CRYPT_ImportSystemRootCertsToReg(void)
 
     static BOOL root_certs_imported = FALSE;
 
-    if (root_certs_imported)
+    /* (asked first, so that the provider knows the list that is imported now) */
+    if (!CRYPT_HostRootsChanged() && root_certs_imported)
         return;
 
     hsem = CreateSemaphoreW( NULL, 0, 1, L"crypt32_root_semaphore");

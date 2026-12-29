@@ -24,6 +24,7 @@
 #include "winuser.h"
 #include "wine/debug.h"
 #include "crypt32_private.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(crypt);
 
@@ -44,7 +45,57 @@ typedef struct _WINE_REGSTOREINFO
     struct list      crlsToDelete;
     struct list      ctlsToDelete;
     HANDLE           key_modified_event;
+    BOOL             host_root;
 } WINE_REGSTOREINFO;
+
+/* A function of the provider with which the user changes the root certificates that the host trusts: in the XP
+ * shell's processes, the DLL that RootStoreProvider of HKLM\Software\win4wine names. Only in the programs in
+ * which a person manages certificates, XP's Certificates console and Internet Options: another one that adds a
+ * root certificate, such as a setup, must not have the whole host trust it. */
+static void *get_root_provider_proc( const char *name )
+{
+    static HMODULE provider;
+    WCHAR path[MAX_PATH];
+    DWORD size = sizeof(path);
+    HMODULE module;
+
+    if (!win4wine_external_shell()) return NULL;
+    if (!GetModuleHandleW( L"certmgr.dll" ) && !GetModuleHandleW( L"inetcpl.cpl" )) return NULL;
+    if (!provider)
+    {
+        if (RegGetValueW( HKEY_LOCAL_MACHINE, L"Software\\win4wine", L"RootStoreProvider", RRF_RT_REG_SZ, NULL,
+                          path, &size ) || !(module = LoadLibraryW( path ))) return NULL;
+        if (InterlockedCompareExchangePointer( (void **)&provider, module, NULL )) FreeLibrary( module );
+    }
+    return (void *)GetProcAddress( provider, name );
+}
+
+/* Whether the host's root certificates are others than at the last call. */
+BOOL CRYPT_HostRootsChanged(void)
+{
+    BOOL (WINAPI *changed)(void) = get_root_provider_proc( "RootStoreProviderChanged" );
+
+    return changed && changed();
+}
+
+/* Have the host trust CERT, or no longer, before STORE does the same. */
+static BOOL change_host_root( WINE_REGSTOREINFO *store, const CERT_CONTEXT *cert, BOOL trust )
+{
+    DWORD (WINAPI *change)( const BYTE *, DWORD, BOOL );
+    DWORD error;
+
+    if (!store->host_root || !(change = get_root_provider_proc( "RootStoreProviderChange" ))) return TRUE;
+    /* Wine adds these itself, whatever the host says, so they would be back at once. */
+    if (!trust && CRYPT_IsMSRootCert( cert )) error = ERROR_ACCESS_DENIED;
+    else error = change( cert->pbCertEncoded, cert->cbCertEncoded, trust );
+    if (error)
+    {
+        SetLastError( error );
+        return FALSE;
+    }
+    CRYPT_MarkRootCertImported( cert, trust );
+    return TRUE;
+}
 
 void CRYPT_HashToStr(const BYTE *hash, LPWSTR asciiHash)
 {
@@ -394,6 +445,8 @@ static BOOL WINAPI CRYPT_RegWriteCert(HCERTSTORE hCertStore,
 
     TRACE("(%p, %p, %ld)\n", hCertStore, cert, dwFlags);
 
+    if ((dwFlags & CERT_STORE_PROV_WRITE_ADD_FLAG) && !change_host_root(store, cert, TRUE))
+        return FALSE;
     return CRYPT_RegWriteContext(store, cert, dwFlags);
 }
 
@@ -404,6 +457,8 @@ static BOOL WINAPI CRYPT_RegDeleteCert(HCERTSTORE hCertStore,
 
     TRACE("(%p, %p, %08lx)\n", store, pCertContext, dwFlags);
 
+    if (!(store->dwOpenFlags & CERT_STORE_READONLY_FLAG) && !change_host_root(store, pCertContext, FALSE))
+        return FALSE;
     return CRYPT_RegDeleteContext(store, &store->certsToDelete, pCertContext,
      pCertInterface);
 }
@@ -466,6 +521,7 @@ static BOOL WINAPI CRYPT_RegControl(HCERTSTORE hCertStore, DWORD dwFlags,
         HCERTSTORE memStore;
         DWORD ret;
 
+        if (store->host_root) CRYPT_ImportSystemRootCertsToReg();
         EnterCriticalSection(&store->cs);
         CRYPT_RegFlushStore(store, FALSE);
         if ((ret = WaitForSingleObject(store->key_modified_event, 0)) != WAIT_TIMEOUT)
@@ -515,8 +571,8 @@ static void *regProvFuncs[] = {
     CRYPT_RegControl,
 };
 
-WINECRYPT_CERTSTORE *CRYPT_RegOpenStore(HCRYPTPROV hCryptProv, DWORD dwFlags,
- const void *pvPara)
+static WINECRYPT_CERTSTORE *reg_open_store(HCRYPTPROV hCryptProv, DWORD dwFlags,
+ const void *pvPara, BOOL host_root)
 {
     WINECRYPT_CERTSTORE *store = NULL;
 
@@ -559,6 +615,7 @@ WINECRYPT_CERTSTORE *CRYPT_RegOpenStore(HCRYPTPROV hCryptProv, DWORD dwFlags,
                     regInfo->dwOpenFlags = dwFlags;
                     regInfo->memStore = memStore;
                     regInfo->key = key;
+                    regInfo->host_root = host_root;
                     InitializeCriticalSectionEx(&regInfo->cs, 0, RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO);
                     regInfo->cs.DebugInfo->Spare[0] = (DWORD_PTR)(__FILE__ ": PWINE_REGSTOREINFO->cs");
                     list_init(&regInfo->certsToDelete);
@@ -585,4 +642,15 @@ WINECRYPT_CERTSTORE *CRYPT_RegOpenStore(HCRYPTPROV hCryptProv, DWORD dwFlags,
     }
     TRACE("returning %p\n", store);
     return store;
+}
+
+WINECRYPT_CERTSTORE *CRYPT_RegOpenStore(HCRYPTPROV hCryptProv, DWORD dwFlags, const void *pvPara)
+{
+    return reg_open_store(hCryptProv, dwFlags, pvPara, FALSE);
+}
+
+/* The same for the local machine's store Root, which has the host's certificates. */
+WINECRYPT_CERTSTORE *CRYPT_RegOpenHostRootStore(HCRYPTPROV hCryptProv, DWORD dwFlags, const void *pvPara)
+{
+    return reg_open_store(hCryptProv, dwFlags, pvPara, TRUE);
 }

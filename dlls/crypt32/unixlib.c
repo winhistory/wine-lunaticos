@@ -1005,7 +1005,11 @@ static NTSTATUS enum_root_certs( void *args )
     if (!loaded) load_root_certs();
     loaded = TRUE;
 
-    if (!(ptr = list_head( &root_cert_list ))) return STATUS_NO_MORE_ENTRIES;
+    if (!(ptr = list_head( &root_cert_list )))
+    {
+        loaded = FALSE; /* the next time as the host has them then */
+        return STATUS_NO_MORE_ENTRIES;
+    }
     cert = LIST_ENTRY( ptr, struct root_cert, entry );
     *params->needed = cert->size;
     if (cert->size <= params->size)

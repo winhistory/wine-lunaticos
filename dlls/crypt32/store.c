@@ -540,7 +540,11 @@ static WINECRYPT_CERTSTORE *CRYPT_SysRegOpenStoreW(HCRYPTPROV hCryptProv,
         }
         if (!rc)
         {
-            store = CRYPT_RegOpenStore(hCryptProv, dwFlags, key);
+            if ((dwFlags & CERT_SYSTEM_STORE_LOCATION_MASK) == CERT_SYSTEM_STORE_LOCAL_MACHINE &&
+                !lstrcmpiW(storeName, L"Root"))
+                store = CRYPT_RegOpenHostRootStore(hCryptProv, dwFlags, key);
+            else
+                store = CRYPT_RegOpenStore(hCryptProv, dwFlags, key);
             RegCloseKey(key);
         }
         else

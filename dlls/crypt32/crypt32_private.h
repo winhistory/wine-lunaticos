@@ -371,6 +371,12 @@ WINECRYPT_CERTSTORE *CRYPT_FileNameOpenStoreW(HCRYPTPROV hCryptProv,
  DWORD dwFlags, const void *pvPara);
 
 void CRYPT_ImportSystemRootCertsToReg(void);
+/* Whether CERT is one of the roots that Wine brings itself. */
+BOOL CRYPT_IsMSRootCert(const CERT_CONTEXT *cert);
+/* Note that the host has CERT, or no longer: the import then takes it out when the host does. */
+void CRYPT_MarkRootCertImported(const CERT_CONTEXT *cert, BOOL imported);
+BOOL CRYPT_HostRootsChanged(void);
+WINECRYPT_CERTSTORE *CRYPT_RegOpenHostRootStore(HCRYPTPROV hCryptProv, DWORD dwFlags, const void *pvPara);
 BOOL CRYPT_SerializeContextToReg(HKEY key, DWORD flags, const WINE_CONTEXT_INTERFACE *context_iface,
     const void *context);
 void CRYPT_RegReadSerializedFromReg(HKEY key, DWORD contextType,
