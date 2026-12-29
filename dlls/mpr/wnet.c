@@ -353,6 +353,20 @@ void wnetFree(void)
     }
 }
 
+/* whether a provider's answer only says that a name or a drive is not one of its own */
+static BOOL is_foreign_name( DWORD ret )
+{
+    return ret == WN_BAD_NETNAME || ret == WN_NO_NETWORK || ret == WN_NOT_SUPPORTED ||
+           ret == WN_NOT_CONNECTED || ret == WN_BAD_PROVIDER;
+}
+
+/* the error to report after several providers failed: the first of one that knew the name */
+static DWORD choose_error( DWORD error, DWORD ret )
+{
+    if (error == WN_NO_NETWORK) return ret;
+    return is_foreign_name( error ) && !is_foreign_name( ret ) ? ret : error;
+}
+
 static DWORD _findProviderIndexW(LPCWSTR lpProvider)
 {
     DWORD ret = BAD_PROVIDER_INDEX;
@@ -1326,7 +1340,6 @@ static DWORD _enumerateConnectedW(PWNetEnumerator enumerator, DWORD* user_count,
             ret = providerTable->table[index].enumResource(handles[index],
                                                            &count, buffer,
                                                            &size);
-            total_count += count;
             if (ret == WN_MORE_DATA)
                 break;
 
@@ -1359,24 +1372,29 @@ static DWORD _enumerateConnectedW(PWNetEnumerator enumerator, DWORD* user_count,
                     curr->lpProvider = end;
 
                     ++curr;
+                    ++total_count;
                 }
 
                 size = left;
             }
 
             if (*user_count != -1)
-                count = *user_count - total_count;
+            {
+                if (!(count = *user_count - total_count))
+                    break;
+            }
             else
                 count = *user_count;
         }
     }
 
-    if (total_count == 0)
+    /* a provider without connections, or without room for them, takes nothing from the others' */
+    if (total_count)
+        ret = WN_SUCCESS;
+    else if (ret != WN_MORE_DATA)
         ret = WN_NO_MORE_ENTRIES;
 
     *user_count = total_count;
-    if (ret != WN_MORE_DATA && ret != WN_NO_MORE_ENTRIES)
-        ret = WN_SUCCESS;
 
     free(buffer);
 
@@ -1776,7 +1794,7 @@ DWORD WINAPI WNetGetResourceInformationW( LPNETRESOURCEW lpNetResource,
                                           LPVOID lpBuffer, LPDWORD cbBuffer,
                                           LPWSTR *lplpSystem )
 {
-    DWORD ret = WN_NO_NETWORK;
+    DWORD ret = WN_NO_NETWORK, error = WN_NO_NETWORK;
     DWORD index;
 
     TRACE( "(%p, %p, %p, %p)\n",
@@ -1799,8 +1817,9 @@ DWORD WINAPI WNetGetResourceInformationW( LPNETRESOURCEW lpNetResource,
                         lpNetResource, lpBuffer, cbBuffer, lplpSystem);
                 else
                     ret = WN_NO_NETWORK;
-                if (ret == WN_SUCCESS)
+                if (ret == WN_SUCCESS || ret == WN_MORE_DATA)
                     break;
+                ret = error = choose_error(error, ret);
             }
         }
     }
@@ -2069,7 +2088,7 @@ static DWORD wnet_use_provider( struct use_connection_context *ctxt, NETRESOURCE
 static DWORD wnet_use_connection( struct use_connection_context *ctxt )
 {
     WNetProvider *provider = NULL;
-    DWORD index, ret = WN_NO_NETWORK;
+    DWORD index, ret = WN_NO_NETWORK, error = WN_NO_NETWORK;
     BOOL redirect = FALSE;
     WCHAR letter[3] = {'Z', ':', 0};
     NETRESOURCEW netres;
@@ -2114,8 +2133,9 @@ static DWORD wnet_use_connection( struct use_connection_context *ctxt )
         {
             provider = &providerTable->table[index];
             ret = wnet_use_provider(ctxt, &netres, provider, redirect);
-            if (ret == WN_SUCCESS || ret == WN_ALREADY_CONNECTED)
+            if (ret == WN_SUCCESS || ret == WN_ALREADY_CONNECTED || ret == WN_CANCEL)
                 break;
+            ret = error = choose_error(error, ret);
         }
     }
 
@@ -2351,7 +2371,7 @@ static BOOL is_remembered( WCHAR letter )
  */
 DWORD WINAPI WNetCancelConnection2W( LPCWSTR lpName, DWORD dwFlags, BOOL fForce )
 {
-    DWORD ret = WN_NO_NETWORK;
+    DWORD ret = WN_NO_NETWORK, error = WN_NO_NETWORK;
     DWORD index;
 
     if (providerTable != NULL)
@@ -2367,6 +2387,7 @@ DWORD WINAPI WNetCancelConnection2W( LPCWSTR lpName, DWORD dwFlags, BOOL fForce 
                     ret = WN_NO_NETWORK;
                 if (ret == WN_SUCCESS || ret == WN_OPEN_FILES)
                     break;
+                ret = error = choose_error(error, ret);
             }
         }
     }
