@@ -4405,6 +4405,13 @@ static void get_nearest_charset( const WCHAR *family_name, struct gdi_font_face 
 
     int i;
 
+    if (!face->scalable && !face->fs.fsCsb[0])  /* OEM, as in enum_face_charsets */
+    {
+        csi->ciACP = oem_cp.CodePage;
+        csi->ciCharset = OEM_CHARSET;
+        return;
+    }
+
     if (translate_charset_info( (DWORD*)(INT_PTR)ansi_cp.CodePage, csi, TCI_SRCCODEPAGE ))
     {
         const struct gdi_font_link *font_link;
