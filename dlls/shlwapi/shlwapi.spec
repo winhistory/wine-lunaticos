@@ -545,6 +545,8 @@
 549 stdcall -noname SHCoCreateInstanceAC(ptr ptr long ptr ptr)
 550 stub -noname GetTemplateInfoFromHandle
 551 stub -noname IShellFolder_CompareIDs
+558 stdcall -noname SHCoExtensionCollectStats(ptr long long)
+564 stdcall -noname SHCoExtensionAllowed(ptr long)
 
 @ stdcall AssocCreate(int128 ptr ptr)
 @ stdcall AssocGetPerceivedType(wstr ptr ptr ptr)

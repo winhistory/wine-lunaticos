@@ -4568,3 +4568,26 @@ DWORD WINAPI SHGetObjectCompatFlags(IUnknown *pUnk, const CLSID *clsid)
 
     return ret;
 }
+
+/*************************************************************************
+ * SHCoExtensionCollectStats [SHLWAPI.558]
+ *
+ * Internet Explorer reports here that a page used an add-on (Windows XP SP2 and SP3).
+ */
+BOOL WINAPI SHCoExtensionCollectStats(REFCLSID clsid, DWORD arg2, DWORD arg3)
+{
+    TRACE("%s, %#lx, %#lx\n", debugstr_guid(clsid), arg2, arg3);
+    return TRUE;
+}
+
+/*************************************************************************
+ * SHCoExtensionAllowed [SHLWAPI.564]
+ *
+ * Internet Explorer asks here whether an add-on may run (Windows XP SP2 and SP3). There is no
+ * management of add-ons, so all of them may; the page's security zone still decides as usual.
+ */
+BOOL WINAPI SHCoExtensionAllowed(REFCLSID clsid, DWORD flags)
+{
+    TRACE("%s, %#lx\n", debugstr_guid(clsid), flags);
+    return TRUE;
+}
