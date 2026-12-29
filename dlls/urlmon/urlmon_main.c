@@ -539,10 +539,27 @@ HRESULT WINAPI CoGetClassObjectFromURL( REFCLSID rclsid, LPCWSTR szCodeURL, DWOR
                                         LPBINDCTX pBindCtx, DWORD dwClsContext, LPVOID pvReserved,
                                         REFIID riid, LPVOID *ppv )
 {
-    FIXME("(%s %s %ld %ld %s %p %ld %p %s %p) Stub!\n", debugstr_guid(rclsid), debugstr_w(szCodeURL),
-	dwFileVersionMS, dwFileVersionLS, debugstr_w(szContentType), pBindCtx, dwClsContext, pvReserved,
-	debugstr_guid(riid), ppv);
-    return E_NOINTERFACE;
+    CLSID clsid;
+    HRESULT hres;
+
+    TRACE("(%s %s %ld %ld %s %p %ld %p %s %p)\n", debugstr_guid(rclsid), debugstr_w(szCodeURL),
+          dwFileVersionMS, dwFileVersionLS, debugstr_w(szContentType), pBindCtx, dwClsContext, pvReserved,
+          debugstr_guid(riid), ppv);
+
+    if(!rclsid || IsEqualGUID(rclsid, &CLSID_NULL)) {
+        if(!szContentType)
+            return E_INVALIDARG;
+        hres = GetClassFileOrMime(pBindCtx, NULL, NULL, 0, szContentType, 0, &clsid);
+        if(FAILED(hres))
+            return hres;
+    }else {
+        clsid = *rclsid;
+    }
+
+    hres = CoGetClassObject(&clsid, dwClsContext, NULL, riid, ppv);
+    if(FAILED(hres) && szCodeURL)
+        FIXME("Installing %s from %s is not supported\n", debugstr_guid(&clsid), debugstr_w(szCodeURL));
+    return hres;
 }
 
 /***********************************************************************

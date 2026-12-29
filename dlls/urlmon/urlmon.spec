@@ -28,6 +28,7 @@
 @ stdcall CoInternetQueryInfo(wstr long long ptr long ptr long)
 @ stdcall CoInternetSetFeatureEnabled(long long long)
 @ stdcall CompareSecurityIds(ptr long ptr long long)
+@ stdcall CompatFlagsFromClsid(ptr ptr ptr)
 @ stdcall CopyBindInfo(ptr ptr)
 @ stdcall CopyStgMedium(ptr ptr)
 @ stdcall CreateAsyncBindCtx(long ptr ptr ptr)

@@ -1142,9 +1142,15 @@ static HRESULT WINAPI SecManagerImpl_ProcessUrlActionEx(IInternetSecurityManager
         DWORD dwFlags, DWORD dwReserved, DWORD *pdwOutFlags)
 {
     SecManagerImpl *This = impl_from_IInternetSecurityManagerEx2(iface);
-    FIXME("(%p)->(%s %08lx %p %ld %p %ld %08lx %08lx %p) stub\n", This, debugstr_w(pwszUrl), dwAction, pPolicy, cbPolicy,
+
+    TRACE("(%p)->(%s %08lx %p %ld %p %ld %08lx %08lx %p)\n", This, debugstr_w(pwszUrl), dwAction, pPolicy, cbPolicy,
           pContext, cbContext, dwFlags, dwReserved, pdwOutFlags);
-    return E_NOTIMPL;
+
+    if(pdwOutFlags)
+        *pdwOutFlags = 0;
+
+    return IInternetSecurityManagerEx2_ProcessUrlAction(iface, pwszUrl, dwAction, pPolicy, cbPolicy,
+            pContext, cbContext, dwFlags, dwReserved);
 }
 
 static HRESULT WINAPI SecManagerImpl_MapUrlToZoneEx2(IInternetSecurityManagerEx2 *iface,
@@ -2121,4 +2127,31 @@ BOOL WINAPI IsInternetESCEnabledLocal(void)
     }
 
     return esc_enabled;
+}
+
+/***********************************************************************
+ *           CompatFlagsFromClsid (URLMON.@)
+ *
+ * The flags that "ActiveX Compatibility" has for a control, 0 without an entry.
+ */
+HRESULT WINAPI CompatFlagsFromClsid(CLSID *clsid, DWORD *compat_flags, DWORD *misc_status_flags)
+{
+    WCHAR path[ARRAY_SIZE(L"Software\\Microsoft\\Internet Explorer\\ActiveX Compatibility\\") + 39] =
+        L"Software\\Microsoft\\Internet Explorer\\ActiveX Compatibility\\";
+    DWORD size;
+
+    TRACE("(%s %p %p)\n", debugstr_guid(clsid), compat_flags, misc_status_flags);
+
+    if(!clsid || !compat_flags)
+        return E_INVALIDARG;
+
+    StringFromGUID2(clsid, path + lstrlenW(path), 39);
+
+    size = sizeof(DWORD);
+    if(RegGetValueW(HKEY_LOCAL_MACHINE, path, L"Compatibility Flags", RRF_RT_DWORD, NULL, compat_flags, &size))
+        *compat_flags = 0;
+    size = sizeof(DWORD);
+    if(misc_status_flags && RegGetValueW(HKEY_LOCAL_MACHINE, path, L"MiscStatus Flags", RRF_RT_DWORD, NULL, misc_status_flags, &size))
+        *misc_status_flags = 0;
+    return S_OK;
 }
