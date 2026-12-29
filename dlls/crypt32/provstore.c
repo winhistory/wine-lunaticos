@@ -36,6 +36,7 @@ typedef struct _WINE_PROVIDERSTORE
     PFN_CERT_STORE_PROV_CLOSE       provCloseStore;
     PFN_CERT_STORE_PROV_WRITE_CERT  provWriteCert;
     PFN_CERT_STORE_PROV_DELETE_CERT provDeleteCert;
+    PFN_CERT_STORE_PROV_SET_CERT_PROPERTY provSetCertProperty;
     PFN_CERT_STORE_PROV_WRITE_CRL   provWriteCrl;
     PFN_CERT_STORE_PROV_DELETE_CRL  provDeleteCrl;
     PFN_CERT_STORE_PROV_WRITE_CTL   provWriteCtl;
@@ -310,6 +311,21 @@ static const store_vtbl_t ProvStoreVtbl = {
     }
 };
 
+/* Tell the provider that keeps CERT that one of its properties was set. */
+void CRYPT_ProvSetCertProperty(const CERT_CONTEXT *cert, DWORD prop, DWORD flags, const void *data)
+{
+    const cert_t *base = cert_from_ptr(cert);
+    WINE_PROVIDERSTORE *store;
+
+    /* A collection's context links to the one in the store itself. */
+    while (base->base.linked && !base->base.deleted_from_store)
+        base = CONTAINING_RECORD(base->base.linked, const cert_t, base);
+    store = base->ctx.hCertStore;
+    if (base->base.deleted_from_store || !store || store->hdr.vtbl != &ProvStoreVtbl || !store->provSetCertProperty)
+        return;
+    store->provSetCertProperty(store->hStoreProv, &base->ctx, prop, flags, data);
+}
+
 WINECRYPT_CERTSTORE *CRYPT_ProvCreateStore(DWORD dwFlags,
  WINECRYPT_CERTSTORE *memStore, const CERT_STORE_PROV_INFO *pProvInfo)
 {
@@ -344,6 +360,12 @@ WINECRYPT_CERTSTORE *CRYPT_ProvCreateStore(DWORD dwFlags,
              CERT_STORE_PROV_DELETE_CERT_FUNC];
         else
             ret->provDeleteCert = NULL;
+        if (pProvInfo->cStoreProvFunc >
+         CERT_STORE_PROV_SET_CERT_PROPERTY_FUNC)
+            ret->provSetCertProperty = pProvInfo->rgpvStoreProvFunc[
+             CERT_STORE_PROV_SET_CERT_PROPERTY_FUNC];
+        else
+            ret->provSetCertProperty = NULL;
         if (pProvInfo->cStoreProvFunc >
          CERT_STORE_PROV_WRITE_CRL_FUNC)
             ret->provWriteCrl = pProvInfo->rgpvStoreProvFunc[

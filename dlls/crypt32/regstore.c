@@ -463,6 +463,19 @@ static BOOL WINAPI CRYPT_RegDeleteCert(HCERTSTORE hCertStore,
      pCertInterface);
 }
 
+/* The property is set already; the next flush writes it. */
+static BOOL WINAPI CRYPT_RegSetCertProperty(HCERTSTORE hCertStore, PCCERT_CONTEXT cert,
+ DWORD dwPropId, DWORD dwFlags, const void *pvData)
+{
+    WINE_REGSTOREINFO *store = hCertStore;
+
+    TRACE("(%p, %p, %lu, %08lx, %p)\n", hCertStore, cert, dwPropId, dwFlags, pvData);
+
+    if (!(store->dwOpenFlags & CERT_STORE_READONLY_FLAG))
+        store->dirty = TRUE;
+    return TRUE;
+}
+
 static BOOL WINAPI CRYPT_RegWriteCRL(HCERTSTORE hCertStore,
  PCCRL_CONTEXT crl, DWORD dwFlags)
 {
@@ -559,7 +572,7 @@ static void *regProvFuncs[] = {
     NULL, /* CERT_STORE_PROV_READ_CERT_FUNC */
     CRYPT_RegWriteCert,
     CRYPT_RegDeleteCert,
-    NULL, /* CERT_STORE_PROV_SET_CERT_PROPERTY_FUNC */
+    CRYPT_RegSetCertProperty,
     NULL, /* CERT_STORE_PROV_READ_CRL_FUNC */
     CRYPT_RegWriteCRL,
     CRYPT_RegDeleteCRL,

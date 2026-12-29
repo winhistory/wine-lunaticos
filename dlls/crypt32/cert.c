@@ -943,6 +943,10 @@ BOOL WINAPI CertSetCertificateContextProperty(PCCERT_CONTEXT pCertContext,
     }
     ret = CertContext_SetProperty(cert_from_ptr(pCertContext), dwPropId, dwFlags,
      pvData);
+    /* The key handles belong to this process. */
+    if (ret && dwPropId != CERT_KEY_CONTEXT_PROP_ID && dwPropId != CERT_KEY_PROV_HANDLE_PROP_ID &&
+     !(dwFlags & CERT_SET_PROPERTY_INHIBIT_PERSIST_FLAG))
+        CRYPT_ProvSetCertProperty(pCertContext, dwPropId, dwFlags, pvData);
     TRACE("returning %d\n", ret);
     return ret;
 }

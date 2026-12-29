@@ -370,6 +370,8 @@ WINECRYPT_CERTSTORE *CRYPT_FileNameOpenStoreA(HCRYPTPROV hCryptProv,
 WINECRYPT_CERTSTORE *CRYPT_FileNameOpenStoreW(HCRYPTPROV hCryptProv,
  DWORD dwFlags, const void *pvPara);
 
+void CRYPT_ProvSetCertProperty(const CERT_CONTEXT *cert, DWORD prop, DWORD flags, const void *data);
+
 void CRYPT_ImportSystemRootCertsToReg(void);
 /* Whether CERT is one of the roots that Wine brings itself. */
 BOOL CRYPT_IsMSRootCert(const CERT_CONTEXT *cert);
