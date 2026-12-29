@@ -447,40 +447,86 @@ static BOOL keyed_blend_target(HDC hdc)
            GetMapMode(hdc) == MM_TEXT && GetGraphicsMode(hdc) == GM_COMPATIBLE && !GetLayout(hdc);
 }
 
+/* The bitmaps xp_stretch works in, kept: a window's frame takes some ten
+ * stretches, and making and mapping two bitmaps for each cost more than the
+ * drawing. */
+struct scratch
+{
+    HDC dc;
+    HBITMAP bitmap, old;
+    DWORD *bits;
+    int width, height;
+};
+
+#define MAX_KEPT_SCRATCH (512 * 1024) /* pixels */
+
+static CRITICAL_SECTION scratch_section;
+static CRITICAL_SECTION_DEBUG scratch_section_debug =
+{
+    0, 0, &scratch_section,
+    { &scratch_section_debug.ProcessLocksList, &scratch_section_debug.ProcessLocksList },
+      0, 0, { (DWORD_PTR)(__FILE__ ": scratch_section") }
+};
+static CRITICAL_SECTION scratch_section = { &scratch_section_debug, -1, 0, 0, 0, 0 };
+
+static void free_scratch(struct scratch *scratch)
+{
+    if (scratch->bitmap)
+    {
+        SelectObject(scratch->dc, scratch->old);
+        DeleteObject(scratch->bitmap);
+    }
+    if (scratch->dc) DeleteDC(scratch->dc);
+    memset(scratch, 0, sizeof(*scratch));
+}
+
+/* at least WIDTH by HEIGHT pixels, 32 bpp and top-down */
+static BOOL get_scratch(struct scratch *scratch, int width, int height)
+{
+    BITMAPINFO info = {{sizeof(BITMAPINFOHEADER)}};
+
+    if (scratch->bitmap && scratch->width >= width && scratch->height >= height) return TRUE;
+    width = max((width + 63) & ~63, scratch->width);
+    height = max((height + 31) & ~31, scratch->height);
+    free_scratch(scratch);
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biWidth = width;
+    info.bmiHeader.biHeight = -height;
+    if (!(scratch->dc = CreateCompatibleDC(NULL)) ||
+        !(scratch->bitmap = CreateDIBSection(scratch->dc, &info, DIB_RGB_COLORS, (void **)&scratch->bits, NULL, 0)))
+    {
+        free_scratch(scratch);
+        return FALSE;
+    }
+    scratch->old = SelectObject(scratch->dc, scratch->bitmap);
+    scratch->width = width;
+    scratch->height = height;
+    return TRUE;
+}
+
 static BOOL xp_stretch(HDC hdcDst, int x, int y, int width, int height, HDC hdcSrc, int xs, int ys,
                        int src_width, int src_height, INT transparent, COLORREF transcolor)
 {
-    BITMAPINFO info = {{sizeof(BITMAPINFOHEADER)}};
-    HDC source = CreateCompatibleDC(hdcSrc), rows = CreateCompatibleDC(hdcSrc);
-    HBITMAP source_bitmap = NULL, row_bitmap = NULL;
-    HGDIOBJ old_source = NULL, old_rows = NULL;
-    DWORD *source_bits, *row_bits;
-    int *columns = NULL, i, j;
+    static struct scratch source, rows;
+    int *columns, i, j;
     BOOL ret = FALSE;
 
     /* The part is copied once in 32 bpp, which converts it as each of the
      * columns and rows copied from it would be, and then picked pixel by
      * pixel: the copies of single columns of an enlarged part took as many
      * blits as the frame is wide. */
-    info.bmiHeader.biPlanes = 1;
-    info.bmiHeader.biBitCount = 32;
-    info.bmiHeader.biWidth = src_width;
-    info.bmiHeader.biHeight = -src_height;
-    if (!source || !rows || !(columns = malloc(width * sizeof(*columns))) ||
-        !(source_bitmap = CreateDIBSection(source, &info, DIB_RGB_COLORS, (void **)&source_bits, NULL, 0)))
-        goto done;
-    info.bmiHeader.biWidth = width;
-    info.bmiHeader.biHeight = -height;
-    if (!(row_bitmap = CreateDIBSection(rows, &info, DIB_RGB_COLORS, (void **)&row_bits, NULL, 0))) goto done;
-    old_source = SelectObject(source, source_bitmap);
-    old_rows = SelectObject(rows, row_bitmap);
-    if (!BitBlt(source, 0, 0, src_width, src_height, hdcSrc, xs, ys, SRCCOPY)) goto done;
+    if (!(columns = malloc(width * sizeof(*columns)))) return FALSE;
+    EnterCriticalSection(&scratch_section);
+    if (!get_scratch(&source, src_width, src_height) || !get_scratch(&rows, width, height)) goto done;
+    if (!BitBlt(source.dc, 0, 0, src_width, src_height, hdcSrc, xs, ys, SRCCOPY)) goto done;
     GdiFlush();
     for (i = 0; i < width; i++) columns[i] = xp_stretch_column(i, src_width, width);
     for (j = 0; j < height; j++)
     {
-        const DWORD *line = source_bits + xp_stretch_source(j, src_height, height) * src_width;
-        for (i = 0; i < width; i++) row_bits[j * width + i] = line[columns[i]];
+        const DWORD *line = source.bits + xp_stretch_source(j, src_height, height) * source.width;
+        DWORD *row = rows.bits + j * rows.width;
+        for (i = 0; i < width; i++) row[i] = line[columns[i]];
     }
     if (transparent == ALPHABLEND_BINARY && keyed_blend_target(hdcDst))
     {
@@ -489,20 +535,21 @@ static BOOL xp_stretch(HDC hdcDst, int x, int y, int width, int height, HDC hdcS
          * the target's, the others are copied. */
         static const BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
         DWORD key = GetRValue(transcolor) << 16 | GetGValue(transcolor) << 8 | GetBValue(transcolor);
-        for (i = 0; i < width * height; i++)
-            row_bits[i] = (row_bits[i] & 0xffffff) == key ? 0 : row_bits[i] | 0xff000000;
-        ret = GdiAlphaBlend(hdcDst, x, y, width, height, rows, 0, 0, width, height, blend);
+        for (j = 0; j < height; j++)
+        {
+            DWORD *row = rows.bits + j * rows.width;
+            for (i = 0; i < width; i++) row[i] = (row[i] & 0xffffff) == key ? 0 : row[i] | 0xff000000;
+        }
+        ret = GdiAlphaBlend(hdcDst, x, y, width, height, rows.dc, 0, 0, width, height, blend);
     }
     else
-        ret = UXTHEME_StretchBlt(hdcDst, x, y, width, height, rows, 0, 0, width, height, transparent, transcolor);
+        ret = UXTHEME_StretchBlt(hdcDst, x, y, width, height, rows.dc, 0, 0, width, height, transparent, transcolor);
+    GdiFlush();
 done:
+    if (source.width * source.height > MAX_KEPT_SCRATCH) free_scratch(&source);
+    if (rows.width * rows.height > MAX_KEPT_SCRATCH) free_scratch(&rows);
+    LeaveCriticalSection(&scratch_section);
     free(columns);
-    if (old_source) SelectObject(source, old_source);
-    if (old_rows) SelectObject(rows, old_rows);
-    if (source_bitmap) DeleteObject(source_bitmap);
-    if (row_bitmap) DeleteObject(row_bitmap);
-    if (source) DeleteDC(source);
-    if (rows) DeleteDC(rows);
     return ret;
 }
 

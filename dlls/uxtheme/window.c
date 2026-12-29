@@ -41,6 +41,10 @@ struct caption_region
     WNDPROC original;
     HRGN managed;
     BOOL updating, abandoned;
+    BOOL painting;      /* draw_non_client paints the whole frame once the region is set */
+    int shape_part;     /* what managed was made for: the caption's part (0: make it anew), */
+    RECT shape_caption; /* its rectangle and the window's size */
+    SIZE shape_window;
 };
 
 /* The windows shaped here, kept in the process: the subclass looks its
@@ -114,6 +118,7 @@ static LRESULT CALLBACK caption_region_proc(HWND hwnd, UINT msg, WPARAM wparam, 
         return CallWindowProcW(original, hwnd, msg, wparam, lparam);
     }
 
+    if (msg == WM_THEMECHANGED) region->shape_part = 0;
     result = CallWindowProcW(original, hwnd, msg, wparam, lparam);
     if ((msg == WM_WINDOWPOSCHANGED || msg == WM_STYLECHANGED || msg == WM_DPICHANGED ||
          msg == WM_THEMECHANGED) && find_region(hwnd) == region && !region->updating &&
@@ -122,7 +127,16 @@ static LRESULT CALLBACK caption_region_proc(HWND hwnd, UINT msg, WPARAM wparam, 
     return result;
 }
 
-static void caption_region_update(HWND hwnd, HTHEME theme, const RECT *caption, BOOL maximized)
+static void caption_region_made(struct caption_region *region, int part, const RECT *caption, const RECT *window)
+{
+    region->shape_part = part;
+    region->shape_caption = *caption;
+    region->shape_window.cx = window->right - window->left;
+    region->shape_window.cy = window->bottom - window->top;
+}
+
+/* PAINT: the caller paints the whole frame afterwards. */
+static void caption_region_update(HWND hwnd, HTHEME theme, const RECT *caption, BOOL maximized, BOOL paint)
 {
     struct caption_region *region;
     HRGN current, shape = NULL, body = NULL, copy = NULL;
@@ -170,10 +184,20 @@ static void caption_region_update(HWND hwnd, HTHEME theme, const RECT *caption, 
         part = maximized ? WP_SMALLMAXCAPTION : WP_SMALLCAPTION;
     else
         part = maximized ? WP_MAXCAPTION : WP_CAPTION;
+    /* A resize comes here for each WM_NCPAINT and for WM_WINDOWPOSCHANGED, and
+     * the shape is made from the caption's image each time. */
+    if (region && region->managed && region->shape_part == part && EqualRect(&region->shape_caption, caption) &&
+        region->shape_window.cx == window.right - window.left &&
+        region->shape_window.cy == window.bottom - window.top)
+        goto done;
     if (FAILED(GetThemeBackgroundRegion(theme, NULL, part, CS_ACTIVE, caption, &shape))) goto done;
     body = CreateRectRgn(0, caption->bottom, window.right - window.left, window.bottom - window.top);
     if (!body || CombineRgn(shape, shape, body, RGN_OR) == ERROR) goto done;
-    if (region && region->managed && EqualRgn(current, shape)) goto done;
+    if (region && region->managed && EqualRgn(current, shape))
+    {
+        caption_region_made(region, part, caption, &window);
+        goto done;
+    }
     copy = CreateRectRgn(0, 0, 0, 0);
     if (!copy || CombineRgn(copy, shape, NULL, RGN_COPY) == ERROR) goto done;
 
@@ -202,6 +226,7 @@ static void caption_region_update(HWND hwnd, HTHEME theme, const RECT *caption, 
         if (region->managed) DeleteObject(region->managed);
         region->managed = copy;
         copy = NULL;
+        caption_region_made(region, part, caption, &window);
         /* The previous region clipped any frame painting done before this
          * resize finished, and SetWindowRgn(..., FALSE) does not repaint.
          * Repaint the non-client part that the larger region now shows,
@@ -216,7 +241,15 @@ static void caption_region_update(HWND hwnd, HTHEME theme, const RECT *caption, 
             if (area && CombineRgn(area, current, NULL, RGN_COPY) != ERROR)
             {
                 OffsetRgn(area, window.left - origin.x, window.top - origin.y);
+                /* The children too, in their next paint: one that painted before the
+                 * region had grown painted nothing there, and counted as painted.
+                 * Office's toolbars do so on WM_ACTIVATEAPP, which comes while the
+                 * window is being restored and still has its minimized shape. */
+                RedrawWindow(hwnd, NULL, area, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+                /* only the menu bar and the like: the caller paints the themed frame */
+                region->painting = paint;
                 RedrawWindow(hwnd, NULL, area, RDW_INVALIDATE | RDW_FRAME | RDW_NOCHILDREN | RDW_ERASENOW);
+                if (find_region(hwnd) == region) region->painting = FALSE;
             }
             if (area) DeleteObject(area);
         }
@@ -632,6 +665,7 @@ BOOL WINAPI Win4WineCaptionBand(HWND hwnd, RECT *band)
 /* Without PAINT, only the window's region follows its caption (TARGET NULL). */
 static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
 {
+    struct caption_region *region;
     HTHEME theme;
     HDC dc;
     DWORD style = GetWindowLongW(hwnd, GWL_STYLE), exstyle = GetWindowLongW(hwnd, GWL_EXSTYLE);
@@ -649,7 +683,7 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
         || (style & WS_CAPTION) != WS_CAPTION || (style & WS_CHILD)
         || ((exstyle & WS_EX_TOOLWINDOW) && (!IsThemeActive() || !themed_tool_window(exstyle))))
     {
-        if (!target) caption_region_update(hwnd, NULL, NULL, FALSE);
+        if (!target) caption_region_update(hwnd, NULL, NULL, FALSE, FALSE);
         return FALSE;
     }
     tool = themed_tool_window(exstyle);
@@ -658,7 +692,7 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
         UINT flags = DFCS_CAPTIONRESTORE;
         POINT cursor;
         int hit;
-        if (!target) caption_region_update(hwnd, NULL, NULL, FALSE);
+        if (!target) caption_region_update(hwnd, NULL, NULL, FALSE, FALSE);
         if (!paint || !GetPropW(hwnd, L"Win4WineMaximized") || !(style & WS_MAXIMIZEBOX)) return FALSE;
         dc = target ? target : GetWindowDC(hwnd);
         if (!dc) return FALSE;
@@ -680,24 +714,15 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
         if (!target) ReleaseDC(hwnd, dc);
         return TRUE;
     }
+    if (paint && (region = find_region(hwnd)) && region->painting) return TRUE;
     theme = OpenThemeDataForDpi(NULL, L"Window", GetDpiForWindow(hwnd));
     if (!theme) return FALSE;
-    dc = target ? target : GetWindowDC(hwnd);
-    if (!dc) { CloseThemeData(theme); return FALSE; }
-    saved = SaveDC(dc);
-    if (!saved)
-    {
-        if (!target) ReleaseDC(hwnd, dc);
-        CloseThemeData(theme);
-        return FALSE;
-    }
     GetWindowRect(hwnd, &window);
     GetClientRect(hwnd, &client);
     origin.x = origin.y = 0;
     ClientToScreen(hwnd, &origin);
     OffsetRect(&client, origin.x - window.left, origin.y - window.top);
     OffsetRect(&window, -window.left, -window.top);
-    ExcludeClipRect(dc, client.left, client.top, client.right, client.bottom);
     active = caption_active(hwnd);
     maximized = IsZoomed(hwnd) || !!GetPropW(hwnd, L"Win4WineMaximized");
     state = active ? CS_ACTIVE : CS_INACTIVE;
@@ -719,8 +744,22 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
         background.left = border_x;
         background.right = window.right - border_x;
     }
-    if (!target) caption_region_update(hwnd, theme, &background, maximized);
-    if (!paint) goto done;
+    if (!target) caption_region_update(hwnd, theme, &background, maximized, paint);
+    if (!paint)
+    {
+        CloseThemeData(theme);
+        return TRUE;
+    }
+    dc = target ? target : GetWindowDC(hwnd);
+    if (!dc) { CloseThemeData(theme); return FALSE; }
+    saved = SaveDC(dc);
+    if (!saved)
+    {
+        if (!target) ReleaseDC(hwnd, dc);
+        CloseThemeData(theme);
+        return FALSE;
+    }
+    ExcludeClipRect(dc, client.left, client.top, client.right, client.bottom);
     /* A target clipped to the borders skips the caption, the costly part. */
     caption_visible = RectVisible(dc, &caption);
     if (caption_visible)
