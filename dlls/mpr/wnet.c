@@ -2160,14 +2160,20 @@ static DWORD wnet_use_connection( struct use_connection_context *ctxt )
             {
                 DWORD dword_arg = RESOURCETYPE_DISK;
                 DWORD len = (lstrlenW(provider->name) + 1) * sizeof(WCHAR);
+                WCHAR remote[MAX_PATH], *path = remote;
+                DWORD size = ARRAY_SIZE(remote);
 
                 RegSetValueExW(network, L"ConnectionType", 0, REG_DWORD, (const BYTE *)&dword_arg,
                                sizeof(DWORD));
                 RegSetValueExW(network, L"ProviderName", 0, REG_SZ, (const BYTE *)provider->name, len);
                 RegSetValueExW(network, L"ProviderType", 0, REG_DWORD,
                                (const BYTE *)&provider->dwNetType, sizeof(DWORD));
-                len = (lstrlenW(netres.lpRemoteName) + 1) * sizeof(WCHAR);
-                RegSetValueExW(network, L"RemotePath", 0, REG_SZ, (const BYTE *)netres.lpRemoteName, len);
+                /* an address (https://server/folder) by the name of the folder it was connected to */
+                if (!wcsncmp(netres.lpRemoteName, L"\\\\", 2) ||
+                    WNetGetConnectionW(netres.lpLocalName, remote, &size) != WN_SUCCESS)
+                    path = netres.lpRemoteName;
+                len = (lstrlenW(path) + 1) * sizeof(WCHAR);
+                RegSetValueExW(network, L"RemotePath", 0, REG_SZ, (const BYTE *)path, len);
                 if (ctxt->userid)
                     RegSetValueExW(network, L"UserName", 0, REG_SZ, (const BYTE *)ctxt->userid,
                                    (lstrlenW(ctxt->userid) + 1) * sizeof(WCHAR));
