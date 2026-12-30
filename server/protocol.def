@@ -1887,6 +1887,18 @@ enum server_fd_type
 @END
 
 
+/* let go of the directories on a device that are only watched for changes, to allow unmounting it */
+@REQ(release_watched_dirs)
+    int          dev;           /* device number from fstat */
+    int          action;        /* see below */
+@REPLY
+    int          in_use;        /* anything else is open on the device, nothing was released */
+@END
+#define WATCHED_DIRS_QUERY    0  /* only tell what is open */
+#define WATCHED_DIRS_RELEASE  1  /* close them, unless something else is open */
+#define WATCHED_DIRS_RESTORE  2  /* open them again: the device was not unmounted */
+
+
 /* Create a file mapping */
 @REQ(create_mapping)
     unsigned int access;        /* wanted access rights */

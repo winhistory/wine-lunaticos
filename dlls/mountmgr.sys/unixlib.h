@@ -157,6 +157,23 @@ struct cdrom_ioctl_params
     int wow64;
 };
 
+/* what a program has open on a mounted volume; see mount_use in unixlib.c */
+enum mount_use_action
+{
+    MOUNT_USE_QUERY,     /* does a program use it, other than by watching a directory for changes? */
+    MOUNT_USE_RELEASE,   /* close the watched directories, unless a Windows program uses the volume */
+    MOUNT_USE_RESTORE,   /* it was not unmounted: open them again */
+    MOUNT_USE_FINISH,    /* it was: forget what was there */
+};
+
+struct mount_use_params
+{
+    const char           *unix_mount;
+    enum mount_use_action action;
+    UINT64                dev;       /* of the mounted file system, set by QUERY and RELEASE; 0 if it is none */
+    BOOL                  in_use;
+};
+
 struct dismount_params
 {
     char *unix_device;
@@ -218,6 +235,7 @@ enum mountmgr_funcs
     unix_cdrom_read,
     unix_cdrom_ioctl,
     unix_dismount,
+    unix_mount_use,
     unix_detect_serial_ports,
     unix_detect_parallel_ports,
     unix_set_shell_folder,

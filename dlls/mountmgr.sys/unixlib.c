@@ -24,8 +24,10 @@
 
 #include "config.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -53,6 +55,7 @@
 
 #include "unixlib.h"
 #include "wine/debug.h"
+#include "wine/server.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(mountmgr);
 
@@ -552,6 +555,108 @@ static NTSTATUS dismount( void *args )
     return status;
 }
 
+static BOOL is_below( const char *path, const char *dir )
+{
+    size_t len = strlen( dir );
+    return !strncmp( path, dir, len ) && (!path[len] || path[len] == '/');
+}
+
+/* Whether a process has a file or its current directory below PATH. Only the user's own processes can be
+ * looked into. The links are read, not followed: a dead network server could keep us otherwise. */
+static BOOL is_path_used( const char *path )
+{
+    static const char *links[] = { "cwd", "root", "exe" };
+    char name[300], target[PATH_MAX];
+    struct dirent *proc, *file;
+    BOOL ret = FALSE;
+    unsigned int i;
+    DIR *dir, *fds;
+    ssize_t len;
+
+    if (!(dir = opendir( "/proc" ))) return FALSE;
+    while (!ret && (proc = readdir( dir )))
+    {
+        if (proc->d_name[0] < '1' || proc->d_name[0] > '9' || atoi( proc->d_name ) == getpid()) continue;
+        /* the wineserver tells of its files itself */
+        snprintf( name, sizeof(name), "/proc/%s/exe", proc->d_name );
+        if ((len = readlink( name, target, sizeof(target) - 1 )) == -1) continue;
+        target[len] = 0;
+        if (len >= 11 && !strcmp( target + len - 11, "/wineserver" )) continue;
+        for (i = 0; !ret && i < ARRAY_SIZE(links); i++)
+        {
+            snprintf( name, sizeof(name), "/proc/%s/%s", proc->d_name, links[i] );
+            if ((len = readlink( name, target, sizeof(target) - 1 )) == -1) continue;
+            target[len] = 0;
+            ret = is_below( target, path );
+        }
+        snprintf( name, sizeof(name), "/proc/%s/fd", proc->d_name );
+        if (ret || !(fds = opendir( name ))) continue;
+        while (!ret && (file = readdir( fds )))
+        {
+            if ((len = readlinkat( dirfd( fds ), file->d_name, target, sizeof(target) - 1 )) == -1) continue;
+            target[len] = 0;
+            ret = is_below( target, path );
+        }
+        closedir( fds );
+        if (ret) TRACE( "%s is used by process %s\n", debugstr_a(path), proc->d_name );
+    }
+    closedir( dir );
+    return ret;
+}
+
+/* A directory that a program watches for changes, as Explorer does with each folder it shows, keeps a
+ * volume from being unmounted as an open file does. Nothing is lost by closing it, so an eject has the
+ * server do that; files that are really open are never closed. */
+static NTSTATUS mount_use( void *args )
+{
+    struct mount_use_params *params = args;
+    static const int actions[] = { WATCHED_DIRS_QUERY, WATCHED_DIRS_RELEASE, WATCHED_DIRS_RESTORE };
+    char *path = NULL;
+    struct stat st, parent;
+    char *up;
+    int in_use = 0;
+    NTSTATUS status;
+
+    if (params->action == MOUNT_USE_FINISH)
+    {
+        if (!params->dev) return STATUS_SUCCESS;
+        SERVER_START_REQ( unmount_device )
+        {
+            req->dev = params->dev;
+            status = wine_server_call( req );
+        }
+        SERVER_END_REQ;
+        return status;
+    }
+    if (params->action != MOUNT_USE_RESTORE)
+    {
+        params->dev = 0;
+        params->in_use = FALSE;
+        /* only a file system of its own: the server goes by its device number */
+        if (!(path = realpath( params->unix_mount, NULL ))) return STATUS_SUCCESS;
+        if (asprintf( &up, "%s/..", path ) == -1) up = NULL;
+        if (up && !stat( path, &st ) && !stat( up, &parent ) && st.st_dev != parent.st_dev) params->dev = st.st_dev;
+        free( up );
+    }
+    if (params->dev)
+    {
+        SERVER_START_REQ( release_watched_dirs )
+        {
+            req->dev = params->dev;
+            req->action = actions[params->action];
+            if (!(status = wine_server_call( req ))) in_use = reply->in_use;
+        }
+        SERVER_END_REQ;
+        if (status) WARN( "release_watched_dirs failed: %#x\n", (int)status );
+    }
+    if (params->action == MOUNT_USE_QUERY && !in_use) in_use = is_path_used( path );
+    params->in_use = in_use;
+    TRACE( "%s action %u: dev %#llx in use %d\n", debugstr_a(params->unix_mount), params->action,
+           (long long)params->dev, in_use );
+    free( path );
+    return STATUS_SUCCESS;
+}
+
 static NTSTATUS detect_serial_ports( void *args )
 {
     const struct detect_ports_params *params = args;
@@ -684,6 +789,7 @@ const unixlib_entry_t __wine_unix_call_funcs[] =
     cdrom_read,
     cdrom_ioctl,
     dismount,
+    mount_use,
     detect_serial_ports,
     detect_parallel_ports,
     set_shell_folder,

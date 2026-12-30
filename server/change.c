@@ -460,6 +460,14 @@ struct dir *get_dir_obj( struct process *process, obj_handle_t handle, unsigned 
     return (struct dir *)get_handle_obj( process, handle, access, &dir_ops );
 }
 
+/* check for a directory that is open for its change notifications, and that nobody reads through this handle */
+int is_watched_dir_only( struct object *obj )
+{
+    struct dir *dir = (struct dir *)obj;
+
+    return obj && obj->ops == &dir_ops && dir->filter && !dir->client_process;
+}
+
 static int dir_get_poll_events( struct fd *fd )
 {
     return 0;

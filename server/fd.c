@@ -2374,6 +2374,58 @@ static void unmount_device( dev_t dev )
     release_object( device );
 }
 
+/* let go of the watched directories of a device, or open them again; return whether anything else is open on it */
+static int release_watched_dirs( dev_t dev, int action )
+{
+    unsigned int i;
+    struct device *device;
+    struct inode *inode;
+    struct stat st;
+    struct fd *fd;
+    int unix_fd, in_use = 0;
+
+    if (!(device = get_device( dev, -1 ))) return 0;
+
+    for (i = 0; i < INODE_HASH_SIZE; i++)
+        LIST_FOR_EACH_ENTRY( inode, &device->inode_hash[i], struct inode, entry )
+            LIST_FOR_EACH_ENTRY( fd, &inode->open, struct fd, inode_entry )
+                if (fd->unix_fd != -1 && !(is_watched_dir_only( fd->user ) && fd->unix_name)) in_use = 1;
+
+    if (action == WATCHED_DIRS_QUERY || (action == WATCHED_DIRS_RELEASE && in_use)) goto done;
+
+    /* The changes that are waited for stay queued, and so does inotify's watch, which does
+     * not keep a file system from being unmounted. Only the file descriptors do. */
+    for (i = 0; i < INODE_HASH_SIZE; i++)
+    {
+        LIST_FOR_EACH_ENTRY( inode, &device->inode_hash[i], struct inode, entry )
+        {
+            LIST_FOR_EACH_ENTRY( fd, &inode->open, struct fd, inode_entry )
+            {
+                if (!is_watched_dir_only( fd->user ) || !fd->unix_name) continue;
+                if (action == WATCHED_DIRS_RELEASE && fd->unix_fd != -1)
+                {
+                    close( fd->unix_fd );
+                    fd->unix_fd = fd->closed->unix_fd = -1;
+                    fd->no_fd_status = STATUS_VOLUME_DISMOUNTED;
+                }
+                else if (action == WATCHED_DIRS_RESTORE && fd->unix_fd == -1)
+                {
+                    if ((unix_fd = open( fd->unix_name, O_RDONLY | O_NONBLOCK )) == -1) continue;
+                    if (!fstat( unix_fd, &st ) && st.st_dev == dev && st.st_ino == inode->ino)
+                    {
+                        fd->unix_fd = fd->closed->unix_fd = unix_fd;
+                        fd->no_fd_status = 0;
+                    }
+                    else close( unix_fd );
+                }
+            }
+        }
+    }
+done:
+    release_object( device );
+    return in_use;
+}
+
 #ifndef XATTR_USER_PREFIX
 # define XATTR_USER_PREFIX "user."
 #endif
@@ -3592,4 +3644,10 @@ DECL_HANDLER(set_fd_name_info)
 DECL_HANDLER(unmount_device)
 {
     unmount_device( req->dev );
+}
+
+/* let go of the watched directories of a device */
+DECL_HANDLER(release_watched_dirs)
+{
+    reply->in_use = release_watched_dirs( req->dev, req->action );
 }
