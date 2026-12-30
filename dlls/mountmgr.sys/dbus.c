@@ -355,7 +355,10 @@ static void udisks2_get_drive_info( const char *drive_name, DBusMessageIter *dic
                 if (!strcmp( name, "Removable" ))
                     p_dbus_message_iter_get_basic( &variant, removable );
                 else if (!strcmp( name, "MediaCompatibility" ))
+                {
                     *drive_type = udisks_parse_media_compatibility( &variant );
+                    hotplug->optical = *drive_type == DEVICE_CDROM || *drive_type == DEVICE_DVD;
+                }
                 else if (!strcmp( name, "Id" ))
                     p_dbus_message_iter_get_basic( &variant, serial );
                 else if (!strcmp( name, "ConnectionBus" ))
@@ -425,7 +428,7 @@ static void udisks2_add_device( const char *udi, DBusMessageIter *dict, DBusMess
     const char *iface, *name;
     int removable = FALSE, hint_ignore = FALSE, hint_system = FALSE;
     enum device_type drive_type = DEVICE_UNKNOWN;
-    struct hotplug_info hotplug = { NULL, NULL, "", NULL, NULL, NULL, NULL };
+    struct hotplug_info hotplug = { .bus = "" };
     dbus_uint64_t size = 0;
     BOOL stick, floppy, image, has_filesystem = FALSE;
 
@@ -548,9 +551,10 @@ static void udisks2_add_device( const char *udi, DBusMessageIter *dict, DBusMess
     if (device)
     {
         if (removable) queue_device_op( ADD_DOS_DEVICE, udi, device, mount_point, drive_type, guid_ptr, id, label,
-                                        NULL, stick || floppy || image ? &hotplug : NULL );
+                                        NULL, stick || floppy || image || hotplug.optical ? &hotplug : NULL );
         else if (guid_ptr) queue_device_op( ADD_VOLUME, udi, device, mount_point, DEVICE_HARDDISK_VOL, guid_ptr, id,
                                             label, NULL, NULL );
+        else udisks_removed_device( udi );  /* it may have held a disc's image before */
     }
 }
 
@@ -597,6 +601,24 @@ static BOOL udisks2_add_devices( const char *changed, BOOL mapped_only )
     return TRUE;
 }
 
+/* whether InterfacesRemoved says that the device itself is gone, not only a file system on it */
+static BOOL udisks2_is_device_gone( DBusMessage *msg )
+{
+    DBusMessageIter iter, names;
+
+    if (!p_dbus_message_iter_init( msg, &iter ) || !p_dbus_message_iter_next( &iter ) ||
+        p_dbus_message_iter_get_arg_type( &iter ) != DBUS_TYPE_ARRAY) return TRUE;
+    p_dbus_message_iter_recurse( &iter, &names );
+    while (p_dbus_message_iter_get_arg_type( &names ) == DBUS_TYPE_STRING)
+    {
+        const char *name;
+        p_dbus_message_iter_get_basic( &names, &name );
+        if (!strcmp( name, "org.freedesktop.UDisks2.Block" )) return TRUE;
+        p_dbus_message_iter_next( &names );
+    }
+    return FALSE;
+}
+
 static DBusHandlerResult udisks_filter( DBusConnection *ctx, DBusMessage *msg, void *user_data )
 {
     char *path;
@@ -630,7 +652,12 @@ static DBusHandlerResult udisks_filter( DBusConnection *ctx, DBusMessage *msg, v
     else if (p_dbus_message_is_signal( msg, "org.freedesktop.DBus.ObjectManager", "InterfacesRemoved" ) &&
              p_dbus_message_get_args( msg, &error, DBUS_TYPE_OBJECT_PATH, &path, DBUS_TYPE_INVALID ))
     {
-        udisks_removed_device( path );
+        TRACE( "removed %s\n", wine_dbgstr_a(path) );
+        /* A CD drive stays when the disc comes out: only its file system goes then. */
+        if (starts_with( path, "/org/freedesktop/UDisks2/block_devices/" ) && !udisks2_is_device_gone( msg ))
+            udisks2_add_devices( path, FALSE );
+        else
+            udisks_removed_device( path );
         /* What was unlocked on it goes with it. UDisks2 says nothing of that
          * one while a program keeps it from being closed. */
         if (starts_with( path, "/org/freedesktop/UDisks2/block_devices/" )) udisks2_add_devices( NULL, TRUE );

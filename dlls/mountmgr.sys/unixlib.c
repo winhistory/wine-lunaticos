@@ -186,6 +186,7 @@ void queue_device_op( enum device_op op, const char *udi, const char *device,
         ADD_STR_FROM(hotplug.product, hotplug->product);
         ADD_STR_FROM(hotplug.fs_type, hotplug->fs_type);
         ADD_STR_FROM(hotplug.fs_uuid, hotplug->fs_uuid);
+        info->hotplug.optical = hotplug->optical;
     }
 #undef ADD_STR
 #undef ADD_STR_FROM

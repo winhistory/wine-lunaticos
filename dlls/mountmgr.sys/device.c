@@ -1451,9 +1451,9 @@ found:
             event = DBT_DEVICEREMOVECOMPLETE;
             flags = DBTF_MEDIA;
         }
-        else if (!mount_point && type == DEVICE_FLOPPY && hotplug && hotplug->bus && !drive->announced)
+        else if (!mount_point && hotplug && (hotplug->optical || (type == DEVICE_FLOPPY && hotplug->bus)) && !drive->announced)
         {
-            /* a floppy drive is there before a disk is; an image's comes with it */
+            /* a floppy or CD drive is there before a disk is; an image's comes with it */
             event = DBT_DEVICEARRIVAL;
             drive->announced = TRUE;
         }
@@ -1461,6 +1461,7 @@ found:
     set_volume_info( volume, drive, unix_device, mount_point, type, guid, label, disk_serial );
     if (udi)
     {
+        if (hotplug && hotplug->optical) hotplug = NULL;  /* the rest is for sticks and floppy disks */
         set_hotplug_info( volume->device, hotplug );
         if (hotplug) set_hotplug_volume_info( volume, hotplug );
     }

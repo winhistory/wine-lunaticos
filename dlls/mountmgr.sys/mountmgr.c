@@ -400,7 +400,7 @@ static void CALLBACK device_op( ULONG_PTR arg1, ULONG_PTR arg2, ULONG_PTR arg3 )
     case ADD_DOS_DEVICE:
         add_dos_device( -1, info.udi, info.device, info.mount_point,
                         info.type, info.guid, info.serial, info.label, info.scsi_info,
-                        info.hotplug.bus || info.hotplug.fs_type ? &info.hotplug : NULL );
+                        info.hotplug.bus || info.hotplug.fs_type || info.hotplug.optical ? &info.hotplug : NULL );
         break;
     case ADD_VOLUME:
         add_volume( info.udi, info.device, info.mount_point, DEVICE_HARDDISK_VOL,

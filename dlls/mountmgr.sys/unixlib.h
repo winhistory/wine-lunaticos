@@ -39,6 +39,7 @@ struct hotplug_info
     const char *product;
     const char *fs_type;  /* "vfat", "exfat", ... */
     const char *fs_uuid;  /* the file system's ID; "1234-ABCD" for FAT and exFAT */
+    BOOL        optical;  /* a CD or DVD drive, not a disc image */
 };
 
 struct device_info
