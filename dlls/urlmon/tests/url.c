@@ -283,7 +283,7 @@ static void test_create(void)
 
     stream = (void*)0xdeadbeef;
     hr = IMoniker_BindToStorage(mon, bctx, NULL, &IID_IStream, (void**)&stream);
-    todo_wine ok(hr == INET_E_UNKNOWN_PROTOCOL, "got 0x%08lx\n", hr);
+    ok(hr == INET_E_UNKNOWN_PROTOCOL, "got 0x%08lx\n", hr);
     ok(stream == NULL, "got %p\n", stream);
 
     hr = IMoniker_BindToStorage(mon, bctx, NULL, &IID_IStream, NULL);

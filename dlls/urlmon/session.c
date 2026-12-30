@@ -84,7 +84,7 @@ static HRESULT get_protocol_cf(LPCWSTR schema, DWORD schema_len, CLSID *pclsid, 
     free(wszKey);
     if(res != ERROR_SUCCESS) {
         TRACE("Could not open protocol handler key\n");
-        return MK_E_SYNTAX;
+        return INET_E_UNKNOWN_PROTOCOL;
     }
     
     size = sizeof(str_clsid);
@@ -92,7 +92,7 @@ static HRESULT get_protocol_cf(LPCWSTR schema, DWORD schema_len, CLSID *pclsid, 
     RegCloseKey(hkey);
     if(res != ERROR_SUCCESS || type != REG_SZ) {
         WARN("Could not get protocol CLSID res=%ld\n", res);
-        return MK_E_SYNTAX;
+        return INET_E_UNKNOWN_PROTOCOL;
     }
 
     hres = CLSIDFromString(str_clsid, &clsid);
