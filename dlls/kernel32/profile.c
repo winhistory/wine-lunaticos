@@ -30,6 +30,7 @@
 #include "winternl.h"
 #include "shlwapi.h"
 #include "wine/debug.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(profile);
 
@@ -1350,6 +1351,21 @@ UINT WINAPI GetProfileIntW( LPCWSTR section, LPCWSTR entry, INT def_val )
     return GetPrivateProfileIntW( section, entry, def_val, L"win.ini" );
 }
 
+/* win4wine: XP's shell asks the desktop.ini of the folder under the mouse what a
+ * plain drag does. The folder where files wait for the CD answers "copy" without
+ * having that file, which the shell would count as a waiting one. */
+static BOOL is_cd_burning_drop_effect( const WCHAR *section, const WCHAR *entry, const WCHAR *filename )
+{
+    static const WCHAR ini[] = L"\\desktop.ini";
+    size_t len;
+
+    if (!filename || wcsicmp( entry, L"DefaultDropEffect" ) || wcsicmp( section, L".ShellClassInfo" )) return FALSE;
+    if (win4wine_shell() != WIN4WINE_SHELL_XP) return FALSE;
+    len = lstrlenW( filename );
+    return len >= ARRAY_SIZE( ini ) - 1 && !wcsicmp( filename + len - (ARRAY_SIZE( ini ) - 1), ini ) &&
+           StrStrIW( filename, L"\\Microsoft\\CD Burning\\" );
+}
+
 /***********************************************************************
  *           GetPrivateProfileStringW   (KERNEL32.@)
  */
@@ -1378,6 +1394,8 @@ INT WINAPI GetPrivateProfileStringW( LPCWSTR section, LPCWSTR entry,
         }
         return ret;
     }
+
+    if (is_cd_burning_drop_effect( section, entry, filename )) def_val = L"1";
 
     /* strip any trailing ' ' of def_val. */
     p = def_val + lstrlenW(def_val) - 1;
