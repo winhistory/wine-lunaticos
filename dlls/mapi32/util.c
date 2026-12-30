@@ -1010,6 +1010,28 @@ static void load_mapi_provider(HKEY hkeyMail, LPCWSTR valueName, HMODULE *mapi_p
     }
 }
 
+/* Get the name of the default mail client below the given key; NULL if there is none. */
+static WCHAR *get_default_mail_client(HKEY root, const WCHAR *path)
+{
+    DWORD type, len = 0;
+    WCHAR *name = NULL;
+    HKEY key;
+
+    if (RegOpenKeyExW(root, path, 0, KEY_READ, &key)) return NULL;
+
+    if (!RegQueryValueExW(key, NULL, NULL, &type, NULL, &len) &&
+        (type == REG_SZ || type == REG_EXPAND_SZ) && len > sizeof(WCHAR) &&
+        (name = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, len + sizeof(WCHAR))) &&
+        (RegQueryValueExW(key, NULL, NULL, NULL, (BYTE *)name, &len) || !name[0]))
+    {
+        HeapFree(GetProcessHeap(), 0, name);
+        name = NULL;
+    }
+
+    RegCloseKey(key);
+    return name;
+}
+
 /**************************************************************************
  *  load_mapi_providers
  *
@@ -1022,28 +1044,15 @@ void load_mapi_providers(void)
 {
     static const WCHAR regkey_mail[] = L"Software\\Clients\\Mail";
 
-    HKEY hkeyMail;
-    DWORD dwType, dwLen = 0;
-    LPWSTR appName = NULL, appKey = NULL;
+    HKEY hkeyMail = NULL;
+    LPWSTR appName, appKey = NULL;
 
     TRACE("()\n");
 
-    /* Open the Mail key */
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, regkey_mail, 0, KEY_READ, &hkeyMail) != ERROR_SUCCESS)
+    /* The user's choice of a mail client wins over the machine's. */
+    if (!(appName = get_default_mail_client(HKEY_CURRENT_USER, regkey_mail)) &&
+        !(appName = get_default_mail_client(HKEY_LOCAL_MACHINE, regkey_mail)))
         return;
-
-    /* Check if we have a default value set, and the length of it */
-    if ((RegQueryValueExW(hkeyMail, NULL, NULL, &dwType, NULL, &dwLen) != ERROR_SUCCESS) ||
-        !((dwType == REG_SZ) || (dwType == REG_EXPAND_SZ)) || (dwLen == 0))
-        goto cleanUp;
-
-    appName = HeapAlloc(GetProcessHeap(), 0, dwLen);
-
-    if (!appName)
-        goto cleanUp;
-
-    /* Get the value, and get the path to the app key */
-    RegQueryValueExW(hkeyMail, NULL, NULL, NULL, (LPBYTE)appName, &dwLen);
 
     TRACE("appName: %s\n", debugstr_w(appName));
 
@@ -1056,8 +1065,6 @@ void load_mapi_providers(void)
     lstrcpyW(appKey, regkey_mail);
     lstrcatW(appKey, L"\\");
     lstrcatW(appKey, appName);
-
-    RegCloseKey(hkeyMail);
 
     TRACE("appKey: %s\n", debugstr_w(appKey));
 
