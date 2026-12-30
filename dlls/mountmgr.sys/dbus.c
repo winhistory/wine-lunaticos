@@ -161,6 +161,23 @@ static const char *udisks_next_dict_entry( DBusMessageIter *iter, DBusMessageIte
     return name;
 }
 
+/* whether a drive writes discs, by the media it is compatible with */
+static BOOL udisks2_is_recorder( DBusMessageIter *iter )
+{
+    DBusMessageIter media;
+
+    p_dbus_message_iter_recurse( iter, &media );
+    while (p_dbus_message_iter_get_arg_type( &media ) == DBUS_TYPE_STRING)
+    {
+        const char *type, *end;
+        p_dbus_message_iter_get_basic( &media, &type );
+        if (starts_with( type, "optical_" ) && (end = strrchr( type, '_' )) && (!strcmp( end, "_r" ) || !strcmp( end, "_rw" )))
+            return TRUE;
+        p_dbus_message_iter_next( &media );
+    }
+    return FALSE;
+}
+
 static enum device_type udisks_parse_media_compatibility( DBusMessageIter *iter )
 {
     DBusMessageIter media;
@@ -358,6 +375,7 @@ static void udisks2_get_drive_info( const char *drive_name, DBusMessageIter *dic
                 {
                     *drive_type = udisks_parse_media_compatibility( &variant );
                     hotplug->optical = *drive_type == DEVICE_CDROM || *drive_type == DEVICE_DVD;
+                    hotplug->recorder = udisks2_is_recorder( &variant );
                 }
                 else if (!strcmp( name, "Id" ))
                     p_dbus_message_iter_get_basic( &variant, serial );
