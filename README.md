@@ -1,3 +1,14 @@
+## Wine for LunaticOS
+
+This is Wine 12.0-rc3 with the 382 patches of [LunaticOS](https://github.com/chrisnew/LunaticOS), one commit each. It is not
+an official Wine and has nothing to do with WineHQ: please do not report its bugs there.
+
+**The branch is generated** from `wine/patches/` in LunaticOS and is replaced when the patches change, so changes and pull
+requests go there. `docs/patches.md` explains the patches. Most of what is meant for the Windows XP shell only acts with the
+environment variable `WIN4WINE_EXTERNAL_SHELL` set.
+
+Everything below is Wine's own README.
+
 ## INTRODUCTION
 
 Wine is a program which allows running Microsoft Windows programs
