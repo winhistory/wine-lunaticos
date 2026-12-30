@@ -790,6 +790,7 @@ const unixlib_entry_t __wine_unix_call_funcs[] =
     cdrom_ioctl,
     dismount,
     mount_use,
+    eject_drive,
     detect_serial_ports,
     detect_parallel_ports,
     set_shell_folder,

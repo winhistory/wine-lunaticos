@@ -296,6 +296,11 @@ done:
     return ret;
 }
 
+NTSTATUS eject_drive( void *args )
+{
+    return STATUS_NOT_SUPPORTED;
+}
+
 NTSTATUS dhcp_request( void *args )
 {
     const struct dhcp_request_params *params = args;
@@ -366,6 +371,11 @@ NTSTATUS dhcp_request( void *args )
 }
 
 #elif !defined(SONAME_LIBDBUS_1)
+
+NTSTATUS eject_drive( void *args )
+{
+    return STATUS_NOT_SUPPORTED;
+}
 
 NTSTATUS dhcp_request( void *args )
 {

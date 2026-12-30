@@ -89,6 +89,7 @@ struct disk_device
     struct hotplug_info   hotplug;     /* of a stick or memory card, strings of our own */
     struct volume        *volume;      /* associated volume */
     int                   recorder;    /* number of its device interface as a CD recorder, or 0 */
+    char                 *optical;     /* UDisks2's object path of a CD or DVD drive, not of a disc image */
 };
 
 struct volume
@@ -690,6 +691,7 @@ static NTSTATUS create_disk_device( enum device_type type, struct disk_device **
         device->symlink.Buffer = NULL;
         device->volume         = volume;
         device->recorder       = 0;
+        device->optical        = NULL;
 
         if (link_format)
         {
@@ -856,6 +858,7 @@ static void delete_disk_device( struct disk_device *device )
 {
     TRACE( "deleting device %s\n", debugstr_w(device->name.Buffer) );
     remove_recorder( device );
+    free( device->optical );
     if (device->symlink.Buffer)
     {
         IoDeleteSymbolicLink( &device->symlink );
@@ -1566,6 +1569,8 @@ found:
         if (hotplug && hotplug->optical)
         {
             if (hotplug->recorder) add_recorder( volume->device, hotplug );
+            free( volume->device->optical );
+            volume->device->optical = hotplug->drive ? strdup( hotplug->drive ) : NULL;
             hotplug = NULL;  /* the rest is for sticks and floppy disks */
         }
         set_hotplug_info( volume->device, hotplug );
@@ -2194,6 +2199,57 @@ static NTSTATUS eject_disc_image( struct disk_device *dev )
     return status;
 }
 
+/* Take the disc out of a CD or DVD drive, with UDisks2: the kernel does not let go of a disc that is
+ * mounted, nor while anything else has the drive open, and UDisks2 can do it all the same. Not while a
+ * program has the drive itself open: it may be writing the disc. The drive keeps its letter. */
+static NTSTATUS eject_disc( struct disk_device *dev )
+{
+    static char udisksctl[] = "udisksctl", mount_again[] = "mount", no_questions[] = "--no-user-interaction",
+                block_device[] = "-b";
+    char *argv[] = { udisksctl, mount_again, no_questions, block_device, NULL, NULL };
+    struct mount_use_params use = { .action = MOUNT_USE_QUERY };
+    char *drive = NULL, *device = NULL, *mount = NULL;
+    NTSTATUS status;
+
+    EnterCriticalSection( &device_section );
+    if (dev->optical) drive = strdup( dev->optical );
+    if (dev->unix_device) device = strdup( dev->unix_device );
+    if (dev->volume && dev->volume->unix_mount) mount = strdup( dev->volume->unix_mount );
+    LeaveCriticalSection( &device_section );
+
+    use.unix_mount = device;
+    if (device) MOUNTMGR_CALL( mount_use, &use );
+    if (!drive || !device) status = STATUS_NO_SUCH_DEVICE;
+    else if (use.in_use || (mount && !unmount_volume( device, mount ))) status = STATUS_DEVICE_BUSY;
+    else if ((status = MOUNTMGR_CALL( eject_drive, drive )) && mount)
+    {
+        argv[4] = device;
+        if (__wine_unix_spawnvp( argv, TRUE )) WARN( "could not mount %s again\n", debugstr_a(device) );
+    }
+    free( drive );
+    free( device );
+    free( mount );
+    return status;
+}
+
+/* XP's shell ejects a CD with IOCTL_DISK_EJECT_MEDIA and does not look at the answer: on Windows open files
+ * do not keep a disc in its drive. Tell of a refusal, so that the user hears of it (xptray.exe). */
+static void tell_disc_in_use( struct volume *volume )
+{
+    struct dos_drive *drive;
+    int letter = -1;
+
+    EnterCriticalSection( &device_section );
+    LIST_FOR_EACH_ENTRY( drive, &drives_list, struct dos_drive, entry )
+    {
+        if (drive->volume != volume) continue;
+        letter = drive->drive;
+        break;
+    }
+    LeaveCriticalSection( &device_section );
+    if (letter != -1) send_notify( letter, DBT_DEVICEQUERYREMOVEFAILED, DBTF_MEDIA );
+}
+
 #define MAX_EJECT_PARTITIONS 16
 
 /* a volume of the drive that is ejected */
@@ -2396,11 +2452,13 @@ static void WINAPI eject_callback( TP_CALLBACK_INSTANCE *instance, void *context
     if (request->code == FSCTL_LOCK_VOLUME) status = lock_stick( dev );
     else if (request->code == FSCTL_DISMOUNT_VOLUME) status = dismount_stick( dev );
     else if (dev->hotplug.bus) status = eject_stick( dev );
-    else status = eject_disc_image( dev );
+    else if (is_disc_image( dev )) status = eject_disc_image( dev );
+    else status = eject_disc( dev );
 
     request->irp->IoStatus.Status = status;
     request->irp->IoStatus.Information = 0;
     IoCompleteRequest( request->irp, IO_NO_INCREMENT );
+    if (status && request->code == IOCTL_DISK_EJECT_MEDIA && !dev->hotplug.bus) tell_disc_in_use( request->volume );
     EnterCriticalSection( &device_section );
     release_volume( request->volume );
     LeaveCriticalSection( &device_section );
@@ -2414,7 +2472,7 @@ static BOOL is_eject_request( const struct disk_device *dev, ULONG code )
     {
     case IOCTL_DISK_EJECT_MEDIA:
     case IOCTL_STORAGE_EJECT_MEDIA:
-        return dev->hotplug.bus || is_disc_image( dev );
+        return dev->hotplug.bus || dev->optical || is_disc_image( dev );
     case FSCTL_LOCK_VOLUME:
     case FSCTL_DISMOUNT_VOLUME:
         return dev->hotplug.bus && dev->type != DEVICE_FLOPPY;

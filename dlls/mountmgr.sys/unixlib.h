@@ -236,6 +236,7 @@ enum mountmgr_funcs
     unix_cdrom_ioctl,
     unix_dismount,
     unix_mount_use,
+    unix_eject_drive,
     unix_detect_serial_ports,
     unix_detect_parallel_ports,
     unix_set_shell_folder,
@@ -264,6 +265,7 @@ extern NTSTATUS cdrom_close( void *args );
 extern NTSTATUS cdrom_read( void *args );
 extern NTSTATUS cdrom_ioctl( void *args );
 extern NTSTATUS dhcp_request( void *args );
+extern NTSTATUS eject_drive( void *args );
 extern NTSTATUS query_symbol_file( void *args );
 extern NTSTATUS read_credential( void *args );
 extern NTSTATUS write_credential( void *args );

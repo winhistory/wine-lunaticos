@@ -68,12 +68,14 @@ WINE_DEFAULT_DEBUG_CHANNEL(mountmgr);
     DO_FUNC(dbus_message_get_type); \
     DO_FUNC(dbus_message_is_signal); \
     DO_FUNC(dbus_message_iter_append_basic); \
+    DO_FUNC(dbus_message_iter_close_container); \
     DO_FUNC(dbus_message_iter_get_arg_type); \
     DO_FUNC(dbus_message_iter_get_basic); \
     DO_FUNC(dbus_message_iter_get_fixed_array); \
     DO_FUNC(dbus_message_iter_init); \
     DO_FUNC(dbus_message_iter_init_append); \
     DO_FUNC(dbus_message_iter_next); \
+    DO_FUNC(dbus_message_iter_open_container); \
     DO_FUNC(dbus_message_iter_recurse); \
     DO_FUNC(dbus_message_new_method_call); \
     DO_FUNC(dbus_message_unref)
@@ -762,6 +764,36 @@ static DBusConnection *get_dhcp_connection(void)
         }
     }
     return dhcp_connection;
+}
+
+/* have UDisks2 eject the disc from the drive with this object path */
+NTSTATUS eject_drive( void *args )
+{
+    const char *drive = args;
+    DBusConnection *connection = get_dhcp_connection();
+    DBusMessage *request, *reply;
+    DBusMessageIter iter, options;
+    DBusError error;
+
+    if (!connection) return STATUS_NOT_SUPPORTED;
+    if (!(request = p_dbus_message_new_method_call( "org.freedesktop.UDisks2", drive,
+                                                    "org.freedesktop.UDisks2.Drive", "Eject" )))
+        return STATUS_NO_MEMORY;
+    p_dbus_message_iter_init_append( request, &iter );
+    p_dbus_message_iter_open_container( &iter, DBUS_TYPE_ARRAY, "{sv}", &options );
+    p_dbus_message_iter_close_container( &iter, &options );
+
+    p_dbus_error_init( &error );
+    reply = p_dbus_connection_send_with_reply_and_block( connection, request, -1, &error );
+    p_dbus_message_unref( request );
+    if (!reply)
+    {
+        WARN( "%s: %s\n", debugstr_a(drive), debugstr_a(error.message) );
+        p_dbus_error_free( &error );
+        return STATUS_DEVICE_BUSY;
+    }
+    p_dbus_message_unref( reply );
+    return STATUS_SUCCESS;
 }
 
 static DBusMessage *device_by_iface_request( const char *iface )
