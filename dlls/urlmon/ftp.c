@@ -22,6 +22,7 @@
 #include "shlwapi.h"
 
 #include "wine/debug.h"
+#include "wine/win4wine.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(urlmon);
 
@@ -313,6 +314,30 @@ static HRESULT WINAPI FtpProtocol_UnlockRequest(IInternetProtocolEx *iface)
     return protocol_unlock_request(&This->base);
 }
 
+/* Whether a browser window goes to URI, a folder: the URL ends in a slash, or in
+ * a name without an extension. A file that a program downloads is none. */
+static BOOL is_folder_view(IUri *uri, IInternetBindInfo *bind_info)
+{
+    BINDINFO info = {.cbSize = sizeof(info)};
+    DWORD bindf = 0;
+    BSTR path;
+    const WCHAR *name;
+    BOOL ret;
+
+    if(FAILED(IInternetBindInfo_GetBindInfo(bind_info, &bindf, &info)))
+        return FALSE;
+    ReleaseBindInfo(&info);
+    if((bindf & (BINDF_ASYNCHRONOUS|BINDF_PULLDATA)) != BINDF_ASYNCHRONOUS)
+        return FALSE;
+
+    if(FAILED(IUri_GetPath(uri, &path)))
+        return FALSE;
+    name = wcsrchr(path, '/');
+    ret = !name || !wcschr(name, '.');
+    SysFreeString(path);
+    return ret;
+}
+
 static HRESULT WINAPI FtpProtocol_StartEx(IInternetProtocolEx *iface, IUri *pUri,
         IInternetProtocolSink *pOIProtSink, IInternetBindInfo *pOIBindInfo,
         DWORD grfPI, HANDLE *dwReserved)
@@ -329,6 +354,10 @@ static HRESULT WINAPI FtpProtocol_StartEx(IInternetProtocolEx *iface, IUri *pUri
         return hres;
     if(scheme != URL_SCHEME_FTP)
         return MK_E_SYNTAX;
+
+    /* XP's shell then runs the program that opens ftp URLs. */
+    if(win4wine_external_shell() && is_folder_view(pUri, pOIBindInfo))
+        return INET_E_UNKNOWN_PROTOCOL;
 
     return protocol_start(&This->base, (IInternetProtocol*)&This->IInternetProtocolEx_iface, pUri,
                           pOIProtSink, pOIBindInfo);
